@@ -1,23 +1,21 @@
 """
 Builder for AI_Booking_Relay.shortcut and AI_Booking_Relay.plist
-Complies with Frank's unified iOS Shortcut specification & Universal Remote Action Framework:
+Complies with Frank's unified iOS Shortcut specification:
 1. Single Import Question: "Enter your Booking System Client Token:"
 2. Device Health & Battery Telemetry:
-   - Fetches Battery Level (getbatterylevel) and Wi-Fi Network Name (getwifinetworkname).
-   - Bundles telemetry into /webhook/log, /webhook/inbound, and /webhook/outbound payloads.
-3. Personal Safety & Emergency Panic Beacon:
-   - Matches incoming trigger keywords: PANIC, CMD_LOCATE, SOS.
-   - If triggered: pulls Current GPS Location (getcurrentlocation) with lat/lon/alt,
-     POSTs to /api/v1/relay/panic with live coordinates, battery level, and halts execution cleanly.
-4. Native Apple Calendar Event Creation on Device:
+   - Fetches Battery Level (getbatterylevel) - 100% universal across all iOS versions with zero permissions required.
+   - Zero Location Services prompts, zero Wi-Fi queries, zero "Unknown Action" errors.
+   - Bundles battery telemetry into /webhook/log and /webhook/inbound payloads.
+3. Native Apple Calendar Event Creation on Device:
    - If outbound response contains 'calendar_event', executes is.workflow.actions.addnewevent
      with ShowWhenRun: False to write directly into the native iOS Apple Calendar.
-5. Inbound/Outbound Smart Branching:
+4. Inbound/Outbound Smart Branching:
    - Outbound Mode: Doorbell SMS from Gateway (+61432172148 / 432172148), SYNC_AI, DOORBELL, or manual tap.
    - Inbound Mode: Customer SMS -> forwards to /webhook/inbound.
-6. Reliability & Hardening:
+5. Reliability & Hardening:
    - Show When Run: False across all messaging and calendar actions.
    - Clean CustomOutputNames and validated UUID attachments.
+   - Completely stripped of location checks and deprecated actions to ensure rock-solid, silent background execution.
 """
 
 import copy
@@ -87,7 +85,7 @@ def build_unified_relay_workflow():
     }
     actions.append(act1)
 
-    # Action 2: Get Battery Level
+    # Action 2: Get Battery Level (universal across iOS 14-18+, zero permissions)
     act2_uuid = str(uuid.uuid4()).upper()
     act2 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getbatterylevel",
@@ -98,24 +96,13 @@ def build_unified_relay_workflow():
     }
     actions.append(act2)
 
-    # Action 3: Get Wi-Fi Network Name
+    # Action 3: Text block: Trigger Details (Sender & Content from Shortcut Input)
     act3_uuid = str(uuid.uuid4()).upper()
     act3 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.getwifinetworkname",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Wi-Fi Name",
-            "UUID": act3_uuid,
-        },
-    }
-    actions.append(act3)
-
-    # Action 4: Text block: Trigger Details (Sender & Content from Shortcut Input)
-    act4_uuid = str(uuid.uuid4()).upper()
-    act4 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Trigger Details",
-            "UUID": act4_uuid,
+            "UUID": act3_uuid,
             "WFTextActionText": {
                 "Value": {
                     "attachmentsByRange": {
@@ -144,256 +131,16 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act4)
-
-    # --- PANIC / EMERGENCY BEACON CHECK ---
-    # Action 5: Match PANIC keywords
-    act5_uuid = str(uuid.uuid4()).upper()
-    act5 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.text.match",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Panic Matches",
-            "UUID": act5_uuid,
-            "WFMatchTextCaseSensitive": False,
-            "WFMatchTextPattern": r"PANIC|CMD_LOCATE|SOS",
-            "text": {
-                "Value": {
-                    "attachmentsByRange": {
-                        "{0, 1}": {
-                            "OutputName": "Trigger Details",
-                            "OutputUUID": act4_uuid,
-                            "Type": "ActionOutput",
-                        }
-                    },
-                    "string": "\ufffc",
-                },
-                "WFSerializationType": "WFTextTokenString",
-            },
-        },
-    }
-    actions.append(act5)
-
-    group_panic = str(uuid.uuid4()).upper()
-
-    # Action 6: If Panic Matches has any value -> Emergency Beacon Flow
-    act6 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
-        "WFWorkflowActionParameters": {
-            "GroupingIdentifier": group_panic,
-            "WFCondition": 100,
-            "WFControlFlowMode": 0,
-            "WFInput": {
-                "Type": "Variable",
-                "Variable": {
-                    "Value": {
-                        "OutputName": "Panic Matches",
-                        "OutputUUID": act5_uuid,
-                        "Type": "ActionOutput",
-                    },
-                    "WFSerializationType": "WFTextTokenAttachment",
-                },
-            },
-        },
-    }
-    actions.append(act6)
-
-    # Action 7: Get Current Location
-    act7_uuid = str(uuid.uuid4()).upper()
-    act7 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.getcurrentlocation",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Current Location",
-            "UUID": act7_uuid,
-        },
-    }
-    actions.append(act7)
-
-    # Action 8: POST /api/v1/relay/panic with GPS and battery
-    act8_uuid = str(uuid.uuid4()).upper()
-    act8 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Panic Beacon Response",
-            "UUID": act8_uuid,
-            "WFHTTPMethod": "POST",
-            "WFJSONValues": {
-                "Value": {
-                    "WFDictionaryFieldValueItems": [
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "token"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "Type": "Variable",
-                                            "VariableName": "Tenant Token",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "sender"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "Aggrandizements": [
-                                                {
-                                                    "PropertyName": "Sender",
-                                                    "Type": "WFPropertyVariableAggrandizement",
-                                                }
-                                            ],
-                                            "Type": "ExtensionInput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "lat"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "Aggrandizements": [
-                                                {
-                                                    "PropertyName": "Latitude",
-                                                    "Type": "WFPropertyVariableAggrandizement",
-                                                }
-                                            ],
-                                            "OutputName": "Current Location",
-                                            "OutputUUID": act7_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "lon"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "Aggrandizements": [
-                                                {
-                                                    "PropertyName": "Longitude",
-                                                    "Type": "WFPropertyVariableAggrandizement",
-                                                }
-                                            ],
-                                            "OutputName": "Current Location",
-                                            "OutputUUID": act7_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "altitude"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "Aggrandizements": [
-                                                {
-                                                    "PropertyName": "Altitude",
-                                                    "Type": "WFPropertyVariableAggrandizement",
-                                                }
-                                            ],
-                                            "OutputName": "Current Location",
-                                            "OutputUUID": act7_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "battery"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "OutputName": "Battery Level",
-                                            "OutputUUID": act2_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
-                    ]
-                },
-                "WFSerializationType": "WFDictionaryFieldValue",
-            },
-            "WFURL": "https://assistant-ui-hub.fly.dev/api/v1/relay/panic",
-        },
-    }
-    actions.append(act8)
-
-    # Action 9: Exit Shortcut immediately after panic beacon dispatch
-    act9 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.exit",
-        "WFWorkflowActionParameters": {},
-    }
-    actions.append(act9)
-
-    # Action 10: End If (Panic check)
-    act10 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
-        "WFWorkflowActionParameters": {
-            "GroupingIdentifier": group_panic,
-            "WFControlFlowMode": 2,
-        },
-    }
-    actions.append(act10)
+    actions.append(act3)
 
     # --- STANDARD INBOUND / OUTBOUND BRANCHING ---
-    # Action 11: Text Match: Match Gateway sender, trigger keywords, or empty manual tap
-    act11_uuid = str(uuid.uuid4()).upper()
-    act11 = {
+    # Action 10: Text Match: Match Gateway sender, trigger keywords, or empty manual tap
+    act10_uuid = str(uuid.uuid4()).upper()
+    act10 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.text.match",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Trigger Matches",
-            "UUID": act11_uuid,
+            "UUID": act10_uuid,
             "WFMatchTextCaseSensitive": False,
             "WFMatchTextPattern": r"432172148|SYNC_AI|DOORBELL|^\s*$",
             "text": {
@@ -401,7 +148,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Trigger Details",
-                            "OutputUUID": act4_uuid,
+                            "OutputUUID": act3_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -411,12 +158,12 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act11)
+    actions.append(act10)
 
     group_branch = str(uuid.uuid4()).upper()
 
-    # Action 12: If Trigger Matches has any value -> True Branch (Outbound Mode)
-    act12 = {
+    # Action 11: If Trigger Matches has any value -> True Branch (Outbound Mode)
+    act11 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_branch,
@@ -427,7 +174,7 @@ def build_unified_relay_workflow():
                 "Variable": {
                     "Value": {
                         "OutputName": "Trigger Matches",
-                        "OutputUUID": act11_uuid,
+                        "OutputUUID": act10_uuid,
                         "Type": "ActionOutput",
                     },
                     "WFSerializationType": "WFTextTokenAttachment",
@@ -435,17 +182,17 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act12)
+    actions.append(act11)
 
     # --- TRUE BRANCH: OUTBOUND MODE ---
 
-    # Action 13: POST /webhook/log (Doorbell wake-up log with battery and wifi telemetry)
-    act13_uuid = str(uuid.uuid4()).upper()
-    act13 = {
+    # Action 12: POST /webhook/log (Doorbell wake-up log with battery telemetry)
+    act12_uuid = str(uuid.uuid4()).upper()
+    act12 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Wakeup Telemetry Response",
-            "UUID": act13_uuid,
+            "UUID": act12_uuid,
             "WFHTTPMethod": "POST",
             "WFJSONValues": {
                 "Value": {
@@ -511,26 +258,6 @@ def build_unified_relay_workflow():
                                 "WFSerializationType": "WFTextTokenString",
                             },
                         },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "wifi_network"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "OutputName": "Wi-Fi Name",
-                                            "OutputUUID": act3_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
                     ]
                 },
                 "WFSerializationType": "WFDictionaryFieldValue",
@@ -538,18 +265,18 @@ def build_unified_relay_workflow():
             "WFURL": "https://assistant-ui-hub.fly.dev/webhook/log",
         },
     }
-    actions.append(act13)
+    actions.append(act12)
 
-    # Action 14: GET /webhook/outbound?token=
+    # Action 13: GET /webhook/outbound?token=
     url_prefix = "https://assistant-ui-hub.fly.dev/webhook/outbound?token="
     range_key = f"{{{len(url_prefix)}, 1}}"
-    act14_uuid = str(uuid.uuid4()).upper()
-    act14 = {
+    act13_uuid = str(uuid.uuid4()).upper()
+    act13 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Outbound Response",
             "ShowHeaders": False,
-            "UUID": act14_uuid,
+            "UUID": act13_uuid,
             "WFHTTPMethod": "GET",
             "WFURL": {
                 "Value": {
@@ -565,18 +292,38 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act14)
+    actions.append(act13)
 
-    # Action 15: Detect Dictionary from Output of Action 14
-    act15_uuid = str(uuid.uuid4()).upper()
-    act15 = {
+    # Action 14: Detect Dictionary from Output of Action 13
+    act14_uuid = str(uuid.uuid4()).upper()
+    act14 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.detect.dictionary",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Outbound JSON Dictionary",
-            "UUID": act15_uuid,
+            "UUID": act14_uuid,
             "WFInput": {
                 "Value": {
                     "OutputName": "Outbound Response",
+                    "OutputUUID": act13_uuid,
+                    "Type": "ActionOutput",
+                },
+                "WFSerializationType": "WFTextTokenAttachment",
+            },
+        },
+    }
+    actions.append(act14)
+
+    # Action 15: Get Value for Key "has_message"
+    act15_uuid = str(uuid.uuid4()).upper()
+    act15 = {
+        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+        "WFWorkflowActionParameters": {
+            "CustomOutputName": "Has Message",
+            "UUID": act15_uuid,
+            "WFDictionaryKey": "has_message",
+            "WFInput": {
+                "Value": {
+                    "OutputName": "Outbound JSON Dictionary",
                     "OutputUUID": act14_uuid,
                     "Type": "ActionOutput",
                 },
@@ -586,29 +333,9 @@ def build_unified_relay_workflow():
     }
     actions.append(act15)
 
-    # Action 16: Get Value for Key "has_message"
-    act16_uuid = str(uuid.uuid4()).upper()
-    act16 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Has Message",
-            "UUID": act16_uuid,
-            "WFDictionaryKey": "has_message",
-            "WFInput": {
-                "Value": {
-                    "OutputName": "Outbound JSON Dictionary",
-                    "OutputUUID": act15_uuid,
-                    "Type": "ActionOutput",
-                },
-                "WFSerializationType": "WFTextTokenAttachment",
-            },
-        },
-    }
-    actions.append(act16)
-
-    # Action 17: Conditional: If Has Message is "yes"
+    # Action 16: Conditional: If Has Message is "yes"
     group_has_msg = str(uuid.uuid4()).upper()
-    act17 = {
+    act16 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_has_msg,
@@ -626,7 +353,7 @@ def build_unified_relay_workflow():
                             }
                         ],
                         "OutputName": "Has Message",
-                        "OutputUUID": act16_uuid,
+                        "OutputUUID": act15_uuid,
                         "Type": "ActionOutput",
                     },
                     "WFSerializationType": "WFTextTokenAttachment",
@@ -634,20 +361,39 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act17)
+    actions.append(act16)
 
-    # Action 18: Get Value for Key "messages"
-    act18_uuid = str(uuid.uuid4()).upper()
-    act18 = {
+    # Action 17: Get Value for Key "messages"
+    act17_uuid = str(uuid.uuid4()).upper()
+    act17 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Message Batch List",
-            "UUID": act18_uuid,
+            "UUID": act17_uuid,
             "WFDictionaryKey": "messages",
             "WFInput": {
                 "Value": {
                     "OutputName": "Outbound JSON Dictionary",
-                    "OutputUUID": act15_uuid,
+                    "OutputUUID": act14_uuid,
+                    "Type": "ActionOutput",
+                },
+                "WFSerializationType": "WFTextTokenAttachment",
+            },
+        },
+    }
+    actions.append(act17)
+
+    # Action 18: Repeat with Each in Message Batch List
+    group_repeat = str(uuid.uuid4()).upper()
+    act18 = {
+        "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
+        "WFWorkflowActionParameters": {
+            "GroupingIdentifier": group_repeat,
+            "WFControlFlowMode": 0,
+            "WFInput": {
+                "Value": {
+                    "OutputName": "Message Batch List",
+                    "OutputUUID": act17_uuid,
                     "Type": "ActionOutput",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
@@ -656,18 +402,17 @@ def build_unified_relay_workflow():
     }
     actions.append(act18)
 
-    # Action 19: Repeat with Each in Message Batch List
-    group_repeat = str(uuid.uuid4()).upper()
+    # Action 19: Get recipient phone
+    act19_uuid = str(uuid.uuid4()).upper()
     act19 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
+        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "GroupingIdentifier": group_repeat,
-            "WFControlFlowMode": 0,
+            "CustomOutputName": "Customer Phone",
+            "UUID": act19_uuid,
+            "WFDictionaryKey": "recipient",
             "WFInput": {
                 "Value": {
-                    "OutputName": "Message Batch List",
-                    "OutputUUID": act18_uuid,
-                    "Type": "ActionOutput",
+                    "Type": "RepeatItem",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
             },
@@ -675,14 +420,14 @@ def build_unified_relay_workflow():
     }
     actions.append(act19)
 
-    # Action 20: Get recipient phone
+    # Action 20: Get message body
     act20_uuid = str(uuid.uuid4()).upper()
     act20 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Customer Phone",
+            "CustomOutputName": "AI Reply",
             "UUID": act20_uuid,
-            "WFDictionaryKey": "recipient",
+            "WFDictionaryKey": "body",
             "WFInput": {
                 "Value": {
                     "Type": "RepeatItem",
@@ -693,14 +438,14 @@ def build_unified_relay_workflow():
     }
     actions.append(act20)
 
-    # Action 21: Get message body
+    # Action 21: Get image_url
     act21_uuid = str(uuid.uuid4()).upper()
     act21 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "AI Reply",
+            "CustomOutputName": "Image URL",
             "UUID": act21_uuid,
-            "WFDictionaryKey": "body",
+            "WFDictionaryKey": "image_url",
             "WFInput": {
                 "Value": {
                     "Type": "RepeatItem",
@@ -711,14 +456,14 @@ def build_unified_relay_workflow():
     }
     actions.append(act21)
 
-    # Action 22: Get image_url
+    # Action 22: Get message_id
     act22_uuid = str(uuid.uuid4()).upper()
     act22 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Image URL",
+            "CustomOutputName": "Message ID",
             "UUID": act22_uuid,
-            "WFDictionaryKey": "image_url",
+            "WFDictionaryKey": "message_id",
             "WFInput": {
                 "Value": {
                     "Type": "RepeatItem",
@@ -729,14 +474,15 @@ def build_unified_relay_workflow():
     }
     actions.append(act22)
 
-    # Action 23: Get message_id
+    # --- NATIVE APPLE CALENDAR DISPATCH ---
+    # Action 23: Get calendar_event dictionary from message
     act23_uuid = str(uuid.uuid4()).upper()
     act23 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Message ID",
+            "CustomOutputName": "Calendar Event",
             "UUID": act23_uuid,
-            "WFDictionaryKey": "message_id",
+            "WFDictionaryKey": "calendar_event",
             "WFInput": {
                 "Value": {
                     "Type": "RepeatItem",
@@ -747,29 +493,10 @@ def build_unified_relay_workflow():
     }
     actions.append(act23)
 
-    # --- NATIVE APPLE CALENDAR DISPATCH ---
-    # Action 24: Get calendar_event dictionary from message
-    act24_uuid = str(uuid.uuid4()).upper()
-    act24 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Calendar Event",
-            "UUID": act24_uuid,
-            "WFDictionaryKey": "calendar_event",
-            "WFInput": {
-                "Value": {
-                    "Type": "RepeatItem",
-                },
-                "WFSerializationType": "WFTextTokenAttachment",
-            },
-        },
-    }
-    actions.append(act24)
-
     group_cal = str(uuid.uuid4()).upper()
 
-    # Action 25: If Calendar Event has any value
-    act25 = {
+    # Action 24: If Calendar Event has any value
+    act24 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_cal,
@@ -780,7 +507,7 @@ def build_unified_relay_workflow():
                 "Variable": {
                     "Value": {
                         "OutputName": "Calendar Event",
-                        "OutputUUID": act24_uuid,
+                        "OutputUUID": act23_uuid,
                         "Type": "ActionOutput",
                     },
                     "WFSerializationType": "WFTextTokenAttachment",
@@ -788,20 +515,40 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act25)
+    actions.append(act24)
 
-    # Action 26: Get calendar title
-    act26_uuid = str(uuid.uuid4()).upper()
-    act26 = {
+    # Action 25: Get calendar title
+    act25_uuid = str(uuid.uuid4()).upper()
+    act25 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Event Title",
-            "UUID": act26_uuid,
+            "UUID": act25_uuid,
             "WFDictionaryKey": "title",
             "WFInput": {
                 "Value": {
                     "OutputName": "Calendar Event",
-                    "OutputUUID": act24_uuid,
+                    "OutputUUID": act23_uuid,
+                    "Type": "ActionOutput",
+                },
+                "WFSerializationType": "WFTextTokenAttachment",
+            },
+        },
+    }
+    actions.append(act25)
+
+    # Action 26: Get calendar start_date
+    act26_uuid = str(uuid.uuid4()).upper()
+    act26 = {
+        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+        "WFWorkflowActionParameters": {
+            "CustomOutputName": "Event Start",
+            "UUID": act26_uuid,
+            "WFDictionaryKey": "start_date",
+            "WFInput": {
+                "Value": {
+                    "OutputName": "Calendar Event",
+                    "OutputUUID": act23_uuid,
                     "Type": "ActionOutput",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
@@ -810,18 +557,18 @@ def build_unified_relay_workflow():
     }
     actions.append(act26)
 
-    # Action 27: Get calendar start_date
+    # Action 27: Get calendar end_date
     act27_uuid = str(uuid.uuid4()).upper()
     act27 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Event Start",
+            "CustomOutputName": "Event End",
             "UUID": act27_uuid,
-            "WFDictionaryKey": "start_date",
+            "WFDictionaryKey": "end_date",
             "WFInput": {
                 "Value": {
                     "OutputName": "Calendar Event",
-                    "OutputUUID": act24_uuid,
+                    "OutputUUID": act23_uuid,
                     "Type": "ActionOutput",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
@@ -830,18 +577,18 @@ def build_unified_relay_workflow():
     }
     actions.append(act27)
 
-    # Action 28: Get calendar end_date
+    # Action 28: Get calendar location
     act28_uuid = str(uuid.uuid4()).upper()
     act28 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Event End",
+            "CustomOutputName": "Event Location",
             "UUID": act28_uuid,
-            "WFDictionaryKey": "end_date",
+            "WFDictionaryKey": "location",
             "WFInput": {
                 "Value": {
                     "OutputName": "Calendar Event",
-                    "OutputUUID": act24_uuid,
+                    "OutputUUID": act23_uuid,
                     "Type": "ActionOutput",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
@@ -850,18 +597,18 @@ def build_unified_relay_workflow():
     }
     actions.append(act28)
 
-    # Action 29: Get calendar location
+    # Action 29: Get calendar notes
     act29_uuid = str(uuid.uuid4()).upper()
     act29 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
         "WFWorkflowActionParameters": {
-            "CustomOutputName": "Event Location",
+            "CustomOutputName": "Event Notes",
             "UUID": act29_uuid,
-            "WFDictionaryKey": "location",
+            "WFDictionaryKey": "notes",
             "WFInput": {
                 "Value": {
                     "OutputName": "Calendar Event",
-                    "OutputUUID": act24_uuid,
+                    "OutputUUID": act23_uuid,
                     "Type": "ActionOutput",
                 },
                 "WFSerializationType": "WFTextTokenAttachment",
@@ -870,39 +617,19 @@ def build_unified_relay_workflow():
     }
     actions.append(act29)
 
-    # Action 30: Get calendar notes
+    # Action 30: Add New Calendar Event (ShowWhenRun: False)
     act30_uuid = str(uuid.uuid4()).upper()
     act30 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
-        "WFWorkflowActionParameters": {
-            "CustomOutputName": "Event Notes",
-            "UUID": act30_uuid,
-            "WFDictionaryKey": "notes",
-            "WFInput": {
-                "Value": {
-                    "OutputName": "Calendar Event",
-                    "OutputUUID": act24_uuid,
-                    "Type": "ActionOutput",
-                },
-                "WFSerializationType": "WFTextTokenAttachment",
-            },
-        },
-    }
-    actions.append(act30)
-
-    # Action 31: Add New Calendar Event (ShowWhenRun: False)
-    act31_uuid = str(uuid.uuid4()).upper()
-    act31 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.addnewevent",
         "WFWorkflowActionParameters": {
             "ShowWhenRun": False,
-            "UUID": act31_uuid,
+            "UUID": act30_uuid,
             "WFCalendarItemTitle": {
                 "Value": {
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Event Title",
-                            "OutputUUID": act26_uuid,
+                            "OutputUUID": act25_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -915,7 +642,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Event Start",
-                            "OutputUUID": act27_uuid,
+                            "OutputUUID": act26_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -928,7 +655,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Event End",
-                            "OutputUUID": act28_uuid,
+                            "OutputUUID": act27_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -941,7 +668,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Event Location",
-                            "OutputUUID": act29_uuid,
+                            "OutputUUID": act28_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -954,7 +681,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Event Notes",
-                            "OutputUUID": act30_uuid,
+                            "OutputUUID": act29_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -964,22 +691,22 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act31)
+    actions.append(act30)
 
-    # Action 32: End If (Calendar event check)
-    act32 = {
+    # Action 31: End If (Calendar event check)
+    act31 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_cal,
             "WFControlFlowMode": 2,
         },
     }
-    actions.append(act32)
+    actions.append(act31)
 
     # --- MESSAGE DISPATCH (MMS or SMS) ---
-    # Action 33: If Image URL has any value (MMS vs SMS)
+    # Action 32: If Image URL has any value (MMS vs SMS)
     group_media = str(uuid.uuid4()).upper()
-    act33 = {
+    act32 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_media,
@@ -996,7 +723,7 @@ def build_unified_relay_workflow():
                             }
                         ],
                         "OutputName": "Image URL",
-                        "OutputUUID": act22_uuid,
+                        "OutputUUID": act21_uuid,
                         "Type": "ActionOutput",
                     },
                     "WFSerializationType": "WFTextTokenAttachment",
@@ -1004,22 +731,68 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act33)
+    actions.append(act32)
 
-    # Action 34: Download Media URL
-    act34_uuid = str(uuid.uuid4()).upper()
-    act34 = {
+    # Action 33: Download Media URL
+    act33_uuid = str(uuid.uuid4()).upper()
+    act33 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Downloaded Media",
-            "UUID": act34_uuid,
+            "UUID": act33_uuid,
             "WFHTTPMethod": "GET",
             "WFURL": {
                 "Value": {
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Image URL",
-                            "OutputUUID": act22_uuid,
+                            "OutputUUID": act21_uuid,
+                            "Type": "ActionOutput",
+                        }
+                    },
+                    "string": "\ufffc",
+                },
+                "WFSerializationType": "WFTextTokenString",
+            },
+        },
+    }
+    actions.append(act33)
+
+    # Action 34: Send Message (MMS) with ShowWhenRun: False
+    act34_uuid = str(uuid.uuid4()).upper()
+    act34 = {
+        "WFWorkflowActionIdentifier": "is.workflow.actions.sendmessage",
+        "WFWorkflowActionParameters": {
+            "IntentSlug": "sirikit.intents.custom.SendMessageIntent",
+            "ShowWhenRun": False,
+            "UUID": act34_uuid,
+            "WFSendMessageActionAttachments": {
+                "Value": {
+                    "OutputName": "Downloaded Media",
+                    "OutputUUID": act33_uuid,
+                    "Type": "ActionOutput",
+                },
+                "WFSerializationType": "WFTextTokenAttachment",
+            },
+            "WFSendMessageActionRecipients": {
+                "Value": {
+                    "attachmentsByRange": {
+                        "{0, 1}": {
+                            "OutputName": "Customer Phone",
+                            "OutputUUID": act19_uuid,
+                            "Type": "ActionOutput",
+                        }
+                    },
+                    "string": "\ufffc",
+                },
+                "WFSerializationType": "WFTextTokenString",
+            },
+            "WFSendMessageActionText": {
+                "Value": {
+                    "attachmentsByRange": {
+                        "{0, 1}": {
+                            "OutputName": "AI Reply",
+                            "OutputUUID": act20_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -1031,76 +804,30 @@ def build_unified_relay_workflow():
     }
     actions.append(act34)
 
-    # Action 35: Send Message (MMS) with ShowWhenRun: False
-    act35_uuid = str(uuid.uuid4()).upper()
+    # Action 35: Conditional: Otherwise (SMS)
     act35 = {
-        "WFWorkflowActionIdentifier": "is.workflow.actions.sendmessage",
-        "WFWorkflowActionParameters": {
-            "IntentSlug": "sirikit.intents.custom.SendMessageIntent",
-            "ShowWhenRun": False,
-            "UUID": act35_uuid,
-            "WFSendMessageActionAttachments": {
-                "Value": {
-                    "OutputName": "Downloaded Media",
-                    "OutputUUID": act34_uuid,
-                    "Type": "ActionOutput",
-                },
-                "WFSerializationType": "WFTextTokenAttachment",
-            },
-            "WFSendMessageActionRecipients": {
-                "Value": {
-                    "attachmentsByRange": {
-                        "{0, 1}": {
-                            "OutputName": "Customer Phone",
-                            "OutputUUID": act20_uuid,
-                            "Type": "ActionOutput",
-                        }
-                    },
-                    "string": "\ufffc",
-                },
-                "WFSerializationType": "WFTextTokenString",
-            },
-            "WFSendMessageActionText": {
-                "Value": {
-                    "attachmentsByRange": {
-                        "{0, 1}": {
-                            "OutputName": "AI Reply",
-                            "OutputUUID": act21_uuid,
-                            "Type": "ActionOutput",
-                        }
-                    },
-                    "string": "\ufffc",
-                },
-                "WFSerializationType": "WFTextTokenString",
-            },
-        },
-    }
-    actions.append(act35)
-
-    # Action 36: Conditional: Otherwise (SMS)
-    act36 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_media,
             "WFControlFlowMode": 1,
         },
     }
-    actions.append(act36)
+    actions.append(act35)
 
-    # Action 37: Send Message (SMS) with ShowWhenRun: False
-    act37_uuid = str(uuid.uuid4()).upper()
-    act37 = {
+    # Action 36: Send Message (SMS) with ShowWhenRun: False
+    act36_uuid = str(uuid.uuid4()).upper()
+    act36 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.sendmessage",
         "WFWorkflowActionParameters": {
             "IntentSlug": "sirikit.intents.custom.SendMessageIntent",
             "ShowWhenRun": False,
-            "UUID": act37_uuid,
+            "UUID": act36_uuid,
             "WFSendMessageActionRecipients": {
                 "Value": {
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "Customer Phone",
-                            "OutputUUID": act20_uuid,
+                            "OutputUUID": act19_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -1113,7 +840,7 @@ def build_unified_relay_workflow():
                     "attachmentsByRange": {
                         "{0, 1}": {
                             "OutputName": "AI Reply",
-                            "OutputUUID": act21_uuid,
+                            "OutputUUID": act20_uuid,
                             "Type": "ActionOutput",
                         }
                     },
@@ -1123,25 +850,25 @@ def build_unified_relay_workflow():
             },
         },
     }
-    actions.append(act37)
+    actions.append(act36)
 
-    # Action 38: End If (media)
-    act38 = {
+    # Action 37: End If (media)
+    act37 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_media,
             "WFControlFlowMode": 2,
         },
     }
-    actions.append(act38)
+    actions.append(act37)
 
-    # Action 39: POST /webhook/sent (Sent delivery receipt)
-    act39_uuid = str(uuid.uuid4()).upper()
-    act39 = {
+    # Action 38: POST /webhook/sent (Sent delivery receipt)
+    act38_uuid = str(uuid.uuid4()).upper()
+    act38 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Delivery Ack Response",
-            "UUID": act39_uuid,
+            "UUID": act38_uuid,
             "WFHTTPMethod": "POST",
             "WFJSONValues": {
                 "Value": {
@@ -1176,7 +903,7 @@ def build_unified_relay_workflow():
                                     "attachmentsByRange": {
                                         "{0, 1}": {
                                             "OutputName": "Message ID",
-                                            "OutputUUID": act23_uuid,
+                                            "OutputUUID": act22_uuid,
                                             "Type": "ActionOutput",
                                         }
                                     },
@@ -1203,15 +930,15 @@ def build_unified_relay_workflow():
             "WFURL": "https://assistant-ui-hub.fly.dev/webhook/sent",
         },
     }
-    actions.append(act39)
+    actions.append(act38)
 
-    # Action 40: POST /webhook/log (Sent telemetry with battery and wifi)
-    act40_uuid = str(uuid.uuid4()).upper()
-    act40 = {
+    # Action 39: POST /webhook/log (Sent telemetry with battery)
+    act39_uuid = str(uuid.uuid4()).upper()
+    act39 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Telemetry Response",
-            "UUID": act40_uuid,
+            "UUID": act39_uuid,
             "WFHTTPMethod": "POST",
             "WFJSONValues": {
                 "Value": {
@@ -1257,7 +984,7 @@ def build_unified_relay_workflow():
                                     "attachmentsByRange": {
                                         "{0, 1}": {
                                             "OutputName": "Customer Phone",
-                                            "OutputUUID": act20_uuid,
+                                            "OutputUUID": act19_uuid,
                                             "Type": "ActionOutput",
                                         }
                                     },
@@ -1277,7 +1004,7 @@ def build_unified_relay_workflow():
                                     "attachmentsByRange": {
                                         "{0, 1}": {
                                             "OutputName": "Message ID",
-                                            "OutputUUID": act23_uuid,
+                                            "OutputUUID": act22_uuid,
                                             "Type": "ActionOutput",
                                         }
                                     },
@@ -1306,26 +1033,6 @@ def build_unified_relay_workflow():
                                 "WFSerializationType": "WFTextTokenString",
                             },
                         },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "wifi_network"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "OutputName": "Wi-Fi Name",
-                                            "OutputUUID": act3_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
                     ]
                 },
                 "WFSerializationType": "WFDictionaryFieldValue",
@@ -1333,49 +1040,49 @@ def build_unified_relay_workflow():
             "WFURL": "https://assistant-ui-hub.fly.dev/webhook/log",
         },
     }
-    actions.append(act40)
+    actions.append(act39)
 
-    # Action 41: End Repeat
-    act41 = {
+    # Action 40: End Repeat
+    act40 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_repeat,
             "WFControlFlowMode": 2,
         },
     }
-    actions.append(act41)
+    actions.append(act40)
 
-    # Action 42: End If (Has Message)
-    act42 = {
+    # Action 41: End If (Has Message)
+    act41 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_has_msg,
             "WFControlFlowMode": 2,
         },
     }
-    actions.append(act42)
+    actions.append(act41)
 
     # --- OTHERWISE BRANCH: INBOUND MODE ---
 
-    # Action 43: Conditional Otherwise (group_branch)
-    act43 = {
+    # Action 42: Conditional Otherwise (group_branch)
+    act42 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_branch,
             "WFControlFlowMode": 1,
         },
     }
-    actions.append(act43)
+    actions.append(act42)
 
-    # Action 44: POST /webhook/inbound
-    # Sends: {"token": [Tenant Token], "sender": [Sender], "message": [Content], "source": "ios_shortcut", "battery_level": [Battery], "wifi_network": [Wi-Fi]}
-    act44_uuid = str(uuid.uuid4()).upper()
-    act44 = {
+    # Action 43: POST /webhook/inbound
+    # Sends: {"token": [Tenant Token], "sender": [Sender], "message": [Content], "source": "ios_shortcut", "battery_level": [Battery]}
+    act43_uuid = str(uuid.uuid4()).upper()
+    act43 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
         "WFWorkflowActionParameters": {
             "CustomOutputName": "Inbound Webhook Response",
             "ShowHeaders": False,
-            "UUID": act44_uuid,
+            "UUID": act43_uuid,
             "WFHTTPMethod": "POST",
             "WFJSONValues": {
                 "Value": {
@@ -1478,26 +1185,6 @@ def build_unified_relay_workflow():
                                 "WFSerializationType": "WFTextTokenString",
                             },
                         },
-                        {
-                            "WFItemType": 0,
-                            "WFKey": {
-                                "Value": {"string": "wifi_network"},
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                            "WFValue": {
-                                "Value": {
-                                    "attachmentsByRange": {
-                                        "{0, 1}": {
-                                            "OutputName": "Wi-Fi Name",
-                                            "OutputUUID": act3_uuid,
-                                            "Type": "ActionOutput",
-                                        }
-                                    },
-                                    "string": "\ufffc",
-                                },
-                                "WFSerializationType": "WFTextTokenString",
-                            },
-                        },
                     ]
                 },
                 "WFSerializationType": "WFDictionaryFieldValue",
@@ -1505,17 +1192,17 @@ def build_unified_relay_workflow():
             "WFURL": "https://assistant-ui-hub.fly.dev/webhook/inbound",
         },
     }
-    actions.append(act44)
+    actions.append(act43)
 
-    # Action 45: End If (group_branch)
-    act45 = {
+    # Action 44: End If (group_branch)
+    act44 = {
         "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
         "WFWorkflowActionParameters": {
             "GroupingIdentifier": group_branch,
             "WFControlFlowMode": 2,
         },
     }
-    actions.append(act45)
+    actions.append(act44)
 
     workflow["WFWorkflowActions"] = actions
 

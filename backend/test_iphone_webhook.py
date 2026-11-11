@@ -1054,7 +1054,7 @@ def test_unified_ai_booking_relay_shortcut_generation_and_endpoints(client):
 
     assert data.get("WFWorkflowHasShortcutInputVariables") is True
     actions = data.get("WFWorkflowActions", [])
-    assert len(actions) == 46, f"Expected 46 actions, got {len(actions)}"
+    assert len(actions) == 39, f"Expected 39 actions, got {len(actions)}"
 
     # Single Import Question
     questions = data.get("WFWorkflowImportQuestions", [])
@@ -1072,36 +1072,28 @@ def test_unified_ai_booking_relay_shortcut_generation_and_endpoints(client):
     assert actions[1]["WFWorkflowActionIdentifier"] == "is.workflow.actions.setvariable"
     assert actions[1]["WFWorkflowActionParameters"]["WFVariableName"] == "Tenant Token"
 
-    # Remote Action Telemetry: Battery & Wi-Fi
+    # Remote Action Telemetry: Battery (Universal & zero-permission)
     assert actions[2]["WFWorkflowActionIdentifier"] == "is.workflow.actions.getbatterylevel"
-    assert actions[3]["WFWorkflowActionIdentifier"] == "is.workflow.actions.getwifinetworkname"
 
-    # Action 4: Trigger Details
-    assert actions[4]["WFWorkflowActionIdentifier"] == "is.workflow.actions.gettext"
-    assert actions[4]["WFWorkflowActionParameters"]["CustomOutputName"] == "Trigger Details"
+    # Action 3: Trigger Details
+    assert actions[3]["WFWorkflowActionIdentifier"] == "is.workflow.actions.gettext"
+    assert actions[3]["WFWorkflowActionParameters"]["CustomOutputName"] == "Trigger Details"
 
-    # Remote Action Safety: Panic match & GPS dispatch
-    assert actions[5]["WFWorkflowActionIdentifier"] == "is.workflow.actions.text.match"
-    assert "PANIC" in actions[5]["WFWorkflowActionParameters"]["WFMatchTextPattern"]
-    assert actions[7]["WFWorkflowActionIdentifier"] == "is.workflow.actions.getcurrentlocation"
-    assert actions[8]["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
-    assert "api/v1/relay/panic" in actions[8]["WFWorkflowActionParameters"]["WFURL"]
+    # Action 4: Trigger Matches regex (Outbound Gateway check)
+    assert actions[4]["WFWorkflowActionIdentifier"] == "is.workflow.actions.text.match"
+    assert actions[4]["WFWorkflowActionParameters"]["CustomOutputName"] == "Trigger Matches"
+    assert "432172148" in actions[4]["WFWorkflowActionParameters"]["WFMatchTextPattern"]
 
-    # Action 11: Trigger Matches regex
-    assert actions[11]["WFWorkflowActionIdentifier"] == "is.workflow.actions.text.match"
-    assert actions[11]["WFWorkflowActionParameters"]["CustomOutputName"] == "Trigger Matches"
-    assert "432172148" in actions[11]["WFWorkflowActionParameters"]["WFMatchTextPattern"]
-
-    # Action 12: If Trigger Matches (Branch on sender / trigger)
-    assert actions[12]["WFWorkflowActionIdentifier"] == "is.workflow.actions.conditional"
-    assert actions[12]["WFWorkflowActionParameters"]["WFControlFlowMode"] == 0
+    # Action 5: If Trigger Matches (Branch on sender / trigger)
+    assert actions[5]["WFWorkflowActionIdentifier"] == "is.workflow.actions.conditional"
+    assert actions[5]["WFWorkflowActionParameters"]["WFControlFlowMode"] == 0
 
     # True Branch: Outbound Mode
-    assert actions[13]["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
-    assert "webhook/log" in actions[13]["WFWorkflowActionParameters"]["WFURL"]
-    assert actions[14]["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
-    assert actions[14]["WFWorkflowActionParameters"]["WFHTTPMethod"] == "GET"
-    assert "webhook/outbound?token=" in actions[14]["WFWorkflowActionParameters"]["WFURL"]["Value"]["string"]
+    assert actions[6]["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
+    assert "webhook/log" in actions[6]["WFWorkflowActionParameters"]["WFURL"]
+    assert actions[7]["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
+    assert actions[7]["WFWorkflowActionParameters"]["WFHTTPMethod"] == "GET"
+    assert "webhook/outbound?token=" in actions[7]["WFWorkflowActionParameters"]["WFURL"]["Value"]["string"]
 
     # Native Apple Calendar Action in repeat loop
     cal_actions = [a for a in actions if a.get("WFWorkflowActionIdentifier") == "is.workflow.actions.addnewevent"]
@@ -1128,7 +1120,6 @@ def test_unified_ai_booking_relay_shortcut_generation_and_endpoints(client):
     assert "message" in keys
     assert "source" in keys
     assert "battery_level" in keys
-    assert "wifi_network" in keys
 
     # 2. Test Download Endpoint GET /AI_Booking_Relay.shortcut
     res_dl = client.get("/AI_Booking_Relay.shortcut")

@@ -128,19 +128,18 @@ flowchart TD
 | Action Range | Action Identifier | Name / Function | Parameters & Fail-Safe Behavior |
 | :--- | :--- | :--- | :--- |
 | **0 – 1** | `is.workflow.actions.gettext`<br>`is.workflow.actions.setvariable` | **Token Initialization** | Holds the tenant client token or canonical phone number (e.g. `CLIENT_01` or `+61436281573`). Action 1 sets Variable `Tenant Token`. Replaced automatically during server-side baking. |
-| **2 – 3** | `is.workflow.actions.getbatterylevel`<br>`is.workflow.actions.getwifinetworkname` | **Hardware Telemetry Intake** | Fetches integer battery percentage (0–100) and currently connected Wi-Fi SSID (or empty string if on Cellular LTE/5G). Output variables: `Battery Level` and `Wi-Fi Name`. |
-| **4** | `is.workflow.actions.gettext` | **Trigger Details Construction** | Joins `Shortcut Input` (ExtensionInput) properties: `Sender` and `Content` into string `\ufffc \ufffc`. |
-| **5 – 10** | `is.workflow.actions.text.match`<br>`is.workflow.actions.conditional`<br>`is.workflow.actions.getcurrentlocation`<br>`is.workflow.actions.downloadurl`<br>`is.workflow.actions.exit` | **Emergency Panic Beacon Guard** | Evaluates regex `PANIC\|CMD_LOCATE\|SOS`. If found, queries iOS CoreLocation for Latitude, Longitude, and Altitude, executes `POST /api/v1/relay/panic`, and halts execution (`exit`) to guarantee no customer message is processed. |
-| **11 – 12** | `is.workflow.actions.text.match`<br>`is.workflow.actions.conditional` | **Gateway / Mode Branching** | Matches `432172148\|SYNC_AI\|DOORBELL\|^\s*$`. If matched, branches to **Outbound Mode**; otherwise branches to **Inbound Mode**. Empty string match handles manual user taps. |
-| **13** | `is.workflow.actions.downloadurl` | **Doorbell Telemetry Log** | Executes `POST /webhook/log` sending `{event: "DOORBELL_WOKE_UP", token: Tenant Token, source: "ios_shortcut", battery_level: Battery Level, wifi_network: Wi-Fi Name}`. |
-| **14 – 16** | `is.workflow.actions.downloadurl`<br>`is.workflow.actions.detect.dictionary`<br>`is.workflow.actions.getvalueforkey` | **Outbound Queue Polling** | Executes `GET /webhook/outbound?token={Tenant Token}` with dynamic URL attachment ranges. Evaluates `has_message == "yes"`. |
-| **17 – 19** | `is.workflow.actions.conditional`<br>`is.workflow.actions.getvalueforkey`<br>`is.workflow.actions.repeat.each` | **Batch Dispatch Loop** | Iterates over each item in the `messages` array, permitting batch processing of multiple queued replies in a single cycle. |
-| **20 – 23** | `is.workflow.actions.getvalueforkey` | **Item Extraction** | Extracts `recipient` (phone), `body` (AI text), `image_url` (MMS media link), and `message_id` from the current repeat item. |
-| **24 – 32** | `is.workflow.actions.getvalueforkey`<br>`is.workflow.actions.conditional`<br>`is.workflow.actions.addnewevent` | **Native Apple Calendar Event Creation** | Inspects `calendar_event`. If non-null, extracts `title`, `start_date`, `end_date`, `location`, `notes` and invokes `addnewevent` with `ShowWhenRun: False`. If null, cleanly bypasses without delay. |
-| **33 – 38** | `is.workflow.actions.conditional`<br>`is.workflow.actions.downloadurl`<br>`is.workflow.actions.sendmessage` | **MMS vs. SMS Dispatch** | If `image_url` is present, downloads the media file and dispatches via SiriKit `SendMessageIntent` with attachments; otherwise sends standard text SMS. Both actions enforce `ShowWhenRun: False`. |
-| **39 – 40** | `is.workflow.actions.downloadurl` | **Delivery Receipts & Audit** | Executes `POST /webhook/sent` (`SENT_HANDOFF`) and `POST /webhook/log` containing battery, Wi-Fi, and delivery latency records. |
-| **41 – 42** | `is.workflow.actions.repeat.each`<br>`is.workflow.actions.conditional` | **Outbound Loop Termination** | Closes batch iteration and outer Outbound conditional block. |
-| **43 – 45** | `is.workflow.actions.conditional`<br>`is.workflow.actions.downloadurl` | **Inbound Customer Forwarding** | In the `Otherwise` branch, executes `POST /webhook/inbound` delivering `{token, sender, message, source: "ios_shortcut", battery_level, wifi_network}`. Closes with End If (Action 45). |
+| **2** | `is.workflow.actions.getbatterylevel` | **Universal Battery Telemetry** | Fetches integer battery percentage (0–100). 100% universal across iOS 14–18+ with zero permission prompts and zero background friction. Stripped of deprecated Wi-Fi and Location queries. |
+| **3** | `is.workflow.actions.gettext` | **Trigger Details Construction** | Joins `Shortcut Input` (ExtensionInput) properties: `Sender` and `Content` into string `\ufffc \ufffc`. |
+| **4 – 5** | `is.workflow.actions.text.match`<br>`is.workflow.actions.conditional` | **Gateway / Mode Branching** | Matches `432172148\|SYNC_AI\|DOORBELL\|^\s*$`. If matched, branches to **Outbound Mode**; otherwise branches to **Inbound Mode**. Empty string match handles manual user taps. |
+| **6** | `is.workflow.actions.downloadurl` | **Doorbell Telemetry Log** | Executes `POST /webhook/log` sending `{event: "DOORBELL_WOKE_UP", token: Tenant Token, source: "ios_shortcut", battery_level: Battery Level}`. |
+| **7 – 9** | `is.workflow.actions.downloadurl`<br>`is.workflow.actions.detect.dictionary`<br>`is.workflow.actions.getvalueforkey` | **Outbound Queue Polling** | Executes `GET /webhook/outbound?token={Tenant Token}` with dynamic URL attachment ranges. Evaluates `has_message == "yes"`. |
+| **10 – 12** | `is.workflow.actions.conditional`<br>`is.workflow.actions.getvalueforkey`<br>`is.workflow.actions.repeat.each` | **Batch Dispatch Loop** | Iterates over each item in the `messages` array, permitting batch processing of multiple queued replies in a single cycle. |
+| **13 – 17** | `is.workflow.actions.getvalueforkey` | **Item Extraction** | Extracts `recipient` (phone), `body` (AI text), `image_url` (MMS media link), and `message_id` from the current repeat item. |
+| **18 – 26** | `is.workflow.actions.getvalueforkey`<br>`is.workflow.actions.conditional`<br>`is.workflow.actions.addnewevent` | **Native Apple Calendar Event Creation** | Inspects `calendar_event`. If non-null, extracts `title`, `start_date`, `end_date`, `location`, `notes` and invokes `addnewevent` with `ShowWhenRun: False`. If null, cleanly bypasses without delay. |
+| **27 – 31** | `is.workflow.actions.conditional`<br>`is.workflow.actions.downloadurl`<br>`is.workflow.actions.sendmessage` | **MMS vs. SMS Dispatch** | If `image_url` is present, downloads the media file and dispatches via SiriKit `SendMessageIntent` with attachments; otherwise sends standard text SMS. Both actions enforce `ShowWhenRun: False`. |
+| **32 – 33** | `is.workflow.actions.downloadurl` | **Delivery Receipts & Audit** | Executes `POST /webhook/sent` (`SENT_HANDOFF`) and `POST /webhook/log` containing battery and delivery latency records. |
+| **34 – 35** | `is.workflow.actions.repeat.each`<br>`is.workflow.actions.conditional` | **Outbound Loop Termination** | Closes batch iteration and outer Outbound conditional block. |
+| **36 – 38** | `is.workflow.actions.conditional`<br>`is.workflow.actions.downloadurl` | **Inbound Customer Forwarding** | In the `Otherwise` branch, executes `POST /webhook/inbound` delivering `{token, sender, message, source: "ios_shortcut", battery_level}`. Closes with End If (Action 38). |
 
 ### 2.3 Media Fail-Safe & Fallback Architecture
 When dispatching MMS rich media (e.g. style photos, promotional flyers, QR codes):
@@ -204,8 +203,8 @@ This eliminates URL corruption where token characters were previously truncated 
 ## 4. Universal Remote Action Framework
 
 ### 4.1 Device Health & Battery Telemetry
-Every interaction between the iPhone and the Fly.io cloud backend transmits hardware telemetry without extra polling overhead:
-- **Intake Actions:** `is.workflow.actions.getbatterylevel` and `is.workflow.actions.getwifinetworkname`.
+Every interaction between the iPhone and the Fly.io cloud backend transmits hardware telemetry without extra polling overhead or permission prompts:
+- **Intake Action:** `is.workflow.actions.getbatterylevel` (100% universal across iOS 14–18+, zero permissions required).
 - **Payload Schema:**
   ```json
   {
@@ -213,7 +212,6 @@ Every interaction between the iPhone and the Fly.io cloud backend transmits hard
     "token": "CLIENT_01",
     "source": "ios_shortcut",
     "battery_level": 84.5,
-    "wifi_network": "Telstra_5G_Home",
     "phone": "+61436281573"
   }
   ```
