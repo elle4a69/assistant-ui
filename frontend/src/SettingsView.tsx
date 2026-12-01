@@ -1996,7 +1996,7 @@ export default function SettingsView() {
             </details>
 
             {/* Local RAG Section */}
-            <details name="settings-sections" className="hidden settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+            <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
               <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center gap-2">
                 <FileText className="w-5 h-5 text-indigo-600" />
                 <div>
