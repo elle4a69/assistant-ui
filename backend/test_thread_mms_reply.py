@@ -336,3 +336,130 @@ def test_reply_mms_success_dedupe_empty_captions_and_serving(mms_env, monkeypatc
 
     # Invalid UUID -> 404
     assert admin_client.get("/api/settings/thread-mms/not-a-uuid").status_code == 404
+
+
+def _make_large_image_bytes(fmt: str = "PNG", width: int = 1600, height: int = 1200, mode: str = "RGBA") -> bytes:
+    import io
+    import random
+    from PIL import Image
+
+    rng = random.Random(42)
+    # Use pseudo-random RGB bytes so PNG/JPEG output reliably exceeds 500 KB
+    channels = 4 if mode == "RGBA" else 3
+    raw = bytes(rng.getrandbits(8) for _ in range(width * height * channels))
+    img = Image.frombytes(mode, (width, height), raw)
+    buf = io.BytesIO()
+    if fmt == "JPEG":
+        img.convert("RGB").save(buf, format="JPEG", quality=95)
+    else:
+        img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_optimize_mms_image_attachment_resizes_large_and_preserves_small():
+    from backend.services.media_asset_service import (
+        MMS_MAX_TOTAL_IMAGE_BYTES,
+        UnsupportedImageError,
+        optimize_mms_image_attachment,
+    )
+
+    large_png = _make_large_image_bytes(fmt="PNG", width=1600, height=1200, mode="RGBA")
+    assert len(large_png) > 500 * 1024
+
+    out_bytes, out_ext, out_mime = optimize_mms_image_attachment(large_png)
+    assert len(out_bytes) <= MMS_MAX_TOTAL_IMAGE_BYTES
+    assert out_ext == "jpg"
+    assert out_mime == "image/jpeg"
+    assert out_bytes.startswith(b"\xff\xd8\xff")
+
+    # Small image passes through unchanged
+    small_bytes, small_ext, small_mime = optimize_mms_image_attachment(PNG_BYTES)
+    assert small_bytes == PNG_BYTES
+    assert small_ext == "png"
+    assert small_mime == "image/png"
+
+    # Corrupt image with valid magic header raises UnsupportedImageError
+    with pytest.raises(UnsupportedImageError):
+        optimize_mms_image_attachment(b"\xff\xd8\xff\xe0" + b"\x00" * 300_000, max_bytes=1024)
+
+
+def test_send_mms_optimizes_attachments_without_mutating_caller_and_fails_closed(monkeypatch):
+    from backend import mobilemessage_service
+    from backend.services.media_asset_service import MMS_MAX_TOTAL_IMAGE_BYTES
+
+    posted_payloads = []
+
+    class _OkResp:
+        status_code = 202
+
+        @staticmethod
+        def json():
+            return {"id": "gw-mms-1", "state": "Pending"}
+
+    monkeypatch.setattr(
+        mobilemessage_service,
+        "load_config",
+        lambda: {
+            "outboundProvider": "android_gateway",
+            "androidGatewayEnabled": True,
+            "androidGatewayUrl": "https://gw.example.com",
+            "androidGatewayUsername": "u",
+            "androidGatewayPassword": "p",
+        },
+    )
+    monkeypatch.setattr(
+        mobilemessage_service.requests,
+        "post",
+        lambda url, json=None, **kw: posted_payloads.append(json) or _OkResp(),
+    )
+
+    large_png = _make_large_image_bytes(fmt="PNG", width=1600, height=1200, mode="RGBA")
+    orig_b64 = base64.b64encode(large_png).decode("ascii")
+    caller_attachments = [
+        {"contentType": "image/png", "name": "huge_photo.png", "data": orig_b64}
+    ]
+    caller_snapshot = [dict(item) for item in caller_attachments]
+
+    res = mobilemessage_service.send_mms("+61412345678", "Photo", caller_attachments)
+    assert res["status"] == "success"
+    assert caller_attachments == caller_snapshot
+    assert len(posted_payloads) == 1
+    sent_att = posted_payloads[0]["mmsMessage"]["attachments"][0]
+    assert sent_att["name"] == "huge_photo.jpg"
+    assert sent_att["contentType"] == "image/jpeg"
+    sent_raw = base64.b64decode(sent_att["data"])
+    assert len(sent_raw) <= MMS_MAX_TOTAL_IMAGE_BYTES
+
+    # Multi-image (4 large attachments) keeps total raw bytes <= 280 KB
+    posted_payloads.clear()
+    multi_attachments = [
+        {"contentType": "image/png", "name": f"img_{i}.png", "data": orig_b64}
+        for i in range(4)
+    ]
+    res_multi = mobilemessage_service.send_mms("+61412345678", "Four", multi_attachments)
+    assert res_multi["status"] == "success"
+    sent_multi = posted_payloads[0]["mmsMessage"]["attachments"]
+    assert len(sent_multi) == 4
+    total_raw = sum(len(base64.b64decode(a["data"])) for a in sent_multi)
+    assert total_raw <= MMS_MAX_TOTAL_IMAGE_BYTES
+
+    # Corrupt base64 / unreadable image bytes fail closed without raising or posting
+    posted_payloads.clear()
+    err_b64 = mobilemessage_service.send_mms(
+        "+61412345678",
+        "Bad",
+        [{"contentType": "image/jpeg", "name": "bad.jpg", "data": "not-valid-base64!!!"}],
+    )
+    assert err_b64["status"] == "error"
+    assert err_b64["provider"] == "android_gateway"
+    assert posted_payloads == []
+
+    corrupt_img_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 300_000).decode("ascii")
+    err_img = mobilemessage_service.send_mms(
+        "+61412345678",
+        "Corrupt",
+        [{"contentType": "image/jpeg", "name": "corrupt.jpg", "data": corrupt_img_b64}],
+    )
+    assert err_img["status"] == "error"
+    assert err_img["provider"] == "android_gateway"
+    assert posted_payloads == []

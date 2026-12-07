@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import io
 import json
 import os
 import re
 from typing import Any, Dict, Optional, Tuple
 import uuid
+
+from PIL import Image, ImageOps
 
 try:
     from backend.core.config import DATA_DIR
@@ -17,6 +20,7 @@ except ImportError:
     from core.utils import _dyn
 
 MAX_IMAGE_ASSET_BYTES = 5 * 1024 * 1024
+MMS_MAX_TOTAL_IMAGE_BYTES = 280 * 1024
 SUPPORTED_IMAGE_EXTENSIONS = ("jpg", "png", "webp")
 _IMAGE_SIGNATURES: Dict[bytes, Tuple[str, str]] = {
     b"\xff\xd8\xff": ("jpg", "image/jpeg"),
@@ -487,12 +491,61 @@ def get_thread_mms_image_state(message_id: str) -> Dict[str, Any]:
     )
 
 
+def optimize_mms_image_attachment(
+    data: bytes,
+    *,
+    max_bytes: int = MMS_MAX_TOTAL_IMAGE_BYTES,
+    max_dimension: int = 1280,
+) -> Tuple[bytes, str, str]:
+    """Resize and JPEG-compress an outbound MMS image attachment to fit within max_bytes."""
+    detected = detect_image_asset(data)
+    if not detected:
+        raise UnsupportedImageError("Use a JPEG, PNG, or WebP image.")
+    ext, media_type = detected
+    if len(data) <= max_bytes:
+        return data, ext, media_type
+
+    try:
+        with Image.open(io.BytesIO(data)) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                rgb_img = Image.new("RGB", rgba.size, (255, 255, 255))
+                rgb_img.paste(rgba, mask=rgba.split()[3])
+            else:
+                rgb_img = img.convert("RGB")
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise UnsupportedImageError("Unable to decode MMS image attachment.") from exc
+
+    dims = []
+    for dim in (max_dimension, 1024, 800, 640, 480, 320):
+        if dim > 0 and dim <= max_dimension and dim not in dims:
+            dims.append(dim)
+
+    resampling = getattr(Image, "Resampling", Image).LANCZOS
+    for target_dim in dims:
+        candidate = rgb_img.copy()
+        candidate.thumbnail((target_dim, target_dim), resampling)
+        for quality in (85, 75, 65, 55, 45, 35):
+            buf = io.BytesIO()
+            candidate.save(buf, format="JPEG", quality=quality, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) <= max_bytes:
+                return encoded, "jpg", "image/jpeg"
+
+    raise ImageTooLargeError(
+        f"Unable to compress MMS image within {max_bytes} bytes."
+    )
+
+
 __all__ = [
     "MAX_IMAGE_ASSET_BYTES",
+    "MMS_MAX_TOTAL_IMAGE_BYTES",
     "SUPPORTED_IMAGE_EXTENSIONS",
     "ImageTooLargeError",
     "UnsupportedImageError",
     "detect_image_asset",
+    "optimize_mms_image_attachment",
     "write_bytes_atomic",
     "write_json_atomic",
     "load_image_asset_meta",

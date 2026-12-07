@@ -12,3 +12,4 @@ tzdata
 pywebpush
 cryptography
 requests
+pillow

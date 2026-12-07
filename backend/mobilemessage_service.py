@@ -1,9 +1,10 @@
+import base64
 import json
 import os
 import re
 import urllib.parse
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from requests.auth import HTTPBasicAuth
@@ -676,6 +677,68 @@ def _send_via_android_gateway_mms(
         }
 
 
+def _prepare_mms_attachments(
+    attachments: List[Dict[str, str]],
+) -> Tuple[Optional[List[Dict[str, str]]], Optional[str]]:
+    """Validate and resize/compress outbound MMS attachments without mutating caller inputs."""
+    if not attachments:
+        return [], None
+
+    try:
+        from backend.services.media_asset_service import (
+            MMS_MAX_TOTAL_IMAGE_BYTES,
+            ImageTooLargeError,
+            UnsupportedImageError,
+            optimize_mms_image_attachment,
+        )
+    except ImportError:
+        from services.media_asset_service import (
+            MMS_MAX_TOTAL_IMAGE_BYTES,
+            ImageTooLargeError,
+            UnsupportedImageError,
+            optimize_mms_image_attachment,
+        )
+
+    per_budget = max(1, MMS_MAX_TOTAL_IMAGE_BYTES // len(attachments))
+    prepared: List[Dict[str, str]] = []
+
+    for att in attachments:
+        if not isinstance(att, dict):
+            return None, "Invalid MMS attachment data."
+        raw_b64 = att.get("data")
+        if not isinstance(raw_b64, str) or not raw_b64:
+            return None, "Invalid MMS attachment data."
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except (ValueError, TypeError):
+            return None, "Invalid MMS attachment data."
+
+        try:
+            out_bytes, out_ext, out_mime = optimize_mms_image_attachment(
+                raw_bytes, max_bytes=per_budget
+            )
+        except (UnsupportedImageError, ImageTooLargeError) as exc:
+            return None, str(exc)
+
+        orig_name = str(att.get("name") or "attachment")
+        stem, existing_ext = os.path.splitext(orig_name)
+        orig_ext = existing_ext.lstrip(".").lower()
+        new_ext = f".{out_ext}" if out_ext != orig_ext else (existing_ext or f".{out_ext}")
+        prepared.append(
+            {
+                "contentType": out_mime,
+                "name": (stem or "attachment") + new_ext,
+                "data": base64.b64encode(out_bytes).decode("ascii"),
+            }
+        )
+
+    total_bytes = sum(len(base64.b64decode(item["data"])) for item in prepared)
+    if total_bytes > MMS_MAX_TOTAL_IMAGE_BYTES:
+        return None, f"Total MMS attachment size exceeds {MMS_MAX_TOTAL_IMAGE_BYTES} bytes."
+
+    return prepared, None
+
+
 def send_mms(
     to_phone: str,
     text: str,
@@ -704,7 +767,14 @@ def send_mms(
             "provider": "mobilemessage",
             "reason": "MMS is not supported by MobileMessage; switch outbound provider to Android SMS Gateway.",
         }
-    return _send_via_android_gateway_mms(cfg, clean_to, text, attachments, idempotency_key)
+    prepared_attachments, err = _prepare_mms_attachments(attachments)
+    if err is not None or prepared_attachments is None:
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "reason": err or "Invalid MMS attachment data.",
+        }
+    return _send_via_android_gateway_mms(cfg, clean_to, text, prepared_attachments, idempotency_key)
 
 
 def delivery_error(result: Dict[str, Any]) -> Optional[str]:
