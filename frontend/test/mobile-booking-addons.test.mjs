@@ -19,9 +19,15 @@ const bookingRoute = await readFile(
 test('phone booking inserts an optional add-ons step without changing the desktop sequence', () => {
   assert.match(booking, /matchMedia\('\(max-width: 639px\)'\)/);
   assert.match(booking, /type Step = 1 \| 'addons' \| 2 \| 3 \| 4/);
+  assert.match(booking, /Promise\.all\(\[\s*getServices\(\{ activeOnly: true \}\),\s*getServiceAddons\(\)/);
   assert.match(booking, /isPhoneViewport && offeredAddons\.length > 0 \? 'addons' : 2/);
   assert.match(booking, /showAddonStep \? 'addons' : 1/);
   assert.match(booking, /Skip add-ons →/);
+});
+
+test('a service without add-ons keeps the existing service-to-time path', () => {
+  assert.match(booking, /offeredAddons\.length > 0 \? 'addons' : 2/);
+  assert.match(booking, /setStep\(isPhoneViewport && offeredAddons\.length > 0 \? 'addons' : 2\)/);
 });
 
 test('mobile add-on selections survive navigation and enter the booking payload and summary', () => {
