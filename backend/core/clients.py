@@ -301,11 +301,11 @@ def get_business_variable_values() -> Dict[str, str]:
 
 
 def get_line_business_variable_values(account_key: str) -> Dict[str, str]:
-    """Add the single SMS identity to the shared business variables."""
+    """Add the selected line's identity fields without changing shared values."""
     resolve_ctx = _dyn("resolve_provider_context", resolve_provider_context)
     context = resolve_ctx(account_key)
     get_biz_vars = _dyn("get_business_variable_values", get_business_variable_values)
-    values = get_biz_vars()
+    values = get_biz_vars() if account_key == "primary" else {}
     get_profile = _dyn("get_line_profile", get_line_profile)
     profile = get_profile(account_key)
     information_url = profile["informationUrl"].strip()
@@ -325,8 +325,10 @@ def get_line_business_variable_values(account_key: str) -> Dict[str, str]:
 
 
 def effective_line_user_prompt(account_key: str, shared_prompt: str) -> str:
-    """The application has one shared customer prompt."""
-    return shared_prompt
+    """Use an explicitly saved line prompt, falling back to the shared template."""
+    get_profile = _dyn("get_line_profile", get_line_profile)
+    line_prompt = get_profile(account_key)["userPrompt"].strip()
+    return line_prompt or shared_prompt
 
 
 # ===========================================================================
@@ -401,9 +403,10 @@ class GoogleCalendarService:
         return build("calendar", "v3", http=authed_http, cache_discovery=False)
 
     def _get_service(self):
-        if self.service is not self._default_service:
+        default_service = getattr(self, "_default_service", self.service)
+        if self.service is not default_service:
             return self.service
-        if self._creds is None:
+        if getattr(self, "_creds", None) is None:
             return self.service
         svc = getattr(self._thread_local, "service", None)
         if svc is None:
@@ -412,10 +415,14 @@ class GoogleCalendarService:
         return svc
 
     def _execute_calendar_call(self, fn: Callable[[Any], Any]) -> Any:
-        if self.service is not self._default_service:
+        default_service = getattr(self, "_default_service", self.service)
+        if self.service is not default_service or not hasattr(self, "_default_service"):
             if self.service is None:
                 raise RuntimeError("Google Calendar service is not configured.")
-            with self._service_lock:
+            service_lock = getattr(self, "_service_lock", None)
+            if service_lock is None:
+                return fn(self.service)
+            with service_lock:
                 return fn(self.service)
         svc = self._get_service()
         if svc is None:

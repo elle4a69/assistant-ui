@@ -42,6 +42,7 @@ try:
     )
     from backend.services.settings_service import (
         get_business_variable_values, load_business_variables, load_line_services,
+        load_service_addons,
     )
     from backend.services.sms_service import find_thread_by_phone
     from backend.services.arrival_service import (
@@ -77,6 +78,7 @@ except ImportError:
     )
     from services.settings_service import (
         get_business_variable_values, load_business_variables, load_line_services,
+        load_service_addons,
     )
     from services.sms_service import find_thread_by_phone
     from services.arrival_service import (
@@ -85,6 +87,38 @@ except ImportError:
     from knowledge import render_template_variables
 
 router = APIRouter()
+
+
+def _resolve_booking_addons(
+    service: Dict[str, Any],
+    service_id: str,
+    requested_addon_ids: List[str],
+    addon_catalogue: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return only add-ons explicitly configured for the selected service."""
+    available_addon_ids = {
+        str(addon_id).strip()
+        for addon_id in service.get("addonIds", [])
+        if str(addon_id).strip()
+    }
+    addons_by_id = {
+        str(addon.get("id") or "").strip(): addon
+        for addon in addon_catalogue
+        if isinstance(addon, dict) and str(addon.get("id") or "").strip()
+    }
+    selected_addons = []
+    for addon_id in requested_addon_ids:
+        addon = addons_by_id.get(addon_id)
+        applies_to_service = addon_id in available_addon_ids or service_id in (
+            addon.get("serviceIds", []) if addon else []
+        )
+        if addon is None or not applies_to_service:
+            raise HTTPException(
+                status_code=422,
+                detail="One or more selected add-ons are unavailable for this service.",
+            )
+        selected_addons.append(addon)
+    return selected_addons
 
 @router.get("/api/calendar/bookings")
 def get_bookings(
@@ -545,9 +579,23 @@ def create_manual_booking(
                 "price": 100
             }
             
-        duration = service.get("duration", 60)
+        addon_catalogue = _dyn("load_service_addons", load_service_addons)()
+        selected_addons = _resolve_booking_addons(
+            service, payload.serviceId, payload.addonIds, addon_catalogue,
+        )
+
+        duration = int(service.get("duration", 60) or 0) + sum(
+            int(addon.get("duration", addon.get("extraTime", 0)) or 0)
+            for addon in selected_addons
+        )
+        service_label = service["name"]
+        if selected_addons:
+            service_label += " + " + " + ".join(str(addon["name"]) for addon in selected_addons)
+        total_price = int(service.get("price", 0) or 0) + sum(
+            int(addon.get("price", 0) or 0) for addon in selected_addons
+        )
         end_dt = start_dt + timedelta(minutes=duration)
-        summary = f"{payload.name} - {service['name']} ({provider['name']})"
+        summary = f"{payload.name} - {service_label} ({provider['name']})"
         cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
         with cal_lock:
             avail_err_fn = _dyn("booking_availability_error", booking_availability_error)
@@ -576,7 +624,7 @@ def create_manual_booking(
         )
         local_booking = _arrival_booking(db, str(booking_id))
         if local_booking:
-            local_booking.amount = int(service.get("price", 0) or 0)
+            local_booking.amount = total_price
         arrival_link = _arrival_public_link(arrival_token)
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")
@@ -592,7 +640,7 @@ def create_manual_booking(
         confirmation_variables = {
             **get_business_variable_values(),
             "name": payload.name,
-            "service": service["name"],
+            "service": service_label,
             "provider": provider["name"],
             "time": formatted_time,
             "arrival_link": arrival_link,
@@ -659,7 +707,7 @@ def create_manual_booking(
             type="sms-delivery-failed" if delivery_failure else "resolution",
             agent_id="system",
             meta=json.dumps({
-                "detail": f"Booked {service['name']} for {payload.name}",
+                "detail": f"Booked {service_label} for {payload.name}",
                 **({"reason": delivery_failure[:500]} if delivery_failure else {}),
             }),
             at=datetime.utcnow()
@@ -686,7 +734,7 @@ def create_manual_booking(
                     "forceMaxAlarmVolume": True,
                     "title": "New Booking Confirmed",
                     "bodyLines": [
-                        redact_phone_numbers(f"{payload.name} · {service['name']}"),
+                        redact_phone_numbers(f"{payload.name} · {service_label}"),
                         formatted_time,
                     ],
                     "ackEndpoint": None,
@@ -703,6 +751,10 @@ def create_manual_booking(
             "smsError": "Booking saved, but the confirmation SMS was not sent." if delivery_failure else None,
             "arrivalLink": arrival_link,
             "arrivalSessionId": arrival_session.id,
+            "addons": [
+                {"id": addon["id"], "name": addon["name"]}
+                for addon in selected_addons
+            ],
         }
     except HTTPException:
         db.rollback()
@@ -719,6 +771,7 @@ __all__ = [
     "delete_booking_endpoint",
     "get_free_slots_endpoint",
     "get_booking_reminder_settings",
+    "_resolve_booking_addons",
     "save_booking_reminder_settings",
     "create_manual_booking",
 ]

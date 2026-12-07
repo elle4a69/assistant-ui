@@ -78,7 +78,7 @@ class WebhookSMSInput(BaseModel):
 class AdminSmsSimulationInput(BaseModel):
     customer_phone: str
     body: str
-    sms_account_key: Literal["primary"] = "primary"
+    sms_account_key: Literal["primary", "secondary"] = "primary"
 
 
 class BulkSmsSendInput(BaseModel):
@@ -86,7 +86,7 @@ class BulkSmsSendInput(BaseModel):
 
     recipients: List[str] = Field(min_length=1, max_length=100)
     message: str = Field(min_length=1, max_length=1600)
-    smsAccountKey: Literal["primary"] = "primary"
+    smsAccountKey: Literal["primary", "secondary"] = "primary"
     clientRequestId: str = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
@@ -265,7 +265,7 @@ class SmsLearningPreviewInput(BaseModel):
 
 class SmsLearningCandidateInput(BaseModel):
     id: str = Field(min_length=1, max_length=200)
-    account_key: Literal["primary"] = "primary"
+    account_key: Literal["primary", "secondary"] = "primary"
     topic: str = Field(min_length=1, max_length=1200)
     applies_when: str = Field(min_length=1, max_length=1200)
     instruction: str = Field(min_length=1, max_length=1200)
@@ -287,7 +287,7 @@ class SmsLearningImportInput(BaseModel):
 class ArrivalInviteInput(BaseModel):
     summary: str = Field(min_length=1, max_length=300)
     customerPhone: Optional[str] = Field(default=None, max_length=50)
-    smsAccountKey: Optional[Literal["primary"]] = "primary"
+    smsAccountKey: Optional[Literal["primary", "secondary"]] = "primary"
     threadId: Optional[str] = Field(default=None, max_length=100)
     startTime: datetime
     endTime: datetime
@@ -386,11 +386,17 @@ class UpdateBookingInput(BaseModel):
 
 class ManualBookingInput(BaseModel):
     serviceId: str
+    addonIds: List[str] = Field(default_factory=list, max_length=100)
     name: str
     phone: str
     startTime: str
     notes: Optional[str] = None
-    providerKey: Literal["tori"] = "tori"
+    providerKey: Literal["tori", "anonymous"] = "tori"
+
+    @model_validator(mode="after")
+    def normalize_addon_ids(self):
+        self.addonIds = list(dict.fromkeys(value.strip() for value in self.addonIds if value.strip()))
+        return self
 
 
 class BookingReminderInput(BaseModel):

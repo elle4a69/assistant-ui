@@ -408,7 +408,7 @@ class KnowledgeRepository:
                         or raw.get("scope")
                         or "primary"
                     ).strip().casefold()
-                    if account_key not in {"primary", "shared"}:
+                    if account_key not in {"primary", "secondary", "shared"}:
                         account_key = "primary"
 
                     knowledge_type = str(

@@ -27,6 +27,7 @@ PERSIST_DIR = "/data" if os.path.exists("/data") else BASE_DIR
 CONFIG_PATH = os.path.join(PERSIST_DIR, "data", "mobilemessage.json")
 API_BASE_URL = "https://api.mobilemessage.com.au/v1"
 SMS_ACCOUNT_KEY = "primary"
+ACCOUNT_KEYS = ("primary", "secondary")
 _resolved_sender: Optional[str] = None
 
 
@@ -154,6 +155,34 @@ def load_config() -> Dict[str, Any]:
     return config
 
 
+def load_accounts_config() -> Dict[str, Dict[str, Any]]:
+    """Return account-scoped gateway settings for legacy dual-line consumers.
+
+    The unified gateway remains the primary outbound configuration. A saved
+    legacy ``accounts`` object is still honored so inbound routing and existing
+    account-scoped data remain isolated during the gateway transition.
+    """
+    accounts: Dict[str, Dict[str, Any]] = {"primary": load_config()}
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
+                saved = json.load(handle)
+            saved_accounts = saved.get("accounts") if isinstance(saved, dict) else None
+            if isinstance(saved_accounts, dict):
+                for key in ACCOUNT_KEYS:
+                    value = saved_accounts.get(key)
+                    if isinstance(value, dict):
+                        if key == "primary":
+                            merged = dict(accounts["primary"])
+                            merged.update(value)
+                            accounts[key] = merged
+                        else:
+                            accounts[key] = dict(value)
+        except (OSError, ValueError):
+            pass
+    return accounts
+
+
 def save_config(new_config: Dict[str, Any]) -> bool:
     """Persist the unified single-line SMS gateway configuration."""
     global _resolved_sender
@@ -175,12 +204,15 @@ def matched_account_key_for_inbound_number(to_phone: str) -> Optional[str]:
     destination = normalize_sms_destination(to_phone)
     if not destination:
         return None
-    config = load_config()
-    mm_enabled = config.get("mobilemessageEnabled")
-    if mm_enabled is None:
-        mm_enabled = config.get("enabled", False)
-    sender = normalize_sms_destination(str(config.get("sender", "")))
-    return SMS_ACCOUNT_KEY if bool(mm_enabled) and bool(sender) and sender == destination else None
+    matches = []
+    for key, config in load_accounts_config().items():
+        mm_enabled = config.get("mobilemessageEnabled")
+        if mm_enabled is None:
+            mm_enabled = config.get("enabled", False)
+        sender = normalize_sms_destination(str(config.get("sender", "")))
+        if bool(mm_enabled) and bool(sender) and sender == destination:
+            matches.append(key)
+    return matches[0] if len(matches) == 1 else None
 
 
 def account_key_for_inbound_number(to_phone: str) -> str:

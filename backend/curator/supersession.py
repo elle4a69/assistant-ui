@@ -51,7 +51,7 @@ def _curator_effective_record_snapshot(record: Dict[str, Any], *, source_index: 
 def _curator_authority_snapshot(records: List[Dict[str, Any]]) -> Dict[str, List[tuple[str, int, str]]]:
     """Compare authority results for every customer-facing line before writing."""
     snapshot: Dict[str, List[tuple[str, int, str]]] = {}
-    for account_key in ("primary",):
+    for account_key in ("primary", "secondary"):
         resolved = resolve_knowledge_authority(records, account_key=account_key)
         snapshot[account_key] = [
             (str(item.get("id") or ""), int(item.get("revision") or 1), str(item.get("canonical_key") or ""))
@@ -441,7 +441,7 @@ def _approve_curator_supersession_entry(entry: Dict[str, Any]) -> Dict[str, Any]
         raise ValueError("The curator proposal is not an accepted current draft.")
     if proposal_copy.get("proposed_action") not in {"draft_replacement", "draft_supersession"} or not _curator_proposal_is_current(proposal_copy):
         raise ValueError("The curator proposal is stale or is not a supersession.")
-    if entry.get("scope") not in {"shared", "primary"} or _curator_dynamic_claim_kind(str(entry.get("text") or "")):
+    if entry.get("scope") not in {"shared", "primary", "secondary"} or _curator_dynamic_claim_kind(str(entry.get("text") or "")):
         raise ValueError("The curator draft is not safe to activate.")
 
     knowledge_dir = get_main_attr("KNOWLEDGE_DIR", _DEFAULT_KNOWLEDGE_DIR)
@@ -500,4 +500,3 @@ def _approve_curator_supersession_entry(entry: Dict[str, Any]) -> Dict[str, Any]
             current["updated_at"] = datetime.utcnow().isoformat() + "Z"
             _save_curator_state(current_state)
     return approved_entry or entry
-

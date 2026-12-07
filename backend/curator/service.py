@@ -430,7 +430,7 @@ def _curator_invalid_metadata_fields(item: Dict[str, Any]) -> Dict[str, List[str
         missing.append("updated_at")
     if not str(item.get("canonical_key") or "").strip() or not item.get("_canonical_key_explicit", True):
         missing.append("canonical_key")
-    if str(raw.get("scope") or raw.get("sms_account_key") or "") not in {"shared", "primary", "internal"}:
+    if str(raw.get("scope") or raw.get("sms_account_key") or "") not in {"shared", "primary", "secondary", "internal"}:
         invalid.append("scope")
     if str(raw.get("status") or "") not in KNOWLEDGE_RECORD_STATUSES:
         invalid.append("status")
@@ -576,7 +576,7 @@ def inspect_knowledge_integrity(records: Optional[List[Dict[str, Any]]] = None, 
 
         if item.get("scope") == "shared":
             text = str(item.get("text") or "")
-            account_keys = get_main_attr("FIRST_CONTACT_ACCOUNT_KEYS", ("primary",))
+            account_keys = get_main_attr("FIRST_CONTACT_ACCOUNT_KEYS", ("primary", "secondary"))
             matches = [key for key in account_keys if _learning_other_provider_detail(text, key)]
             if matches:
                 findings.append(_curator_finding(
@@ -1029,4 +1029,3 @@ class KnowledgeCuratorService:
     @staticmethod
     def classify_model_failure(exc: Exception) -> str:
         return _classify_curator_model_failure(exc)
-

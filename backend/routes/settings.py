@@ -235,7 +235,7 @@ def list_blocked_contacts(db: Session = Depends(get_db)):
 
 @router.delete("/api/settings/blocked-contacts")
 def unblock_contact(
-    smsAccountKey: Literal["primary"] = Query("primary"),
+    smsAccountKey: Literal["primary", "secondary"] = Query(...),
     customerPhone: str = Query(...),
     db: Session = Depends(get_db),
 ):
@@ -438,7 +438,7 @@ def update_line_profiles(payload: LineProfilesInput):
 
 @router.post("/api/settings/line-profiles/{account_key}/auto-reply")
 def update_line_auto_reply(
-    account_key: Literal["primary"],
+    account_key: Literal["primary", "secondary"],
     payload: LineAutoReplyInput,
 ):
     """Persist one line's responder switch without overwriting its other settings."""
@@ -456,7 +456,7 @@ def update_line_auto_reply(
 
 
 @router.get("/api/settings/quick-replies/{account_key}")
-def get_quick_replies(account_key: Literal["primary"]):
+def get_quick_replies(account_key: Literal["primary", "secondary"]):
     return {
         "accountKey": account_key,
         "replies": load_quick_replies()[account_key],
@@ -465,7 +465,7 @@ def get_quick_replies(account_key: Literal["primary"]):
 
 @router.put("/api/settings/quick-replies/{account_key}/{slot_index}")
 def update_quick_reply(
-    account_key: Literal["primary"],
+    account_key: Literal["primary", "secondary"],
     slot_index: int,
     payload: QuickReplyInput,
 ):

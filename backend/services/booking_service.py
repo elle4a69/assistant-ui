@@ -112,6 +112,7 @@ logger = logging.getLogger(__name__)
 
 BOOKING_PROVIDERS = {
     "tori": {"name": "Tori", "sms_account_key": "primary"},
+    "anonymous": {"name": "Anonymous", "sms_account_key": "secondary"},
 }
 
 

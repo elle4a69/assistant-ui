@@ -242,7 +242,11 @@ def build_model_instructions(
     examples: list[tuple[str, str]],
     style_profile: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Combine the stable prompt with examples and an optional style overlay, validating zero unresolved placeholders."""
+    """Combine the stable prompt with examples and an optional style overlay, validating zero unresolved placeholders.
+
+    Booking replies must never ask for a secondary confirmation after the
+    customer has supplied the exact service, time, and name.
+    """
     sections = [
         system_prompt,
         _dyn("AVAILABILITY_REPLY_POLICY", AVAILABILITY_REPLY_POLICY),

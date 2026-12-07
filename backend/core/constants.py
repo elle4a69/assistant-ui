@@ -128,11 +128,9 @@ INTERNAL_INSTRUCTION_REPLY_PATTERNS = (
 # Account Keys, Labels & Formats
 # ===========================================================================
 
-# The application has one customer-facing SMS identity.  `primary` remains the
-# durable database value so existing records and integrations keep working.
 SMS_ACCOUNT_KEY = "primary"
-FIRST_CONTACT_ACCOUNT_KEYS = (SMS_ACCOUNT_KEY,)
-CONVERSATIONAL_AI_ACCOUNT_KEYS = frozenset({SMS_ACCOUNT_KEY})
+FIRST_CONTACT_ACCOUNT_KEYS = ("primary", "secondary")
+CONVERSATIONAL_AI_ACCOUNT_KEYS = frozenset(FIRST_CONTACT_ACCOUNT_KEYS)
 
 FIRST_CONTACT_AUTORESPONDER_DEFAULT = {
     "enabled": False,
@@ -141,7 +139,7 @@ FIRST_CONTACT_AUTORESPONDER_DEFAULT = {
     "message": "",
 }
 
-QUICK_REPLY_ACCOUNT_KEYS = (SMS_ACCOUNT_KEY,)
+QUICK_REPLY_ACCOUNT_KEYS = FIRST_CONTACT_ACCOUNT_KEYS
 QUICK_REPLY_DEFAULT_LABELS = ("ADDR", "LINK", "INFO", "TEXT 4", "TEXT 5")
 
 MESSAGE_EXPORT_COLUMNS = (
@@ -153,13 +151,25 @@ MESSAGE_EXPORT_COLUMNS = (
     "contact_reference",
 )
 
-LINE_SERVICE_FILENAMES = {SMS_ACCOUNT_KEY: "services.json"}
+LINE_SERVICE_FILENAMES = {
+    "primary": "line_1_services.json",
+    "secondary": "line_2_services.json",
+}
 
 LINE_PROFILE_DEFAULTS = {
-    SMS_ACCOUNT_KEY: {
-        "displayName": "SMS",
+    "primary": {
+        "displayName": "Line 1",
         "providerName": "Tori",
         "informationUrl": "",
+        "userPrompt": "",
+        "autoReplyEnabled": True,
+        "timezone": "Australia/Hobart",
+    },
+    "secondary": {
+        "displayName": "Line 2",
+        "providerName": "Anonymous",
+        "informationUrl": "",
+        "userPrompt": "",
         "autoReplyEnabled": True,
         "timezone": "Australia/Hobart",
     },
@@ -466,4 +476,3 @@ APPROVED_KNOWLEDGE_TEMPLATE_VARIABLES = frozenset({
 })
 
 BOOKING_LOCAL_TIMEZONE = "Australia/Melbourne"
-

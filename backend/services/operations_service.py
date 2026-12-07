@@ -389,7 +389,7 @@ def account_allows_conversational_ai(account_key: str) -> bool:
         from backend.core.config import CONVERSATIONAL_AI_ACCOUNT_KEYS
         return str(account_key or "").strip().lower() in CONVERSATIONAL_AI_ACCOUNT_KEYS
     except Exception:
-        return account_key == "primary"
+        return account_key in {"primary", "secondary"}
 
 
 def find_thread_by_phone(db: Session, phone: str, sms_account_key: str = "primary") -> Optional[Thread]:
@@ -716,6 +716,10 @@ OPERATIONS_RUNTIME_ACTIONS = {
     "hide_message_avatars": {"show_message_avatars": False},
     "enable_first_contact_autoresponder": {"first_contact_account": "primary", "enabled": True},
     "disable_first_contact_autoresponder": {"first_contact_account": "primary", "enabled": False},
+    "enable_tori_autoresponder": {"first_contact_account": "primary", "enabled": True},
+    "disable_tori_autoresponder": {"first_contact_account": "primary", "enabled": False},
+    "enable_anonymous_autoresponder": {"first_contact_account": "secondary", "enabled": True},
+    "disable_anonymous_autoresponder": {"first_contact_account": "secondary", "enabled": False},
 }
 
 OPERATIONS_TOOL_SCHEMAS = [
@@ -753,7 +757,7 @@ OPERATIONS_TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "phone": {"type": "string"},
-                "account_key": {"type": "string", "enum": ["primary"]},
+                "account_key": {"type": "string", "enum": ["primary", "secondary"]},
             },
             "required": ["phone", "account_key"],
             "additionalProperties": False,
@@ -771,7 +775,7 @@ OPERATIONS_TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "hours": {"type": "integer", "minimum": 1, "maximum": 720},
-                "account_key": {"type": ["string", "null"], "enum": ["primary", None]},
+                "account_key": {"type": ["string", "null"], "enum": ["primary", "secondary", None]},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20},
             },
             "required": ["hours", "account_key", "limit"],
@@ -826,7 +830,7 @@ OPERATIONS_TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "phone": {"type": "string", "minLength": 3, "maxLength": 40},
-                "account_key": {"type": "string", "enum": ["primary"]},
+                "account_key": {"type": "string", "enum": ["primary", "secondary"]},
                 "draft_intent": {"type": "string", "minLength": 1, "maxLength": 1600},
             },
             "required": ["phone", "account_key", "draft_intent"],
@@ -846,7 +850,7 @@ OPERATIONS_TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "phone": {"type": "string", "minLength": 3, "maxLength": 40},
-                "account_key": {"type": "string", "enum": ["primary"]},
+                "account_key": {"type": "string", "enum": ["primary", "secondary"]},
                 "message": {"type": "string", "minLength": 1, "maxLength": 1600},
                 "reason": {"type": ["string", "null"], "maxLength": 1000},
             },
@@ -867,7 +871,7 @@ OPERATIONS_TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "phone": {"type": "string", "minLength": 3, "maxLength": 40},
-                "account_key": {"type": "string", "enum": ["primary"]},
+                "account_key": {"type": "string", "enum": ["primary", "secondary"]},
                 "message": {"type": "string", "minLength": 1, "maxLength": 1600},
                 "reason": {"type": ["string", "null"], "maxLength": 1000},
             },
@@ -891,7 +895,7 @@ OPERATIONS_TOOL_SCHEMAS = [
                 "start_at": {"type": "string", "minLength": 10, "maxLength": 40},
                 "end_at": {"type": "string", "minLength": 10, "maxLength": 40},
                 "direction": {"type": "string", "enum": ["inbound", "outbound", "any"]},
-                "account_key": {"type": ["string", "null"], "enum": ["primary", None]},
+                "account_key": {"type": ["string", "null"], "enum": ["primary", "secondary", None]},
                 "cursor": {"type": ["string", "null"], "maxLength": 1000},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             },
@@ -1378,24 +1382,25 @@ def _operations_recent_failures(db: Session, limit: int) -> Dict[str, Any]:
 
 
 def _operations_sms_accounts() -> Dict[str, Any]:
-    config = mobilemessage_service.load_config()
+    accounts = mobilemessage_service.load_accounts_config()
     responders = _dyn("load_first_contact_autoresponders", load_first_contact_autoresponders)()
     return {
         "status": "ok",
         "accounts": {
-            "primary": {
-                "label": "SMS",
+            key: {
+                "label": get_line_profile(key).get("displayName") or key.title(),
                 "sender": config.get("sender"),
                 "enabled": bool(config.get("enabled")),
                 "credentials_configured": bool(config.get("username") and config.get("password")),
-                "conversational_ai_enabled": account_allows_conversational_ai("primary"),
+                "conversational_ai_enabled": account_allows_conversational_ai(key),
                 "first_contact": {
-                    "enabled": responders.get("primary", {}).get("enabled", False),
-                    "cooldown_days": responders.get("primary", {}).get("cooldownDays"),
-                    "delay_seconds": responders.get("primary", {}).get("delaySeconds"),
-                    "message_configured": bool(responders.get("primary", {}).get("message")),
+                    "enabled": responders.get(key, {}).get("enabled", False),
+                    "cooldown_days": responders.get(key, {}).get("cooldownDays"),
+                    "delay_seconds": responders.get(key, {}).get("delaySeconds"),
+                    "message_configured": bool(responders.get(key, {}).get("message")),
                 },
-            },
+            }
+            for key, config in accounts.items()
         },
     }
 
@@ -1505,7 +1510,7 @@ def _operations_prepare_customer_sms_context(
 ) -> Dict[str, Any]:
     """Expose the responder's existing, account-bound authoring inputs without sending anything."""
 
-    if account_key != "primary":
+    if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
         return {"status": "rejected", "reason": "Use the configured SMS account."}
     destination = mobilemessage_service.normalize_sms_destination(phone)
     if not destination:
@@ -1601,7 +1606,7 @@ def _operations_send_sms(
 ) -> Dict[str, Any]:
     """Send one owner-authorised SMS through the normal gateway, history, and audit paths."""
 
-    if account_key != "primary":
+    if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
         return {"status": "rejected", "reason": "Use the configured SMS account."}
     destination = mobilemessage_service.normalize_sms_destination(phone)
     if not destination:
@@ -1781,7 +1786,7 @@ def _operations_save_sms_draft(
 ) -> Dict[str, Any]:
     """Save an owner-approved, validated follow-up draft without dispatching SMS."""
 
-    if account_key != "primary":
+    if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
         return {"status": "rejected", "reason": "Use the configured SMS account."}
     destination = mobilemessage_service.normalize_sms_destination(phone)
     if not destination:
@@ -1968,8 +1973,8 @@ def _operations_search_message_bodies(
     start, end = _operations_bounded_range(start_at, end_at)
     if direction not in {"inbound", "outbound", "any"}:
         raise ValueError("direction must be inbound, outbound or any.")
-    if account_key not in {None, "primary"}:
-        raise ValueError("account_key must be primary or null.")
+    if account_key not in {None, "primary", "secondary"}:
+        raise ValueError("account_key must be primary, secondary or null.")
     bounded_limit = max(1, min(50, int(limit)))
     decoded_cursor = _operations_decode_message_cursor(cursor)
 
@@ -2362,7 +2367,7 @@ def _operations_find_message_threads(
                 "thread_id": thread.id,
                 "phone": thread.customer_phone,
                 "account_key": thread.sms_account_key,
-                "line": "SMS",
+                "line": get_line_profile(thread.sms_account_key).get("providerName") or thread.sms_account_key,
                 "state": thread.state,
                 "auto_reply_enabled": bool(thread.auto_reply_enabled),
                 "unread_count": thread.unread_count,
@@ -2482,7 +2487,7 @@ def _operations_inspect_message_thread(db: Session, thread_id: str) -> Dict[str,
             "thread_id": thread.id,
             "phone": thread.customer_phone,
             "account_key": thread.sms_account_key,
-            "line": "SMS",
+            "line": get_line_profile(thread.sms_account_key).get("providerName") or thread.sms_account_key,
             "state": thread.state,
             "auto_reply_enabled": bool(thread.auto_reply_enabled),
             "global_ai_enabled": AUTO_REPLY_GLOBAL_ENABLED,

@@ -72,7 +72,7 @@ HOUSEKEEPING_ACTIONS: Set[str] = {
 }
 
 AUTHORIZED_ROLES: Set[str] = {"owner", "admin"}
-VALID_SCOPES: Set[str] = {"primary", "shared"}
+VALID_SCOPES: Set[str] = {"primary", "secondary", "shared"}
 MIN_AUTONOMOUS_CONFIDENCE: float = 0.80
 
 

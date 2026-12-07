@@ -151,7 +151,7 @@ def save_learned_information(
     entry["retrieval_enabled"] = bool(
         classification.get("retrieval_enabled")
         and not unsafe
-        and entry["scope"] == "primary"
+        and entry["scope"] in FIRST_CONTACT_ACCOUNT_KEYS
     )
     upsert_fn = _dyn("_upsert_learned_information_entry", _upsert_learned_information_entry)
     if upsert_fn(entry) is False:
@@ -294,7 +294,7 @@ def approve_learned_information_entry(entry_id: str) -> Dict[str, Any]:
         "category": classification.get("category", "internal_or_uncertain"),
         "classification_version": classification.get("classification_version", KNOWLEDGE_CLASSIFICATION_VERSION),
         "classification_status": classification.get("classification_status", "classified"),
-        "retrieval_enabled": not unsafe and entry.get("scope") in {"shared", "primary"},
+        "retrieval_enabled": not unsafe and entry.get("scope") in {"shared", "primary", "secondary"},
     }
     if unsafe:
         updates["review_note"] = "Approved for audit only; literal time-sensitive, pricing, arrival, customer-specific, or uncertain material is not injected into AI replies."
@@ -553,7 +553,7 @@ def save_manual_learning(
         "type": "manual_guidance",
         "source_type": "manual_guidance",
         "canonical_key": _canonical_knowledge_key(structured["topic"]),
-        "sms_account_key": scope if scope == "primary" else "shared",
+        "sms_account_key": scope if scope in FIRST_CONTACT_ACCOUNT_KEYS else "shared",
         "topic": structured["topic"],
         "applies_when": structured["applies_when"],
         "instruction": structured["instruction"],
@@ -573,7 +573,7 @@ def save_manual_learning(
     entry.update(classify_knowledge_entries([entry]).get(entry["id"], _quarantined_knowledge_classification()))
     entry["review_status"] = "pending"
     entry["retrieval_enabled"] = False
-    if scope == "primary":
+    if scope in FIRST_CONTACT_ACCOUNT_KEYS:
         entry["scope"] = scope
         entry["source_account_key"] = scope
     _upsert_learned_information_entry(entry)

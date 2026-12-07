@@ -3343,6 +3343,10 @@ export interface ServiceAddon {
 
   extraTime: number;
 
+  /** Server-side name for the additional appointment time. */
+
+  duration?: number;
+
   serviceIds: string[];
 
 }
@@ -3354,6 +3358,8 @@ export interface ServiceAddon {
 export interface BookingPayload {
 
   serviceId: string;
+
+  addonIds?: string[];
 
   name: string;
 
@@ -3977,7 +3983,12 @@ export async function getServiceAddons(): Promise<ServiceAddon[]> {
 
   if (!response.ok) throw new Error(`Failed to fetch service add-ons: ${response.statusText}`);
 
-  return response.json();
+  const addons = await response.json();
+  return addons.map((addon: ServiceAddon) => ({
+    ...addon,
+    extraTime: addon.extraTime ?? addon.duration ?? 0,
+    serviceIds: addon.serviceIds ?? [],
+  }));
 
 }
 
@@ -3987,7 +3998,14 @@ export async function saveServiceAddons(addons: ServiceAddon[]): Promise<{ statu
 
   const response = await apiFetch(`${API_BASE}/api/service-addons`, {
 
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addons }),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      addons: addons.map(({ extraTime, serviceIds: _serviceIds, ...addon }) => ({
+        ...addon,
+        duration: extraTime,
+      })),
+    }),
 
   });
 

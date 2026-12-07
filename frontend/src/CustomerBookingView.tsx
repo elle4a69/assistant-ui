@@ -3,16 +3,19 @@ import {
   getServices,
   getFreeBusy,
   createBooking,
+  getServiceAddons,
   getProviderAvatarUrl,
   Service,
+  ServiceAddon,
   FreeBusySlot
 } from './api';
 import { Sparkles, ChevronLeft, ChevronRight, Info, X } from 'lucide-react';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-// Steps: 1=Service, 2=DateTime, 3=ClientDetails, 4=Success
-type Step = 1 | 2 | 3 | 4;
+// Desktop keeps its existing numbered flow. Phone-sized screens insert add-ons
+// between service and time when the selected service offers any.
+type Step = 1 | 'addons' | 2 | 3 | 4;
 type ProviderKey = 'tori';
 
 const PROVIDER_NAMES: Record<ProviderKey, string> = {
@@ -186,10 +189,12 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
 
   // Data
   const [services, setServices] = useState<Service[]>([]);
+  const [serviceAddons, setServiceAddons] = useState<ServiceAddon[]>([]);
   const [freeSlots, setFreeSlots] = useState<FreeBusySlot[]>([]);
 
   // Selections
   const [selectedService, setSelectedService] = useState<Service | null>(null);
+  const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<FreeBusySlot | null>(null);
   const [expandedServiceId, setExpandedServiceId] = useState<Service['id'] | null>(null);
 
@@ -213,6 +218,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [nowTime, setNowTime] = useState(getMelbourneTime());
+  const [isPhoneViewport, setIsPhoneViewport] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   const scrollRef = useRef<HTMLDivElement>(null);
   const timeSlotsScrollRef = useRef<HTMLDivElement>(null);
   const nowLineRef = useRef<HTMLDivElement>(null);
@@ -221,6 +227,13 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
   useEffect(() => {
     const id = setInterval(() => setNowTime(getMelbourneTime()), 60_000);
     return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 639px)');
+    const updateViewport = () => setIsPhoneViewport(media.matches);
+    media.addEventListener('change', updateViewport);
+    return () => media.removeEventListener('change', updateViewport);
   }, []);
 
   // Scroll to top on step change
@@ -289,11 +302,18 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
     };
   }, [selectedDateStr, step]);
 
-  // Load services on mount
+  // Load the booking catalogue together so a quick tap cannot bypass an
+  // applicable mobile add-ons step while add-ons are still loading.
   useEffect(() => {
-    getServices({ activeOnly: true })
-      .then(setServices)
-      .catch(() => setError('Failed to load services. Please check backend connection.'));
+    Promise.all([
+      getServices({ activeOnly: true }),
+      getServiceAddons().catch(() => [] as ServiceAddon[]),
+    ])
+      .then(([loadedServices, loadedAddons]) => {
+        setServices(loadedServices);
+        setServiceAddons(loadedAddons);
+      })
+      .catch(() => setError('Failed to load the booking catalogue. Please check backend connection.'));
   }, []);
 
   // Load free slots when entering step 2 (DateTime selection)
@@ -301,7 +321,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
     if (step !== 2) return;
     setLoading(true);
     setError(null);
-    getFreeBusy(selectedService?.duration)
+    getFreeBusy((selectedService?.duration ?? 0) + selectedAddons.reduce((sum, addon) => sum + addon.extraTime, 0))
       .then(data => {
         setFreeSlots(data);
         if (data.length > 0) {
@@ -316,7 +336,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
       })
       .catch(() => setError('Failed to fetch availability. Please try again.'))
       .finally(() => setLoading(false));
-  }, [step, selectedService?.duration]);
+  }, [step, selectedService?.duration, selectedAddonIds]);
 
   // Validate name
   useEffect(() => {
@@ -365,16 +385,40 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
     return ps ? ps.slot : null;
   }, [preparsedSlots]);
 
-  const totalAmount = selectedService?.price ?? 0;
+  const availableAddons = useMemo(() => {
+    if (!selectedService) return [];
+    const serviceAddonIds = new Set(selectedService.addonIds ?? []);
+    return serviceAddons.filter(addon => (
+      serviceAddonIds.has(addon.id) || addon.serviceIds.includes(selectedService.id)
+    ));
+  }, [selectedService, serviceAddons]);
+
+  const selectedAddons = useMemo(
+    () => availableAddons.filter(addon => selectedAddonIds.includes(addon.id)),
+    [availableAddons, selectedAddonIds],
+  );
+
+  const totalAmount = (selectedService?.price ?? 0)
+    + selectedAddons.reduce((sum, addon) => sum + addon.price, 0);
 
   /** Which "visible" tab step is active: 1=Service, 2=Time, 3=Client */
-  const navActive = step <= 3 ? step : 3;
+  const showAddonStep = isPhoneViewport && availableAddons.length > 0;
+  const navItems: Array<{ label: string; step: 1 | 'addons' | 2 | 3 }> = [
+    { label: 'Service', step: 1 },
+    ...(showAddonStep ? [{ label: 'Add-ons', step: 'addons' as const }] : []),
+    { label: 'Time', step: 2 },
+    { label: 'Client', step: 3 },
+  ];
+  const navActiveIndex = step === 4
+    ? navItems.length - 1
+    : Math.max(0, navItems.findIndex(item => item.step === step));
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
   const handleReset = () => {
     setStep(1);
     setSelectedService(null);
+    setSelectedAddonIds([]);
     setSelectedSlot(null);
     setName('');
     setPhone(prefilledPhone);
@@ -414,6 +458,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
     try {
       const res = await createBooking({
         serviceId: selectedService.id,
+        addonIds: isPhoneViewport ? selectedAddonIds : undefined,
         name,
         phone,
         startTime: selectedSlot.startTime,
@@ -503,27 +548,23 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
         </div>}
 
         {/* ── Step Nav ────────────────────────────────────────────────────── */}
-        {step < 4 && (
+        {step !== 4 && (
           <div className={`${embedded ? 'bg-transparent border-b border-slate-300/40 px-0 mb-3' : 'bg-white border-b border-slate-100 px-5'} py-0 shrink-0 z-10`}>
             <div className="flex">
               {[
-                { label: 'Service', nav: 1 },
-                { label: 'Time',    nav: 2 },
-                { label: 'Client',  nav: 3 },
-              ].map(({ label, nav }, i, arr) => (
-                <div key={nav} className="flex items-center flex-1">
+                ...navItems,
+              ].map(({ label, step: navStep }, i, arr) => (
+                <div key={navStep} className="flex items-center flex-1">
                   <button
                     onClick={() => {
-                      if (nav === 1 && step > 1) setStep(1);
-                      if (nav === 2 && step > 2) setStep(2);
-                      // can't go forward
+                      if (i < navActiveIndex) setStep(navStep);
                     }}
-                    disabled={nav > navActive}
+                    disabled={i > navActiveIndex}
                     className={`
                       flex-1 py-3 text-center text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer bg-transparent
-                      ${nav === navActive
+                      ${i === navActiveIndex
                         ? 'border-[#7a0b2e] text-[#7a0b2e]'
-                        : nav < navActive
+                        : i < navActiveIndex
                           ? 'border-transparent text-slate-600 hover:text-slate-800'
                           : 'border-transparent text-slate-400 cursor-default'
                       }
@@ -541,7 +582,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
         )}
 
         {/* ── Time Banner ─────────────────────────────────────────────────── */}
-        {step < 4 && (
+        {step !== 4 && (
           <div className={`text-center py-1.5 text-[10px] sm:text-xs font-bold tracking-wider uppercase shrink-0 ${embedded ? 'text-slate-500 bg-transparent mb-3' : 'text-slate-500 bg-[#fafaf7] border-b border-slate-100'}`}>
             Our time: {nowTime}
           </div>
@@ -580,7 +621,17 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
                       <button
                         type="button"
                         aria-label={`Select ${srv.name}`}
-                        onClick={() => { setSelectedService(srv); setStep(2); }}
+                        onClick={() => {
+                          const offeredAddons = serviceAddons.filter(addon => (
+                            (srv.addonIds ?? []).includes(addon.id) || addon.serviceIds.includes(srv.id)
+                          ));
+                          if (selectedService?.id !== srv.id) {
+                            setSelectedAddonIds([]);
+                            setSelectedSlot(null);
+                          }
+                          setSelectedService(srv);
+                          setStep(isPhoneViewport && offeredAddons.length > 0 ? 'addons' : 2);
+                        }}
                         className="absolute inset-0 z-0 cursor-pointer rounded-xl bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d2143a]"
                       />
 
@@ -620,11 +671,63 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
               )}
             </StepPane>
           )}
+          {/* ── MOBILE STEP: Add-ons ──────────────────────────────────── */}
+          {step === 'addons' && selectedService && (
+            <StepPane>
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className="flex items-center gap-1 text-[#d2143a] text-xs font-bold hover:underline cursor-pointer bg-transparent border-none p-0 self-start"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> back
+              </button>
+
+              <div className="booking-crimson-outline rounded-xl bg-slate-950/80 p-4 text-slate-100 shadow-sm">
+                <h2 className="text-base font-extrabold text-white">Add something extra</h2>
+                <p className="mt-1 text-xs font-medium text-slate-400">Optional — choose any add-ons, or skip this step.</p>
+                <div className="mt-4 flex flex-col gap-3">
+                  {availableAddons.map(addon => {
+                    const checked = selectedAddonIds.includes(addon.id);
+                    return (
+                      <label key={addon.id} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${checked ? 'border-[#d2143a] bg-[#7a0b2e]/20' : 'border-slate-700 bg-slate-900/70'}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setSelectedAddonIds(current => (
+                            current.includes(addon.id)
+                              ? current.filter(id => id !== addon.id)
+                              : [...current, addon.id]
+                          ))}
+                          className="mt-0.5 size-4 accent-[#d2143a]"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-2 text-sm font-bold text-white">
+                            <span>{addon.name}</span>
+                            <span className="shrink-0 text-[#d2143a]">+AU${addon.price}</span>
+                          </span>
+                          {addon.description && <span className="mt-1 block text-xs leading-relaxed text-slate-400">{addon.description}</span>}
+                          {addon.extraTime > 0 && <span className="mt-1 block text-[11px] font-semibold text-slate-500">Adds {addon.extraTime} min.</span>}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="self-end bg-[#7a0b2e] hover:bg-[#5c0822] active:bg-[#450518] text-white text-sm font-bold px-7 py-3 rounded-full shadow-sm transition-colors cursor-pointer"
+              >
+                {selectedAddonIds.length > 0 ? 'Next →' : 'Skip add-ons →'}
+              </button>
+            </StepPane>
+          )}
           {/* ── STEP 2: Date & Time ─────────────────────────────────────── */}
           {step === 2 && (
             <StepPane>
               <button
-                onClick={() => setStep(1)}
+                onClick={() => setStep(showAddonStep ? 'addons' : 1)}
                 className="flex items-center gap-1 text-[#d2143a] text-xs font-bold hover:underline cursor-pointer bg-transparent border-none p-0 self-start"
               >
                 <ChevronLeft className="w-3.5 h-3.5" /> back
@@ -874,6 +977,13 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
                       <span className="font-semibold text-slate-200">{selectedService.name}</span>
                       <span className="tabular-nums text-white">AU${selectedService.price}.00</span>
                     </div>
+
+                    {selectedAddons.map(addon => (
+                      <div key={addon.id} className="flex justify-between">
+                        <span className="font-semibold text-slate-200">{addon.name}</span>
+                        <span className="tabular-nums text-white">AU${addon.price}.00</span>
+                      </div>
+                    ))}
 
                     <div className="mt-1 flex items-center justify-between border-t border-white/10 pt-2 text-base font-extrabold text-[#d2143a]">
                       <span>Total for booking:</span>
