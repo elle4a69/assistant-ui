@@ -255,20 +255,22 @@ test('parking image URL helpers, status normalization, and streamlined Stage 1 l
 
   const addressIdx = stage1Slice.indexOf('data-testid="arrival-address-card"');
   const mapsIdx = stage1Slice.indexOf('data-testid="arrival-maps-button"');
+  const checkinIdx = stage1Slice.indexOf('data-testid="arrival-checkin-button"');
   const parkingTextIdx = stage1Slice.indexOf('data-testid="arrival-parking-card"');
   const parkingImgIdx = stage1Slice.indexOf('data-testid="arrival-parking-image"');
   const rescheduleIdx = stage1Slice.indexOf('data-testid="arrival-reschedule-toggle"');
-  const checkinIdx = stage1Slice.indexOf('data-testid="arrival-checkin-button"');
 
   assert.ok(
     addressIdx > 0
       && mapsIdx > addressIdx
-      && parkingTextIdx > mapsIdx
+      && checkinIdx > mapsIdx
+      && parkingTextIdx > checkinIdx
       && parkingImgIdx > parkingTextIdx
-      && rescheduleIdx > parkingImgIdx
-      && checkinIdx > rescheduleIdx,
-    'Expected Stage 1 order: Address -> Google Maps -> Parking Instructions -> Parking Image -> Reschedule/Cancel -> Bottom Arrival Button',
+      && rescheduleIdx > parkingImgIdx,
+    'Expected Stage 1 order: Address -> Google Maps -> Arrival Button -> Parking Instructions -> Parking Image -> Reschedule/Cancel',
   );
+  assert.match(clientSrc, /Are you actually parked and ready now\?/);
+  assert.match(clientSrc, /Yes, I'm here and ready/);
 });
 
 test('arrival quick-reply image upload helpers, asset URL resolution, and chat image rendering', async () => {

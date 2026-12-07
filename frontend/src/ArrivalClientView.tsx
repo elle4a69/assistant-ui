@@ -772,7 +772,7 @@ export default function ArrivalClientView() {
         </div>
       </header>
 
-      <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col space-y-3 px-4 pt-3 pb-4">
+      <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col space-y-3 px-4 pt-1.5 pb-4">
         {loadingInitial && (
           <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600 shadow-sm">
             <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
@@ -819,16 +819,13 @@ export default function ArrivalClientView() {
             {arrivalAddress && (
               <div
                 data-testid="arrival-address-card"
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                className="rounded-2xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm"
               >
-                <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-                    <MapPin className="h-5 w-5" />
+                <div className="flex items-center gap-2">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                    <MapPin className="h-4 w-4" />
                   </div>
-                  <div>
-                    <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Address</p>
-                    <p className="mt-0.5 whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
-                  </div>
+                  <p className="whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
                 </div>
               </div>
             )}
@@ -846,13 +843,26 @@ export default function ArrivalClientView() {
               </a>
             )}
 
-            {arrivalParkingInstructions && (
+            <button
+              type="button"
+              onClick={() => {
+                unlockVoiceRingtoneAudio();
+                setArrivalConfirmOpen(true);
+              }}
+              disabled={activating}
+              data-testid="arrival-checkin-button"
+              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 hover:bg-amber-300 py-3.5 px-4 text-base sm:text-xl font-semibold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {activating && <Loader2 className="h-5 w-5 animate-spin" />}
+              <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
+            </button>
+
+            {Boolean((parkingImageUrl && !parkingImageLoadFailed) || arrivalParkingInstructions) && (
               <div
                 data-testid="arrival-parking-card"
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                className="rounded-2xl border border-slate-200 bg-white px-3 py-2 shadow-sm"
               >
                 <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Parking Instructions</p>
-                <p className="mt-0.5 whitespace-pre-line text-sm text-slate-700">{arrivalParkingInstructions}</p>
               </div>
             )}
 
@@ -1011,20 +1021,6 @@ export default function ArrivalClientView() {
                 )}
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                unlockVoiceRingtoneAudio();
-                setArrivalConfirmOpen(true);
-              }}
-              disabled={activating}
-              data-testid="arrival-checkin-button"
-              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 hover:bg-amber-300 py-3.5 px-4 text-base sm:text-xl font-semibold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {activating && <Loader2 className="h-5 w-5 animate-spin" />}
-              <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
-            </button>
           </div>
         )}
 
@@ -1257,8 +1253,8 @@ export default function ArrivalClientView() {
             </h2>
             <p className="mt-2 text-sm text-slate-600">
               {isBeforeCheckInWindow
-                ? `Your appointment is scheduled for ${formatHobartDateTimeRange(booking?.startTime, booking?.endTime)}. Only confirm if you have actually arrived now — this will alert your provider and lock online rescheduling.`
-                : 'Are you outside and ready to check in now? This will notify your provider immediately.'}
+                ? `Your appointment is scheduled for ${formatHobartDateTimeRange(booking?.startTime, booking?.endTime)}. Are you actually parked and ready now? This will alert your provider and lock online rescheduling.`
+                : 'Are you actually parked and ready now? This will notify your provider immediately.'}
             </p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
               <button
@@ -1269,7 +1265,7 @@ export default function ArrivalClientView() {
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 {activating && <Loader2 className="h-4 w-4 animate-spin" />}
-                {activating ? 'Checking in…' : "Yes, I'm here"}
+                {activating ? 'Checking in…' : "Yes, I'm here and ready"}
               </button>
               <button
                 type="button"
