@@ -16,19 +16,24 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
 try:
+    from backend import mobilemessage_service
     from backend.core.database import SessionLocal
     from backend.core.utils import _dyn
-    from backend.models.domain import OutboundQueueMessage
+    from backend.models.domain import Message, OutboundQueueMessage, Thread, ThreadEvent
+    from backend.services import notification_service
 except ImportError:
+    import mobilemessage_service
     from core.database import SessionLocal
     from core.utils import _dyn
-    from models.domain import OutboundQueueMessage
+    from models.domain import Message, OutboundQueueMessage, Thread, ThreadEvent
+    from services import notification_service
 
 
 # Timestamp of the last gateway wake-up trigger
@@ -207,6 +212,113 @@ def check_stranded_and_retry_caps(db: Session) -> int:
     return stranded_count
 
 
+def _is_non_message_wakeup_url(raw_url: str) -> bool:
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return False
+    try:
+        path = urllib.parse.urlsplit(cleaned).path.rstrip("/").lower()
+    except Exception:
+        path = cleaned.rstrip("/").lower()
+    return not path.endswith("/message")
+
+
+def process_pending_gateway_messages(db: Any) -> int:
+    """Poll Android SMS Gateway for messages stuck in pending state and update/alert accordingly."""
+    now = datetime.utcnow()
+    cutoff_24h = now - timedelta(hours=24)
+    pending_messages = (
+        db.query(Message)
+        .filter(
+            Message.delivery_status == "pending",
+            Message.gateway_message_id.isnot(None),
+            Message.at >= cutoff_24h,
+        )
+        .order_by(Message.at.asc())
+        .limit(50)
+        .all()
+    )
+    if not pending_messages:
+        return 0
+
+    status_fn = _dyn("get_android_gateway_message_status", mobilemessage_service.get_android_gateway_message_status)
+    wakeup_url = os.getenv("ANDROID_GATEWAY_WAKEUP_URL", "").strip()
+    allow_wakeup = _is_non_message_wakeup_url(wakeup_url)
+
+    updated = 0
+    for msg in pending_messages:
+        gw_id = str(getattr(msg, "gateway_message_id", "") or "").strip()
+        if not gw_id:
+            continue
+        status_res = status_fn(gw_id)
+        if not isinstance(status_res, dict) or not status_res.get("ok"):
+            continue
+
+        state = str(status_res.get("state") or "").strip().lower()
+        if state in {"sent", "delivered", "processed"}:
+            msg.delivery_status = state
+            updated += 1
+        elif state in {"failed", "cancelled"}:
+            msg.delivery_status = state
+            thread = db.query(Thread).filter(Thread.id == msg.thread_id).first()
+            if thread:
+                thread.state = "needs-review"
+                thread.updated_at = now
+            db.add(ThreadEvent(
+                id=str(uuid.uuid4()),
+                thread_id=msg.thread_id,
+                type="sms-delivery-failed",
+                agent_id="system",
+                meta=json.dumps({
+                    "message_id": msg.id,
+                    "gateway_message_id": gw_id,
+                    "state": state,
+                }),
+                at=now,
+            ))
+            notification_service.send_notification(
+                notification_type="sms_delivery_failed",
+                title="SMS Delivery Failed",
+                message=f"Outbound SMS {state} on gateway (message {msg.id}).",
+                click_url=notification_service.build_notification_url("/chat", thread=msg.thread_id),
+                priority=5,
+                dedupe_key=f"sms-delivery-failed:{msg.id}",
+            )
+            updated += 1
+        elif state == "pending":
+            age_seconds = (now - msg.at).total_seconds() if msg.at else 0.0
+            if age_seconds > 600:
+                msg.delivery_status = "stalled"
+                notification_service.send_notification(
+                    notification_type="sms_stalled",
+                    title="SMS Delivery Stalled",
+                    message=f"Outbound SMS has been pending on gateway for over 10 minutes (message {msg.id}).",
+                    click_url=notification_service.build_notification_url("/chat", thread=msg.thread_id),
+                    priority=4,
+                    dedupe_key=f"sms-stalled:{msg.id}",
+                )
+                updated += 1
+            elif age_seconds > 30 and allow_wakeup:
+                trigger_gateway_wakeup(
+                    force=False,
+                    target_key=f"pending_sms:{msg.id}",
+                    cooldown_seconds=120.0,
+                )
+
+    if updated > 0:
+        db.commit()
+    return updated
+
+
+def _run_pending_gateway_poll_sync() -> int:
+    session_factory = _dyn("SessionLocal", SessionLocal)
+    db = session_factory()
+    try:
+        return process_pending_gateway_messages(db)
+    finally:
+        db.close()
+
+
 async def start_stranded_relay_worker() -> None:
     """Background worker that runs every 15s, caps failed retries, and rescues stranded messages."""
     logger.info("Stranded relay worker started.")
@@ -218,6 +330,7 @@ async def start_stranded_relay_worker() -> None:
                 check_stranded_and_retry_caps(db)
             finally:
                 db.close()
+            await asyncio.to_thread(_run_pending_gateway_poll_sync)
             await asyncio.sleep(15)
         except asyncio.CancelledError:
             logger.info("Stranded relay worker cancelled.")
@@ -301,6 +414,7 @@ async def start_gateway_heartbeat_worker(interval_seconds: int = 1800) -> None:
 __all__ = [
     "last_wakeup_sent_at",
     "trigger_gateway_wakeup",
+    "process_pending_gateway_messages",
     "start_stranded_relay_worker",
     "start_gateway_heartbeat_worker",
 ]

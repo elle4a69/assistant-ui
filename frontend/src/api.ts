@@ -262,15 +262,11 @@ export interface ThreadListItem {
 
 
 export interface Message {
-
   id: string;
-
   role: 'customer' | 'agent' | 'system' | 'draft';
-
   text: string;
-
   at: string;
-
+  deliveryStatus?: string | null;
 }
 
 

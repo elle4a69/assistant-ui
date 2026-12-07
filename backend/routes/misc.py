@@ -247,6 +247,7 @@ def approve_draft_message(message_id: str, db: Session = Depends(get_db)):
                 was_edited = True
                 break
 
+        dispatch_result = None
         if not thread.customer_phone.startswith("locanto_"):
             dispatch_result = mobilemessage_service.send_sms(
                 thread.customer_phone,
@@ -258,6 +259,7 @@ def approve_draft_message(message_id: str, db: Session = Depends(get_db)):
             if delivery_failure:
                 raise HTTPException(status_code=502, detail=f"SMS was not sent. {delivery_failure[:500]}")
 
+        mobilemessage_service.apply_gateway_dispatch_metadata(msg, dispatch_result)
         msg.role = "agent"
         msg.at = datetime.utcnow()
 

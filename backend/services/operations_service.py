@@ -1758,6 +1758,7 @@ def _operations_send_sms(
             provider_message_id=f"operations-sms:{action.id}",
             at=now,
         )
+        mobilemessage_service.apply_gateway_dispatch_metadata(outbound, dispatch_result)
         db.add(outbound)
         payload.update({
             "outcome": "accepted",

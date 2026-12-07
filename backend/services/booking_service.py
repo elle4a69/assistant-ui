@@ -906,6 +906,8 @@ def confirm_conversational_booking(
         if delivery_failure:
             confirmation_message.role = "draft"
             thread.state = "needs-review"
+        else:
+            mobilemessage_service.apply_gateway_dispatch_metadata(confirmation_message, dispatch_result)
         db.add(confirmation_message)
         audit["generated_reply_message_id"] = confirmation_message.id
         db.add(ThreadEvent(
@@ -1637,14 +1639,16 @@ def process_due_booking_reminders() -> None:
 
                 thread = thread_finder(db, booking.customer_phone, account_key) if callable(thread_finder) else None
                 if thread:
-                    db.add(Message(
+                    reminder_msg = Message(
                         id=str(uuid.uuid4()),
                         thread_id=thread.id,
                         role="agent",
                         text=sms_text,
                         provider_message_id=reminder_key,
                         at=datetime.utcnow(),
-                    ))
+                    )
+                    mobilemessage_service.apply_gateway_dispatch_metadata(reminder_msg, result)
+                    db.add(reminder_msg)
                     thread.updated_at = datetime.utcnow()
                 sent.add(booking.id)
                 _write_sent_booking_reminders(sent)

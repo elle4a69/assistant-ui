@@ -319,14 +319,16 @@ def send_bulk_sms(payload: BulkSmsSendInput, db: Session = Depends(get_db)):
 
             try:
                 db.add(thread)
-                db.add(Message(
+                outbound_msg = Message(
                     id=message_id,
                     thread_id=thread.id,
                     role="agent",
                     text=payload.message,
                     provider_message_id=f"bulk-send:{payload.clientRequestId}",
                     at=now,
-                ))
+                )
+                mobilemessage_service.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                db.add(outbound_msg)
                 db.add(ThreadEvent(
                     id=str(uuid.uuid4()),
                     thread_id=thread.id,

@@ -712,6 +712,8 @@ def create_manual_booking(
         if delivery_failure:
             confirmation_msg.role = "draft"
             thread.state = "needs-review"
+        else:
+            mm_service.apply_gateway_dispatch_metadata(confirmation_msg, dispatch_result)
         db.add(confirmation_msg)
         
         event = ThreadEvent(

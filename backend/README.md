@@ -59,7 +59,7 @@ The `backend/` package implements the FastAPI composition root, SQLite persisten
   - `redact_phone_numbers()` scrubs Australian (`04xx`, `02/03/07/08`, `+61`, `614`) and international phone patterns (`[redacted-phone]`) across `delivery_error()`, employee-facing `502` error details, booking `summary`/`clientName`/`serviceName`, arrival chat messages, and `EmployeeAppEvent.payload_json`.
   - `customerPhone`, `notes`, `threadId`, and `smsAccountKey` are stripped from all `employee` responses and all public `/api/arrival/*` payloads.
 - **Secret Protection**: `GET /api/settings/mobilemessage` and `GET /api/settings/employee-app` never return plaintext passwords, PBKDF2 hashes, TURN credentials, or webhook secrets.
-- **Additive Non-Destructive Persistence**: SQLite migrations in `ensure_additive_schema()` and `init_db()` strictly add columns/tables (`link_nonce`, `client_last_seen_at`, `arrival_chat_messages.image_url`, `employee_app_events`, `arrival_call_sessions`) without dropping or rewriting existing data.
+- **Additive Non-Destructive Persistence**: SQLite migrations in `ensure_additive_schema()` and `init_db()` strictly add columns/tables (`link_nonce`, `client_last_seen_at`, `arrival_chat_messages.image_url`, `messages.delivery_status`, `messages.gateway_message_id`, `employee_app_events`, `arrival_call_sessions`) without dropping or rewriting existing data.
 
 ## 6. Known Issues, Edge Cases & Outstanding Work
 
@@ -77,7 +77,7 @@ Run the backend automated verification suites from the repository root (`f:\Proj
 python -m pytest backend/test_route_parity.py -q
 
 # Targeted Employee RBAC, SSE, Unified SMS Gateway, Arrival Window & WebRTC suites
-python -m pytest backend/test_employee_rbac_and_events.py backend/test_employee_and_arrival_v2.py backend/test_mobilemessage_service.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_iphone_webhook.py -q
+python -m pytest backend/test_employee_rbac_and_events.py backend/test_employee_and_arrival_v2.py backend/test_mobilemessage_service.py backend/test_pending_gateway_sms.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_iphone_webhook.py -q
 
 # Full backend pytest suite
 python -m pytest backend/ -q

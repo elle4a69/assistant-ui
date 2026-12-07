@@ -404,7 +404,8 @@ def get_thread_detail(thread_id: str, db: Session = Depends(get_db)):
             "id": m.id,
             "role": m.role,
             "text": m.text,
-            "at": format_dt(m.at)
+            "at": format_dt(m.at),
+            "deliveryStatus": m.delivery_status,
         })
         
     notes_list = []
@@ -585,6 +586,7 @@ def reply_thread(thread_id: str, payload: ReplyInput, db: Session = Depends(get_
         if delivery_failure:
             raise HTTPException(status_code=502, detail=f"SMS was not sent. {delivery_failure[:500]}")
 
+        mobilemessage_service.apply_gateway_dispatch_metadata(agent_message, dispatch_result)
         db.add(agent_message)
         db.add(ThreadEvent(
             id=str(uuid.uuid4()),
@@ -791,6 +793,7 @@ def respond_to_information_request(
         at=datetime.utcnow(),
     )
 
+    dispatch_result: Optional[Dict[str, Any]] = None
     if not draft_only and not thread.customer_phone.startswith("locanto_"):
         mm_service = _dyn("mobilemessage_service", mobilemessage_service)
         dispatch_result = mm_service.send_sms(
@@ -802,6 +805,7 @@ def respond_to_information_request(
         delivery_failure = mm_service.delivery_error(dispatch_result)
         if delivery_failure:
             raise HTTPException(status_code=502, detail=f"SMS was not sent. {delivery_failure[:500]}")
+        mm_service.apply_gateway_dispatch_metadata(outbound, dispatch_result)
     request_meta.update({
         "status": "resolved",
         "resolved_at": datetime.utcnow().isoformat() + "Z",
@@ -848,6 +852,7 @@ def respond_to_information_request(
             "role": outbound.role,
             "text": outbound.text,
             "at": format_dt(outbound.at),
+            "deliveryStatus": outbound.delivery_status,
         },
         "knowledgeSource": knowledge_source,
         "knowledgeSummary": knowledge_summary,

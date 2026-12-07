@@ -807,6 +807,7 @@ def reschedule_arrival_booking(
     customer_phone = _resolve_session_customer_phone(db, session)
     ms = _dyn("mobilemessage_service", mobilemessage_service)
     failure: Optional[str] = None
+    dispatch_result: Optional[Dict[str, Any]] = None
     if customer_phone:
         try:
             with OUTBOUND_SMS_SEND_LOCK:
@@ -825,14 +826,17 @@ def reschedule_arrival_booking(
     if session.thread_id:
         thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
         if thread:
-            db.add(Message(
+            outbound_msg = Message(
                 id=str(uuid.uuid4()),
                 thread_id=thread.id,
                 role="draft" if failure else "agent",
                 text=sms_text,
                 provider_message_id=f"arrival-reschedule:{session.id}:{new_start.isoformat()}",
                 at=now_utc,
-            ))
+            )
+            if not failure:
+                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+            db.add(outbound_msg)
             db.add(ThreadEvent(
                 id=str(uuid.uuid4()),
                 thread_id=thread.id,
@@ -1363,14 +1367,16 @@ def send_admin_arrival_message(
         if session.thread_id:
             thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
             if thread:
-                db.add(Message(
+                outbound_msg = Message(
                     id=str(uuid.uuid4()),
                     thread_id=thread.id,
                     role="agent",
                     text=payload.text,
                     provider_message_id=f"arrival-reply:{chat_msg_id}",
                     at=now,
-                ))
+                )
+                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                db.add(outbound_msg)
                 thread.unread_count = 0
                 thread.updated_at = now
         session.last_activity_at = now

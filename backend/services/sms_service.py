@@ -2869,6 +2869,7 @@ def run_sms_reply_logic(
                 at=reply_at_naive,
             )
         else:
+            mobilemessage_service.apply_gateway_dispatch_metadata(system_message, dispatch_result)
             if booking_proposal_candidate:
                 thread.pending_booking = booking_proposal_candidate
                 thread.pending_slots = None
@@ -3006,6 +3007,7 @@ def send_first_contact_auto_reply(
     )
 
     delivery_failure = None
+    dispatch_result: Dict[str, Any] = {}
     if dispatch_sms:
         dispatch_result = mobilemessage_service.send_sms(
             thread.customer_phone,
@@ -3032,6 +3034,7 @@ def send_first_contact_auto_reply(
             at=reply_at,
         )
     else:
+        mobilemessage_service.apply_gateway_dispatch_metadata(outbound, dispatch_result)
         event_log = ThreadEvent(
             id=str(uuid.uuid4()),
             thread_id=thread.id,

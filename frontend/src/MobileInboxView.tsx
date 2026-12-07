@@ -41,6 +41,7 @@ import {
   ThreadListItem,
 } from './api'
 import { formatMessageTimestamp } from './messageTimestamp'
+import { getDeliveryStatusBadge } from './deliveryStatus'
 import { dismissArrivalPushNotification, stopIncomingAlarm } from './incomingMessageAlarm'
 import QuickToolsSheet from './QuickToolsSheet'
 
@@ -890,6 +891,7 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                   const isDraft = message.role === 'draft'
                   const isAiMessage = message.role === 'system' || isDraft
                   const canCorrect = isAiMessage
+                  const deliveryBadge = !incoming && !isDraft ? getDeliveryStatusBadge(message.deliveryStatus) : null
                   return (
                     <div
                       key={message.id}
@@ -923,7 +925,15 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                         incoming ? 'text-slate-400' : isDraft ? 'text-blue-700' : isAiMessage ? 'text-blue-100' : 'text-slate-200'
                       }`}>
                         <time dateTime={message.at}>{formatMessageTimestamp(message.at)}</time>
-                        {!incoming && !isDraft && <CheckCheck className="h-3 w-3" />}
+                        {!incoming && !isDraft && (
+                          deliveryBadge ? (
+                            <span className={`inline-flex items-center rounded-full px-1.5 py-0.5 text-[9px] font-bold leading-none ${deliveryBadge.className}`}>
+                              {deliveryBadge.label}
+                            </span>
+                          ) : (
+                            <CheckCheck className="h-3 w-3" />
+                          )
+                        )}
                         <button
                           type="button"
                           data-testid={`delete-message-${message.id}`}

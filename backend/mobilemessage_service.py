@@ -275,6 +275,106 @@ def _resolve_android_gateway_endpoint(base_url: str) -> str:
     return f"{trimmed}/api/3rdparty/v1/message"
 
 
+def _resolve_android_gateway_status_endpoint(base_url: str, message_id: str) -> str:
+    trimmed = (base_url or "").strip().rstrip("/")
+    lower = trimmed.lower()
+    for suffix in (
+        "/api/3rdparty/v1/messages",
+        "/api/3rdparty/v1/message",
+        "/api/3rdparty/v1",
+        "/messages",
+        "/message",
+    ):
+        if lower.endswith(suffix):
+            trimmed = trimmed[: -len(suffix)].rstrip("/")
+            break
+    encoded_id = urllib.parse.quote(str(message_id or "").strip(), safe="")
+    return f"{trimmed}/api/3rdparty/v1/messages/{encoded_id}"
+
+
+def _is_non_message_wakeup_url(raw_url: str) -> bool:
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return False
+    try:
+        path = urllib.parse.urlsplit(cleaned).path.rstrip("/").lower()
+    except Exception:
+        path = cleaned.rstrip("/").lower()
+    return not path.endswith("/message")
+
+
+def _maybe_trigger_pending_wakeup(target_key: str) -> None:
+    wakeup_url = os.getenv("ANDROID_GATEWAY_WAKEUP_URL", "").strip()
+    if not _is_non_message_wakeup_url(wakeup_url):
+        return
+    try:
+        try:
+            from backend.services.relay_service import trigger_gateway_wakeup
+        except ImportError:
+            from services.relay_service import trigger_gateway_wakeup
+        trigger_gateway_wakeup(
+            force=False,
+            target_key=target_key,
+            cooldown_seconds=120.0,
+        )
+    except Exception:
+        pass
+
+
+def get_android_gateway_message_status(message_id: str, account_key: str = "primary") -> Dict[str, Any]:
+    if account_key != SMS_ACCOUNT_KEY:
+        return {"ok": False, "error": "Unknown SMS account"}
+
+    clean_id = str(message_id or "").strip()
+    if not clean_id:
+        return {"ok": False, "error": "Missing gateway message ID"}
+
+    cfg = load_config()
+    raw_url = str(cfg.get("androidGatewayUrl") or "").strip()
+    clean_url, emb_user, emb_pass = _parse_gateway_seed_url(raw_url)
+    username = str(cfg.get("androidGatewayUsername") or emb_user or "").strip()
+    password = str(cfg.get("androidGatewayPassword") or emb_pass or "").strip()
+    if not clean_url or not username or not password:
+        return {"ok": False, "error": "Android SMS Gateway is not configured"}
+
+    endpoint = _resolve_android_gateway_status_endpoint(clean_url, clean_id)
+    try:
+        resp = requests.get(
+            endpoint,
+            auth=HTTPBasicAuth(username, password),
+            timeout=10,
+        )
+        if resp.ok:
+            data: Dict[str, Any] = {}
+            try:
+                parsed_json = resp.json()
+                if isinstance(parsed_json, dict):
+                    data = parsed_json
+            except ValueError:
+                data = {}
+            top_state = str(data.get("state") or "").strip().lower()
+            return {"ok": True, "state": top_state, "data": data}
+        return {
+            "ok": False,
+            "error": f"HTTP {resp.status_code}: {redact_phone_numbers(resp.text)[:200]}",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": redact_phone_numbers(str(exc))}
+
+
+def apply_gateway_dispatch_metadata(msg: Any, dispatch_result: Optional[Dict[str, Any]]) -> None:
+    if msg is None or not isinstance(dispatch_result, dict):
+        return
+    if dispatch_result.get("status") != "success":
+        return
+    gateway_msg_id = str(dispatch_result.get("gatewayMessageId") or "").strip()
+    if not gateway_msg_id:
+        return
+    msg.gateway_message_id = gateway_msg_id
+    gateway_state = str(dispatch_result.get("gatewayState") or "").strip().lower()
+    msg.delivery_status = gateway_state or None
+
+
 def _send_via_android_gateway(
     cfg: Dict[str, Any],
     clean_to: str,
@@ -330,6 +430,7 @@ def _send_via_android_gateway(
                 data = {}
 
             top_state = str(data.get("state") or "").strip().lower()
+            gateway_msg_id = str(data.get("id") or payload.get("id") or "").strip()
             recipients = data.get("recipients")
             has_failed_recipient = isinstance(recipients, list) and any(
                 isinstance(item, dict) and str(item.get("state") or "").strip().lower() == "failed"
@@ -343,9 +444,14 @@ def _send_via_android_gateway(
                     "code": resp.status_code,
                     "detail": detail,
                 }
+            if top_state == "pending":
+                target_key = f"pending_sms:{gateway_msg_id}" if gateway_msg_id else "pending_sms"
+                _maybe_trigger_pending_wakeup(target_key)
             return {
                 "status": "success",
                 "provider": "android_gateway",
+                "gatewayState": top_state,
+                "gatewayMessageId": gateway_msg_id,
                 "data": data,
             }
         return {
@@ -532,6 +638,7 @@ def _send_via_android_gateway_mms(
                 data = {}
 
             top_state = str(data.get("state") or "").strip().lower()
+            gateway_msg_id = str(data.get("id") or payload.get("id") or "").strip()
             recipients = data.get("recipients")
             has_failed_recipient = isinstance(recipients, list) and any(
                 isinstance(item, dict) and str(item.get("state") or "").strip().lower() == "failed"
@@ -545,9 +652,14 @@ def _send_via_android_gateway_mms(
                     "code": resp.status_code,
                     "detail": detail,
                 }
+            if top_state == "pending":
+                target_key = f"pending_sms:{gateway_msg_id}" if gateway_msg_id else "pending_sms"
+                _maybe_trigger_pending_wakeup(target_key)
             return {
                 "status": "success",
                 "provider": "android_gateway",
+                "gatewayState": top_state,
+                "gatewayMessageId": gateway_msg_id,
                 "data": data,
             }
         return {

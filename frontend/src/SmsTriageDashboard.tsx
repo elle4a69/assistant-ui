@@ -51,6 +51,7 @@ import {
   DoorOpen
 } from 'lucide-react';
 import { formatMessageTimestamp } from './messageTimestamp';
+import { getDeliveryStatusBadge } from './deliveryStatus';
 import { dismissArrivalPushNotification, stopIncomingAlarm } from './incomingMessageAlarm';
 import { getMessageReviewNavigation } from './messageReviewNavigation';
 
@@ -164,6 +165,7 @@ function SmsAssistantThread({
             const isCustomer = m.role === 'customer';
             const isAgent = m.role === 'agent';
             const isDraft = m.role === 'draft';
+            const deliveryBadge = !isCustomer && !isDraft ? getDeliveryStatusBadge(m.deliveryStatus) : null;
 
             return (
               <div
@@ -183,6 +185,11 @@ function SmsAssistantThread({
                     {isCustomer ? '📱 Client (Incoming)' : isAgent ? '👤 Agent Reply' : isDraft ? '🤖 Tori Draft (Needs Approve)' : '🤖 Tori (AI Auto-Reply)'}
                   </span>
                   <div className="flex items-center gap-1.5">
+                    {deliveryBadge && (
+                      <span className={`inline-flex items-center rounded-full px-1.5 py-0.5 text-[9px] font-bold leading-none ${deliveryBadge.className}`}>
+                        {deliveryBadge.label}
+                      </span>
+                    )}
                     <time dateTime={m.at} className={`text-[9px] font-normal ${isCustomer ? 'text-slate-400' : isDraft ? 'text-amber-500' : 'text-indigo-100'}`}>
                       {m.at ? formatMessageTimestamp(m.at) : ''}
                     </time>

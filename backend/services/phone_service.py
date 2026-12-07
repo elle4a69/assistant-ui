@@ -319,6 +319,7 @@ def _manual_reply_response(message: Message, duplicate: bool = False) -> Dict[st
         "role": message.role,
         "text": message.text,
         "at": format_dt(message.at),
+        "deliveryStatus": message.delivery_status,
         "duplicate": duplicate,
     }
 
