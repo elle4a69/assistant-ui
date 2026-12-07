@@ -110,6 +110,7 @@ export default function AgentConsole() {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [consoleEnabled, setConsoleEnabled] = useState(true);
   const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(true);
+  const [turboModeTask, setTurboModeTask] = useState(true);
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [quickTaskInstructions, setQuickTaskInstructions] = useState('');
   const [quickTaskLaunching, setQuickTaskLaunching] = useState(false);
@@ -394,6 +395,7 @@ export default function AgentConsole() {
         title,
         instructions,
         preApprovedForImplementation,
+        turboMode: turboModeTask,
       });
       setQuickTaskTitle('');
       setQuickTaskInstructions('');
@@ -536,22 +538,34 @@ export default function AgentConsole() {
 
       <div className="mx-auto w-full max-w-7xl px-3 pt-3 sm:px-5 sm:pt-5">
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
-          <OperationsTaskCenter variant="dark" />
+          <OperationsTaskCenter variant="dark" onTasksChanged={() => void refreshConversation(false)} />
           <form onSubmit={launchReviewBranchTask} className="border-t border-slate-800 bg-slate-950/60 px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-black uppercase tracking-wider text-indigo-300">
                 Launch Review-Branch Task
               </span>
-              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={preApprovedForImplementation}
-                  onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
-                  data-testid="pre-approved-implementation-toggle"
-                  className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
-                />
-                <span>Pre-approved for implementation (review branch only)</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={preApprovedForImplementation}
+                    onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
+                    data-testid="pre-approved-implementation-toggle"
+                    className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                  />
+                  <span>Pre-approved for implementation (review branch only)</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-amber-300">
+                  <input
+                    type="checkbox"
+                    checked={turboModeTask}
+                    onChange={(event) => setTurboModeTask(event.target.checked)}
+                    data-testid="turbo-mode-toggle"
+                    className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>Turbo Mode (Auto-deploy if tests pass)</span>
+                </label>
+              </div>
             </div>
             <div className="mt-2 grid gap-2 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
               <input

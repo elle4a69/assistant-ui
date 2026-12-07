@@ -33,6 +33,7 @@ const POLL_INTERVAL_MS = 5000;
 
 interface OperationsTaskCenterProps {
   variant?: 'light' | 'dark';
+  onTasksChanged?: () => void;
 }
 
 const LIFECYCLE_LABELS: Record<CodingTaskLifecycleState, string> = {
@@ -105,7 +106,10 @@ function formatTimestamp(value: string | null | undefined): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-export default function OperationsTaskCenter({ variant = 'light' }: OperationsTaskCenterProps) {
+export default function OperationsTaskCenter({
+  variant = 'light',
+  onTasksChanged,
+}: OperationsTaskCenterProps) {
   const dark = variant === 'dark';
   const [tasks, setTasks] = useState<CodingTask[]>([]);
   const [notifications, setNotifications] = useState<OperationsNotification[]>([]);
@@ -122,6 +126,9 @@ export default function OperationsTaskCenter({ variant = 'light' }: OperationsTa
 
   const seenNotificationIdsRef = useRef<Set<string>>(new Set());
   const initialLoadRef = useRef(true);
+  const lastTaskSignatureRef = useRef<string | null>(null);
+  const onTasksChangedRef = useRef(onTasksChanged);
+  onTasksChangedRef.current = onTasksChanged;
 
   const fetchAll = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
@@ -130,6 +137,13 @@ export default function OperationsTaskCenter({ variant = 'light' }: OperationsTa
         listCodingTasks(),
         listOperationsNotifications(),
       ]);
+      const nextSignature = taskList
+        .map((task) => `${task.id}:${task.lifecycleState}:${task.deploymentActionId || ''}`)
+        .join('|');
+      if (lastTaskSignatureRef.current !== null && lastTaskSignatureRef.current !== nextSignature) {
+        onTasksChangedRef.current?.();
+      }
+      lastTaskSignatureRef.current = nextSignature;
       setTasks(taskList);
       setNotifications(notifPayload.notifications);
       setUnreadCount(notifPayload.unreadCount);
@@ -470,6 +484,17 @@ export default function OperationsTaskCenter({ variant = 'light' }: OperationsTa
                           }`}
                         >
                           Pre-approved branch
+                        </span>
+                      )}
+                      {task.turboMode && (
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${
+                            dark
+                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                              : 'border-amber-300 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          Turbo
                         </span>
                       )}
                     </div>

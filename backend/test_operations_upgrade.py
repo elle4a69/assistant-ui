@@ -262,13 +262,14 @@ def test_full_lifecycle_worker_reports_notifications_and_release_gate(monkeypatc
                 assert rep.status_code == 200
 
             tasks_resp = client.get("/api/settings/coding-tasks").json()["tasks"]
-            assert tasks_resp[0]["lifecycleState"] == "review_ready"
+            assert tasks_resp[0]["lifecycleState"] == "deployment_awaiting_approval"
             assert tasks_resp[0]["verification"] == {"pytest": "passed"}
 
-            # Notification emitted for task_review_ready
+            # Notifications emitted for task_review_ready and deployment_awaiting_approval
             notifs = client.get("/api/settings/operations-notifications").json()
-            assert notifs["unreadCount"] == 1
-            assert notifs["notifications"][0]["eventType"] == "task_review_ready"
+            assert notifs["unreadCount"] == 2
+            event_types = {n["eventType"] for n in notifs["notifications"]}
+            assert {"task_review_ready", "deployment_awaiting_approval"} <= event_types
 
             # Propose release
             prop_resp = client.post(f"/api/settings/coding-tasks/{task_id}/propose-release")
@@ -302,7 +303,7 @@ def test_full_lifecycle_worker_reports_notifications_and_release_gate(monkeypatc
             assert final_task["lifecycleState"] == "deployed"
             assert final_task["finalDeploymentStatus"] == "pushed"
             assert final_task["healthUrl"] == "https://app.example/api/health"
-            assert final_task["reviewApprovedBy"] == "owner"
+            assert final_task["reviewApprovedBy"] == "watchdog"
             assert final_task["deploymentApprovedBy"] == "owner"
 
             # Mark notification read & read-all
@@ -369,3 +370,232 @@ def test_business_assistant_respects_pre_approved_false():
         assert res["coding_task_id"] is None
     finally:
         db.close()
+
+
+def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    try:
+        with TestClient(main.app) as client:
+            create_resp = client.post("/api/settings/coding-tasks", json={
+                "title": "Turbo feature delivery",
+                "instructions": "Implement turbo feature and run full verification.",
+                "acceptanceTest": "All tests pass.",
+                "conflictKey": "turbo-1",
+                "turboMode": True,
+            })
+            assert create_resp.status_code == 200
+            task = create_resp.json()["task"]
+            assert task["turboMode"] is True
+            task_id = task["id"]
+
+            claim_resp = client.post(
+                f"/api/internal/operations/worker-claim?task_id={task_id}&kind=coding",
+                headers={"Authorization": "Bearer oidc-token-1"},
+            )
+            assert claim_resp.status_code == 200
+
+            dispatched.clear()
+            rep = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={
+                    "actionId": task_id,
+                    "outcome": "review_ready",
+                    "branch": f"ops/task-{task_id}",
+                    "commitSha": COMMIT_SHA,
+                    "baseSha": MAIN_SHA,
+                    "verification": {"pytest": "passed"},
+                },
+            )
+            assert rep.status_code == 200
+
+            updated = client.get("/api/settings/coding-tasks").json()["tasks"][0]
+            assert updated["lifecycleState"] == "deploying"
+            assert updated["deploymentApprovedBy"] == "turbo_watchdog"
+            dep_id = updated["deploymentActionId"]
+            assert dep_id
+            assert dispatched == [{"task_id": dep_id, "kind": "deployment"}]
+
+            db = SessionFactory()
+            try:
+                msgs = db.query(main.OperationsChatMessage).order_by(main.OperationsChatMessage.id.asc()).all()
+                assert any(
+                    m.role == "assistant" and "Turbo Mode: automated checks passed — deploying to production now." in m.content
+                    for m in msgs
+                )
+            finally:
+                db.close()
+
+            rep_dep = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={"actionId": dep_id, "outcome": "deployed", "healthUrl": "https://app.example/api/health"},
+            )
+            assert rep_dep.status_code == 200
+
+            db = SessionFactory()
+            try:
+                msgs = db.query(main.OperationsChatMessage).order_by(main.OperationsChatMessage.id.asc()).all()
+                assert any(
+                    m.role == "assistant" and "https://app.example/api/health" in m.content
+                    for m in msgs
+                )
+            finally:
+                db.close()
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_turbo_mode_handles_deployment_busy_and_retries_on_watchdog_tick(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    monkeypatch.setattr(ops, "SessionLocal", SessionFactory)
+    try:
+        db = SessionFactory()
+        try:
+            blocking_dep = OperationsAction(
+                action_type="code_deployment",
+                payload=json.dumps({"task_id": "other-task", "branch": "ops/other", "commit_sha": COMMIT_SHA_2}),
+                reason="active deployment",
+                status="running",
+            )
+            db.add(blocking_dep)
+            db.commit()
+            blocking_dep_id = blocking_dep.id
+        finally:
+            db.close()
+
+        with TestClient(main.app) as client:
+            created = client.post("/api/settings/coding-tasks", json={
+                "title": "Turbo busy retry task",
+                "instructions": "Add endpoint while another deployment is running.",
+                "conflictKey": "turbo-busy",
+                "turboMode": True,
+            }).json()["task"]
+            task_id = created["id"]
+
+            client.post(
+                f"/api/internal/operations/worker-claim?task_id={task_id}&kind=coding",
+                headers={"Authorization": "Bearer oidc-token-1"},
+            )
+            dispatched.clear()
+            rep = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={
+                    "actionId": task_id,
+                    "outcome": "review_ready",
+                    "branch": f"ops/task-{task_id}",
+                    "commitSha": COMMIT_SHA,
+                    "baseSha": MAIN_SHA,
+                    "verification": {"pytest": "passed"},
+                },
+            )
+            assert rep.status_code == 200
+
+            task_now = client.get("/api/settings/coding-tasks").json()["tasks"][0]
+            assert task_now["lifecycleState"] == "review_ready"
+            assert dispatched == []
+
+            db = SessionFactory()
+            try:
+                raw_task = db.get(OperationsAction, task_id)
+                assert "review_ready" not in (ops._operations_action_payload(raw_task).get("watchdog_notified_states") or [])
+                blocker = db.get(OperationsAction, blocking_dep_id)
+                blocker.status = "pushed"
+                db.commit()
+            finally:
+                db.close()
+
+            ops.run_coding_task_watchdog_tick()
+
+            task_after = client.get("/api/settings/coding-tasks").json()["tasks"][0]
+            assert task_after["lifecycleState"] == "deploying"
+            assert task_after["deploymentApprovedBy"] == "turbo_watchdog"
+            assert len(dispatched) == 1 and dispatched[0]["kind"] == "deployment"
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_non_turbo_auto_prepares_release_and_posts_chat_summary_with_deploy_gate(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    _setup_github_and_oidc(monkeypatch, allow_deploy=True)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    try:
+        with TestClient(main.app) as client:
+            created = client.post("/api/settings/coding-tasks", json={
+                "title": "Standard review task",
+                "instructions": "Update validation and keep manual deploy gate.",
+                "conflictKey": "non-turbo",
+            }).json()["task"]
+            assert created["turboMode"] is False
+            task_id = created["id"]
+
+            client.post(
+                f"/api/internal/operations/worker-claim?task_id={task_id}&kind=coding",
+                headers={"Authorization": "Bearer oidc-token-1"},
+            )
+            rep = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={
+                    "actionId": task_id,
+                    "outcome": "review_ready",
+                    "branch": f"ops/task-{task_id}",
+                    "commitSha": COMMIT_SHA,
+                    "baseSha": MAIN_SHA,
+                    "verification": {"pytest": "passed"},
+                },
+            )
+            assert rep.status_code == 200
+
+            task_now = client.get("/api/settings/coding-tasks").json()["tasks"][0]
+            assert task_now["lifecycleState"] == "deployment_awaiting_approval"
+            phrase = task_now["deploymentConfirmationPhrase"]
+            assert phrase and phrase.startswith("deploy ")
+
+            bad_deploy = client.post(f"/api/settings/coding-tasks/{task_id}/deploy", json={"confirmation": "wrong"})
+            assert bad_deploy.status_code == 409
+
+            db = SessionFactory()
+            try:
+                msgs = db.query(main.OperationsChatMessage).all()
+                assert any(m.role == "assistant" and phrase in m.content for m in msgs)
+            finally:
+                db.close()
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_requeue_coding_task_preserves_turbo_mode(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    _setup_github_and_oidc(monkeypatch)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    try:
+        with TestClient(main.app) as client:
+            created = client.post("/api/settings/coding-tasks", json={
+                "title": "Turbo stale candidate",
+                "instructions": "Update booking helper safely with turbo mode.",
+                "conflictKey": "turbo-stale",
+                "turboMode": True,
+            }).json()["task"]
+            assert created["turboMode"] is True
+            task_id = created["id"]
+
+            client.post(
+                f"/api/internal/operations/worker-claim?task_id={task_id}&kind=coding",
+                headers={"Authorization": "Bearer oidc-token-1"},
+            )
+            client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={"actionId": task_id, "outcome": "stale"},
+            )
+            req = client.post(f"/api/settings/coding-tasks/{task_id}/requeue")
+            assert req.status_code == 200
+            assert req.json()["task"]["turboMode"] is True
+    finally:
+        main.app.dependency_overrides.clear()

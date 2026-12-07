@@ -156,6 +156,7 @@ test('OperationsTaskCenter and api.ts expose coding task lifecycle, durable noti
     assert.match(apiSource, new RegExp(`export async function ${fnName}\\b`));
   }
   assert.match(apiSource, /preApprovedForImplementation\?: boolean/);
+  assert.match(apiSource, /turboMode\?: boolean/);
   assert.match(apiSource, /export interface CodingTask\b/);
   assert.match(apiSource, /export interface OperationsNotification\b/);
 
@@ -167,12 +168,18 @@ test('OperationsTaskCenter and api.ts expose coding task lifecycle, durable noti
   assert.match(taskCenterSource, /data-testid="coding-task-deploy-confirm"/);
   assert.match(taskCenterSource, /document\.visibilityState === 'visible'/);
   assert.match(taskCenterSource, /5000/);
+  assert.match(taskCenterSource, /onTasksChanged\?: \(\) => void/);
+  assert.match(taskCenterSource, /task\.turboMode/);
 
   assert.match(chatSource, /<OperationsTaskCenter\b/);
   assert.match(chatSource, /data-testid="pre-approved-implementation-toggle"/);
+  assert.match(chatSource, /data-testid="turbo-mode-toggle"/);
   assert.match(chatSource, /preApprovedForImplementation/);
+  assert.match(chatSource, /onTasksChanged=\{\(\) => void loadMessages\(true\)\}/);
 
   assert.match(viewSource, /<OperationsTaskCenter\b/);
   assert.match(viewSource, /data-testid="pre-approved-implementation-toggle"/);
+  assert.match(viewSource, /data-testid="turbo-mode-toggle"/);
   assert.match(viewSource, /createCodingTask/);
+  assert.match(viewSource, /onTasksChanged=\{\(\) => void refreshConversation\(false\)\}/);
 });

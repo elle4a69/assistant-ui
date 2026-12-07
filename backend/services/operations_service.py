@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 import binascii
@@ -3289,6 +3290,7 @@ def _operations_start_coding_task(
     auto_propose_deployment: bool = False,
     conflict_key: Optional[str] = None,
     pre_approved_for_implementation: bool = True,
+    turbo_mode: bool = False,
     created_by: str = "owner",
     requeued_from_task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -3355,6 +3357,7 @@ def _operations_start_coding_task(
                     ),
                     "auto_propose_deployment": bool(auto_propose_deployment),
                     "pre_approved_for_implementation": bool(pre_approved_for_implementation),
+                    "turbo_mode": bool(turbo_mode),
                     "created_by": created_by,
                 }
                 if origin_run_id:
@@ -3400,6 +3403,7 @@ def _operations_start_coding_task(
             "queued_at": datetime.utcnow().isoformat() + "Z",
             "auto_propose_deployment": bool(auto_propose_deployment),
             "pre_approved_for_implementation": bool(pre_approved_for_implementation),
+            "turbo_mode": bool(turbo_mode),
             "created_by": created_by,
         }
         if origin_run_id:
@@ -4224,6 +4228,7 @@ def _serialize_coding_task(
         "finalDeploymentStatus": deployment_action.status if deployment_action else payload.get("final_deployment_status"),
         "healthUrl": dep_payload.get("health_url") or payload.get("health_url"),
         "preApprovedForImplementation": bool(pre_approved),
+        "turboMode": bool(payload.get("turbo_mode", False)),
         "error": safe_error,
         "finishedAt": dep_payload.get("finished_at") or payload.get("finished_at"),
     }
@@ -4463,6 +4468,7 @@ def requeue_coding_task(
         queue_if_busy=True,
         auto_propose_deployment=bool(payload.get("auto_propose_deployment")),
         pre_approved_for_implementation=bool(payload.get("pre_approved_for_implementation", True)),
+        turbo_mode=bool(payload.get("turbo_mode", False)),
         created_by=actor,
         requeued_from_task_id=task.id,
     )
@@ -4475,6 +4481,227 @@ def requeue_coding_task(
         "task": _serialize_coding_task(db, new_task) if new_task else None,
         "result": started,
     }
+
+
+_operations_watchdog_state_lock = threading.Lock()
+_watchdog_tick_lock = threading.Lock()
+
+
+def _is_deployment_busy_http_exception(exc: HTTPException) -> bool:
+    if exc.status_code != 409:
+        return False
+    detail = str(exc.detail or "").casefold()
+    return (
+        "another deployment is already running" in detail
+        or "existing deployment before proposing another" in detail
+        or "deployment_busy" in detail
+    )
+
+
+def _format_task_review_details(payload: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    branch = str(payload.get("branch") or "").strip()
+    if branch:
+        parts.append(f"branch {branch}")
+    commit_sha = str(payload.get("commit_sha") or "").strip()
+    if commit_sha:
+        parts.append(f"commit {commit_sha[:8]}")
+    verification = payload.get("verification")
+    if verification is not None:
+        ver_str = json.dumps(verification, ensure_ascii=False) if isinstance(verification, (dict, list)) else str(verification)
+        parts.append(f"verification: {ver_str}")
+    change_summary = payload.get("change_summary")
+    if isinstance(change_summary, dict) and change_summary.get("files_changed") is not None:
+        parts.append(f"{change_summary.get('files_changed')} files changed")
+    return ", ".join(parts) if parts else "checks complete"
+
+
+def _operations_auto_advance_task(db: Session, task_action: OperationsAction) -> None:
+    """Idempotently auto-advance review_ready tasks and post assistant chat summaries."""
+    with _operations_watchdog_state_lock:
+        db.refresh(task_action)
+        payload = _operations_action_payload(task_action)
+        notified = list(payload.get("watchdog_notified_states") or [])
+        dep_action = _latest_deployment_for_task(db, task_action.id)
+        effective_state = _derive_coding_task_lifecycle_state(task_action, dep_action)
+        if effective_state in notified:
+            return
+
+        title = str(payload.get("title") or "Coding task")
+        turbo_mode = bool(payload.get("turbo_mode", False))
+        deploy_enabled_fn = _dyn("operations_deployment_enabled", operations_deployment_enabled)
+
+        if effective_state == "review_ready":
+            if turbo_mode and deploy_enabled_fn():
+                try:
+                    prop_res = propose_coding_task_release(db, task_action.id, actor="turbo_watchdog")
+                    dep_id = str(prop_res.get("deploymentActionId") or "")
+                    if dep_id:
+                        deploy_coding_task(
+                            db,
+                            task_action.id,
+                            confirmation=f"deploy {dep_id}",
+                            actor="turbo_watchdog",
+                        )
+                except HTTPException as exc:
+                    if _is_deployment_busy_http_exception(exc):
+                        return
+                    logger.warning("Turbo Mode auto-deploy failed for task %s: %s", task_action.id, exc.detail)
+                    db.refresh(task_action)
+                    payload = _operations_action_payload(task_action)
+                    notified = list(payload.get("watchdog_notified_states") or [])
+                    if "review_ready" not in notified:
+                        notified.append("review_ready")
+                    payload["watchdog_notified_states"] = notified
+                    task_action.payload = json.dumps(payload, ensure_ascii=False)
+                    safe_err = redact_sensitive_text(str(exc.detail or "Auto-deploy failed."), limit=800)
+                    db.add(OperationsChatMessage(
+                        role="assistant",
+                        content=f"Coding task '{title}' passed review, but Turbo Mode could not deploy automatically: {safe_err}",
+                    ))
+                    db.commit()
+                    return
+
+                db.refresh(task_action)
+                payload = _operations_action_payload(task_action)
+                notified = list(payload.get("watchdog_notified_states") or [])
+                if "review_ready" not in notified:
+                    notified.append("review_ready")
+                payload["watchdog_notified_states"] = notified
+                task_action.payload = json.dumps(payload, ensure_ascii=False)
+                details = _format_task_review_details(payload)
+                db.add(OperationsChatMessage(
+                    role="assistant",
+                    content=f"Coding task '{title}' ({details}) — Turbo Mode: automated checks passed — deploying to production now.",
+                ))
+                db.commit()
+                return
+
+            if deploy_enabled_fn() and not payload.get("skip_auto_propose"):
+                try:
+                    prop_res = propose_coding_task_release(db, task_action.id, actor="watchdog")
+                except HTTPException as exc:
+                    if _is_deployment_busy_http_exception(exc):
+                        return
+                    logger.warning("Auto-prepare release failed for task %s: %s", task_action.id, exc.detail)
+                    db.refresh(task_action)
+                    payload = _operations_action_payload(task_action)
+                    notified = list(payload.get("watchdog_notified_states") or [])
+                    if "review_ready" not in notified:
+                        notified.append("review_ready")
+                    payload["watchdog_notified_states"] = notified
+                    task_action.payload = json.dumps(payload, ensure_ascii=False)
+                    safe_err = redact_sensitive_text(str(exc.detail or "Release preparation failed."), limit=800)
+                    db.add(OperationsChatMessage(
+                        role="assistant",
+                        content=f"Coding task '{title}' passed review, but release preparation could not complete: {safe_err}",
+                    ))
+                    db.commit()
+                    return
+
+                db.refresh(task_action)
+                payload = _operations_action_payload(task_action)
+                notified = list(payload.get("watchdog_notified_states") or [])
+                if "review_ready" not in notified:
+                    notified.append("review_ready")
+                payload["watchdog_notified_states"] = notified
+                task_action.payload = json.dumps(payload, ensure_ascii=False)
+                details = _format_task_review_details(payload)
+                dep_id = str(prop_res.get("deploymentActionId") or "")
+                phrase = str(prop_res.get("confirmationPhrase") or (f"deploy {dep_id}" if dep_id else ""))
+                phrase_note = f" Type '{phrase}' or click Deploy to approve production deployment." if phrase else ""
+                db.add(OperationsChatMessage(
+                    role="assistant",
+                    content=f"Coding task '{title}' ({details}) passed automated checks and is ready for release approval.{phrase_note}",
+                ))
+                db.commit()
+                return
+
+            notified.append("review_ready")
+            payload["watchdog_notified_states"] = notified
+            task_action.payload = json.dumps(payload, ensure_ascii=False)
+            details = _format_task_review_details(payload)
+            db.add(OperationsChatMessage(
+                role="assistant",
+                content=f"Coding task '{title}' ({details}) passed automated checks and is ready for review (deployment is disabled in operations settings).",
+            ))
+            db.commit()
+            return
+
+        if effective_state in {"test_failed", "stale", "deployed", "failed"}:
+            dep_payload = _operations_action_payload(dep_action) if dep_action else {}
+            notified.append(effective_state)
+            payload["watchdog_notified_states"] = notified
+            task_action.payload = json.dumps(payload, ensure_ascii=False)
+
+            branch = str(payload.get("branch") or "").strip()
+            commit_sha = str(payload.get("commit_sha") or "").strip()
+            health_url = str(dep_payload.get("health_url") or payload.get("health_url") or "").strip()
+            raw_error = dep_payload.get("error") or payload.get("error") or ""
+            safe_err = redact_sensitive_text(str(raw_error), limit=800) if raw_error else ""
+
+            if effective_state == "deployed":
+                meta_parts = [p for p in (
+                    f"branch {branch}" if branch else "",
+                    f"commit {commit_sha[:8]}" if commit_sha else "",
+                    f"health: {health_url}" if health_url else "",
+                ) if p]
+                meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+                summary = f"Coding task '{title}'{meta} has been deployed to production."
+            elif effective_state == "test_failed":
+                err_note = f" Error: {safe_err}" if safe_err else ""
+                summary = f"Coding task '{title}' failed verification tests.{err_note} You can requeue it from the Coding Tasks panel."
+            elif effective_state == "stale":
+                err_note = f" {safe_err}" if safe_err else " Main changed while the task was running."
+                summary = f"Coding task '{title}' became stale.{err_note} You can requeue it from the Coding Tasks panel."
+            else:
+                err_note = f" Error: {safe_err}" if safe_err else ""
+                summary = f"Coding task '{title}' failed.{err_note} You can requeue it from the Coding Tasks panel."
+
+            db.add(OperationsChatMessage(role="assistant", content=summary))
+            db.commit()
+
+
+def run_coding_task_watchdog_tick() -> None:
+    """Reconcile active coding/deployment tasks and auto-advance any unnotified states."""
+    if not _watchdog_tick_lock.acquire(blocking=False):
+        return
+    try:
+        db = _db_session_factory()()
+        try:
+            list_coding_tasks(db, limit=50)
+            actions = (
+                db.query(OperationsAction)
+                .filter(OperationsAction.action_type == "coding_task")
+                .order_by(OperationsAction.created_at.desc(), OperationsAction.id.desc())
+                .limit(50)
+                .all()
+            )
+            for task_action in actions:
+                dep_action = _latest_deployment_for_task(db, task_action.id)
+                effective_state = _derive_coding_task_lifecycle_state(task_action, dep_action)
+                if effective_state in {"review_ready", "test_failed", "stale", "deployed", "failed"}:
+                    notified = _operations_action_payload(task_action).get("watchdog_notified_states") or []
+                    if effective_state not in notified:
+                        _operations_auto_advance_task(db, task_action)
+        except Exception as exc:
+            logger.warning("Coding task watchdog tick failed: %s", exc)
+        finally:
+            db.close()
+    finally:
+        _watchdog_tick_lock.release()
+
+
+async def start_coding_task_watchdog_worker() -> None:
+    """Background worker polling coding tasks every 25s to advance and summarize outcomes."""
+    while True:
+        await asyncio.sleep(25)
+        try:
+            await asyncio.to_thread(run_coding_task_watchdog_tick)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Coding task watchdog worker error: %s", exc)
 
 
 def _operations_handle_worker_report(
@@ -4663,6 +4890,15 @@ def _operations_handle_worker_report(
                 action,
                 deployment_action_id=str(proposal.get("action_id") or "") or None,
             )
+
+    if outcome in {"review_ready", "test_failed", "stale", "deployed", "failed"}:
+        target_task = (
+            action
+            if action.action_type == "coding_task"
+            else db.get(OperationsAction, notif_task_id)
+        )
+        if target_task is not None and target_task.action_type == "coding_task":
+            _operations_auto_advance_task(db, target_task)
 
     if slot_opened:
         _operations_promote_next_coding_task(db)
@@ -6168,4 +6404,4 @@ async def _stream_agent_run(websocket: WebSocket, run_id: str, after_sequence: i
 
 
 
-__all__ = ['AgentConsoleBusyError', 'AgentConsoleCancelledError', 'AgentConsoleStepBudgetExceededError', 'AgentConsoleTimeoutError', 'logger', '_dyn', 'serialize_operations_chat_message', 'build_operations_ai_snapshot', 'build_operations_ai_memory_context', 'OPERATIONS_OWNER_WORKING_STYLE_TITLE', 'OPERATIONS_MESSAGE_CONTEXT_RULE_TITLE', 'OPERATIONS_CODE_MODES', 'operations_code_mode', 'operations_deployment_enabled', 'operations_code_access_available', 'ensure_operations_owner_working_style', 'operations_ai_instructions', 'OPERATIONS_RUNTIME_ACTIONS', 'OPERATIONS_TOOL_SCHEMAS', 'OPERATIONS_AI_TOOLS', 'OPERATIONS_VOICE_TOOL_NAMES', 'OPERATIONS_VOICE_TOOL_SCHEMAS', 'create_operations_realtime_session', '_operations_recent_failures', '_operations_sms_accounts', '_operations_conversation', '_operations_timestamp', '_operations_bounded_range', '_operations_message_cursor', '_operations_decode_message_cursor', '_operations_match_excerpt', '_operations_search_message_bodies', '_operations_calendar_event_snapshot', '_operations_google_calendar_service', '_operations_inspect_deleted_calendar_events', '_operations_get_google_event', '_operations_propose_booking_recovery', '_operations_recovery_event_body', '_operations_mirror_google_booking', '_operations_execute_booking_recovery', '_operations_find_message_threads', '_safe_thread_event_meta', '_operations_inspect_message_thread', 'execute_operations_voice_tool', '_operations_message_handling_diagnostics', '_operations_recall_memory', '_operations_remember_learning', '_operations_research_internet', '_write_boolean_setting', '_operations_action_payload', '_operations_validate_code_path', '_operations_validate_change_path', '_operations_safe_run', '_operations_realtime_message_id', 'persist_operations_realtime_turn', '_operations_verified_queue_run', '_operations_claim_worker_task', '_operations_inspect_coding_runner', '_operations_read_code_file', '_operations_code_task_guard', '_operations_request_immediate_worker', '_operations_start_coding_task', '_operations_cancel_coding_task', '_operations_matching_task_run', '_operations_change_summary', '_operations_comparison_head_sha', '_operations_refresh_coding_task', '_operations_inspect_coding_task', '_operations_inspect_code_changes', '_operations_reconcile_deployment_actions', '_operations_deployment_status', '_operations_propose_code_deployment', 'operations_max_concurrent_tasks', '_latest_deployment_for_task', '_derive_coding_task_lifecycle_state', '_serialize_coding_task', '_serialize_operations_notification', '_create_operations_notification', 'list_operations_notifications', 'mark_operations_notification_read', 'mark_all_operations_notifications_read', 'list_coding_tasks', 'propose_coding_task_release', 'deploy_coding_task', 'requeue_coding_task', '_operations_handle_worker_report', '_operations_execute_code_deployment', 'execute_operations_tool', '_operations_web_source_urls', '_agent_model_executor', '_agent_action_executor', 'AgentConsoleBusyError', 'agent_console_enabled', 'agent_console_max_steps', 'agent_console_total_timeout_seconds', '_serialize_agent_run', '_serialize_agent_event', '_agent_console_chat_message_id', '_record_agent_chat_message', '_bounded_context_section', '_build_agent_conversation_context', '_load_agent_console_context', '_append_agent_event', '_remove_agent_workspace', '_agent_workspace_size', '_prune_agent_console_history', '_finish_agent_run', '_interrupt_orphaned_agent_runs', 'recover_interrupted_agent_console_runs', '_prune_agent_console_history_once', '_agent_console_retention_worker', 'start_agent_console_retention_worker', '_interrupt_agent_run_if_orphaned', '_create_agent_run', '_request_agent_cancel', '_agent_run_cancel_requested', '_agent_run_execution_state', '_agent_stop_before_next_operation', '_agent_record_running', '_agent_record_step', '_agent_record_observation', '_agent_public_action_label', '_agent_virtual_tool_name', '_await_critical_agent_future', '_agent_record_action_started', '_agent_model_step', '_agent_execute_action', '_run_agent_console', '_agent_task_done', '_agent_websocket_origin_allowed', '_agent_websocket_authenticated', '_agent_load_snapshot', '_stream_agent_run']
+__all__ = ['AgentConsoleBusyError', 'AgentConsoleCancelledError', 'AgentConsoleStepBudgetExceededError', 'AgentConsoleTimeoutError', 'logger', '_dyn', 'serialize_operations_chat_message', 'build_operations_ai_snapshot', 'build_operations_ai_memory_context', 'OPERATIONS_OWNER_WORKING_STYLE_TITLE', 'OPERATIONS_MESSAGE_CONTEXT_RULE_TITLE', 'OPERATIONS_CODE_MODES', 'operations_code_mode', 'operations_deployment_enabled', 'operations_code_access_available', 'ensure_operations_owner_working_style', 'operations_ai_instructions', 'OPERATIONS_RUNTIME_ACTIONS', 'OPERATIONS_TOOL_SCHEMAS', 'OPERATIONS_AI_TOOLS', 'OPERATIONS_VOICE_TOOL_NAMES', 'OPERATIONS_VOICE_TOOL_SCHEMAS', 'create_operations_realtime_session', '_operations_recent_failures', '_operations_sms_accounts', '_operations_conversation', '_operations_timestamp', '_operations_bounded_range', '_operations_message_cursor', '_operations_decode_message_cursor', '_operations_match_excerpt', '_operations_search_message_bodies', '_operations_calendar_event_snapshot', '_operations_google_calendar_service', '_operations_inspect_deleted_calendar_events', '_operations_get_google_event', '_operations_propose_booking_recovery', '_operations_recovery_event_body', '_operations_mirror_google_booking', '_operations_execute_booking_recovery', '_operations_find_message_threads', '_safe_thread_event_meta', '_operations_inspect_message_thread', 'execute_operations_voice_tool', '_operations_message_handling_diagnostics', '_operations_recall_memory', '_operations_remember_learning', '_operations_research_internet', '_write_boolean_setting', '_operations_action_payload', '_operations_validate_code_path', '_operations_validate_change_path', '_operations_safe_run', '_operations_realtime_message_id', 'persist_operations_realtime_turn', '_operations_verified_queue_run', '_operations_claim_worker_task', '_operations_inspect_coding_runner', '_operations_read_code_file', '_operations_code_task_guard', '_operations_request_immediate_worker', '_operations_start_coding_task', '_operations_cancel_coding_task', '_operations_matching_task_run', '_operations_change_summary', '_operations_comparison_head_sha', '_operations_refresh_coding_task', '_operations_inspect_coding_task', '_operations_inspect_code_changes', '_operations_reconcile_deployment_actions', '_operations_deployment_status', '_operations_propose_code_deployment', 'operations_max_concurrent_tasks', '_latest_deployment_for_task', '_derive_coding_task_lifecycle_state', '_serialize_coding_task', '_serialize_operations_notification', '_create_operations_notification', 'list_operations_notifications', 'mark_operations_notification_read', 'mark_all_operations_notifications_read', 'list_coding_tasks', 'propose_coding_task_release', 'deploy_coding_task', 'requeue_coding_task', '_operations_auto_advance_task', 'run_coding_task_watchdog_tick', 'start_coding_task_watchdog_worker', '_operations_handle_worker_report', '_operations_execute_code_deployment', 'execute_operations_tool', '_operations_web_source_urls', '_agent_model_executor', '_agent_action_executor', 'AgentConsoleBusyError', 'agent_console_enabled', 'agent_console_max_steps', 'agent_console_total_timeout_seconds', '_serialize_agent_run', '_serialize_agent_event', '_agent_console_chat_message_id', '_record_agent_chat_message', '_bounded_context_section', '_build_agent_conversation_context', '_load_agent_console_context', '_append_agent_event', '_remove_agent_workspace', '_agent_workspace_size', '_prune_agent_console_history', '_finish_agent_run', '_interrupt_orphaned_agent_runs', 'recover_interrupted_agent_console_runs', '_prune_agent_console_history_once', '_agent_console_retention_worker', 'start_agent_console_retention_worker', '_interrupt_agent_run_if_orphaned', '_create_agent_run', '_request_agent_cancel', '_agent_run_cancel_requested', '_agent_run_execution_state', '_agent_stop_before_next_operation', '_agent_record_running', '_agent_record_step', '_agent_record_observation', '_agent_public_action_label', '_agent_virtual_tool_name', '_await_critical_agent_future', '_agent_record_action_started', '_agent_model_step', '_agent_execute_action', '_run_agent_console', '_agent_task_done', '_agent_websocket_origin_allowed', '_agent_websocket_authenticated', '_agent_load_snapshot', '_stream_agent_run']

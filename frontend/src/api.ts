@@ -4431,7 +4431,7 @@ export async function getOperationsChatMessages(): Promise<{ messages: Operation
 
 export async function sendOperationsChatMessage(
   message: string,
-  options?: { preApprovedForImplementation?: boolean },
+  options?: { preApprovedForImplementation?: boolean; turboMode?: boolean },
 ): Promise<{
   userMessage: OperationsChatMessage;
   assistantMessage: OperationsChatMessage;
@@ -4444,6 +4444,9 @@ export async function sendOperationsChatMessage(
       message,
       ...(options?.preApprovedForImplementation !== undefined
         ? { preApprovedForImplementation: options.preApprovedForImplementation }
+        : {}),
+      ...(options?.turboMode !== undefined
+        ? { turboMode: options.turboMode }
         : {}),
     }),
   });
@@ -4656,6 +4659,7 @@ export interface CodingTask {
   finalDeploymentStatus: string | null;
   healthUrl: string | null;
   preApprovedForImplementation: boolean;
+  turboMode?: boolean;
   error: string | null;
   finishedAt: string | null;
 }
@@ -4689,6 +4693,7 @@ export async function createCodingTask(input: {
   acceptanceTest?: string;
   conflictKey?: string;
   preApprovedForImplementation?: boolean;
+  turboMode?: boolean;
 }): Promise<{ status: string; task?: CodingTask }> {
   const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks`, {
     method: 'POST',

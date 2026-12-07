@@ -270,6 +270,7 @@ def execute_business_assistant_tool(
     arguments: Dict[str, Any],
     current_user_message: str = "",
     pre_approved: Optional[bool] = None,
+    turbo_mode: Optional[bool] = None,
 ) -> Dict[str, Any]:
     if name not in BUSINESS_ASSISTANT_TOOL_NAMES:
         return {
@@ -422,6 +423,7 @@ def execute_business_assistant_tool(
             queue_if_busy=True,
             auto_propose_deployment=True,
             pre_approved_for_implementation=True if pre_approved is None else bool(pre_approved),
+            turbo_mode=bool(turbo_mode),
             created_by="business_assistant",
         )
         if started.get("status") in {"started", "queued"}:

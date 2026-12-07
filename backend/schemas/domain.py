@@ -464,6 +464,7 @@ class QuickReplyInput(BaseModel):
 class OperationsChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     preApprovedForImplementation: Optional[bool] = None
+    turboMode: Optional[bool] = None
 
 
 class CodingTaskCreateInput(BaseModel):
@@ -472,6 +473,7 @@ class CodingTaskCreateInput(BaseModel):
     acceptanceTest: Optional[str] = Field(default=None, max_length=1000)
     conflictKey: Optional[str] = Field(default=None, max_length=120)
     preApprovedForImplementation: bool = True
+    turboMode: bool = False
 
 
 class CodingTaskDeployInput(BaseModel):

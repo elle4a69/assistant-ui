@@ -330,6 +330,7 @@ def create_coding_task(payload: CodingTaskCreateInput, db: Session = Depends(get
         queue_if_busy=True,
         conflict_key=payload.conflictKey,
         pre_approved_for_implementation=payload.preApprovedForImplementation,
+        turbo_mode=payload.turboMode,
         created_by="owner",
     )
     if started.get("status") not in {"started", "queued"}:
@@ -505,6 +506,7 @@ def send_operations_chat_message(payload: OperationsChatInput, db: Session = Dep
                     arguments,
                     content,
                     pre_approved=payload.preApprovedForImplementation,
+                    turbo_mode=payload.turboMode,
                 )
                 model_input.append({
                     "type": "function_call_output",

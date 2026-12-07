@@ -31,12 +31,15 @@ export default function OperationsAIChat() {
   const [error, setError] = useState<string | null>(null);
   const [curatorQuestionCount, setCuratorQuestionCount] = useState(0);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
-  const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(false);
+  const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(true);
+  const [turboMode, setTurboMode] = useState(true);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
-  const loadMessages = async () => {
-    setLoading(true);
-    setError(null);
+  const loadMessages = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [result, curator, tickets] = await Promise.all([
         getOperationsChatMessages(),
@@ -50,9 +53,13 @@ export default function OperationsAIChat() {
         (item.owner_questions?.length || item.proposed_action === 'ask_owner')
       ).length);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not load the chat.');
+      if (!silent) {
+        setError(requestError instanceof Error ? requestError.message : 'Could not load the chat.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -87,6 +94,7 @@ export default function OperationsAIChat() {
     try {
       const result = await sendOperationsChatMessage(message, {
         preApprovedForImplementation,
+        turboMode,
       });
       setMessages((current) => [
         ...current.filter((item) => item.id !== optimisticMessage.id),
@@ -190,7 +198,7 @@ export default function OperationsAIChat() {
         </p>
       </div>
 
-      <OperationsTaskCenter variant="light" />
+      <OperationsTaskCenter variant="light" onTasksChanged={() => void loadMessages(true)} />
 
       {supportTickets.length > 0 && (
         <div className="border-b border-slate-200 bg-slate-50 px-4 py-3" aria-label="Support and engineering requests">
@@ -317,16 +325,28 @@ export default function OperationsAIChat() {
           </div>
         </div>
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={preApprovedForImplementation}
-              onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
-              data-testid="pre-approved-implementation-toggle"
-              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            <span>Pre-approved for implementation (review branch only)</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={preApprovedForImplementation}
+                onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
+                data-testid="pre-approved-implementation-toggle"
+                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>Pre-approved for implementation (review branch only)</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-amber-800">
+              <input
+                type="checkbox"
+                checked={turboMode}
+                onChange={(event) => setTurboMode(event.target.checked)}
+                data-testid="turbo-mode-toggle"
+                className="h-3.5 w-3.5 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span>Turbo Mode (Auto-deploy if tests pass)</span>
+            </label>
+          </div>
           <span className="text-[10px] text-slate-500">
             Production release still requires separate approval.
           </span>
