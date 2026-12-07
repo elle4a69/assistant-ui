@@ -725,6 +725,7 @@ export interface ArrivalSession {
   expiresAt: string;
   activatedAt: string | null;
   acknowledgedAt: string | null;
+  roomDetailsSentAt?: string | null;
   lastAlertAt: string | null;
   nextAlertAt: string | null;
   alertCount: number;
@@ -732,6 +733,24 @@ export interface ArrivalSession {
   lastActivityAt: string;
   booking: ArrivalClientBookingSummary;
   messages?: ArrivalMessage[];
+}
+
+export function formatArrivalExpiryLabel(
+  session: Pick<ArrivalSession, 'status' | 'expiresAt' | 'roomDetailsSentAt'>,
+  nowMs: number = Date.now(),
+): string | null {
+  if (session.status !== 'active' || !session.expiresAt) {
+    return null;
+  }
+  const expiresMs = Date.parse(session.expiresAt);
+  if (!Number.isFinite(expiresMs)) {
+    return null;
+  }
+  const remainingMs = Math.max(0, expiresMs - nowMs);
+  const remainingText = remainingMs < 60_000 ? '<1m' : `${Math.ceil(remainingMs / 60_000)}m`;
+  return session.roomDetailsSentAt
+    ? `Room details sent · closes in ${remainingText}`
+    : `Auto-closes in ${remainingText}`;
 }
 
 export function redactPhoneText(text: string | null | undefined): string {

@@ -71,6 +71,7 @@ try:
         emit_arrival_silence_event,
         ensure_arrival_invite_token,
         ensure_session_for_booking,
+        expire_arrival_sessions_if_due,
         expire_stale_arrival_calls,
         format_hobart_iso,
         get_active_arrival_call,
@@ -169,6 +170,7 @@ except ImportError:
         emit_arrival_silence_event,
         ensure_arrival_invite_token,
         ensure_session_for_booking,
+        expire_arrival_sessions_if_due,
         expire_stale_arrival_calls,
         format_hobart_iso,
         get_active_arrival_call,
@@ -402,6 +404,12 @@ def activate_arrival(
 
     token_hash = _hash_arrival_token(payload.inviteToken)
     next_alert_at = now + timedelta(seconds=60)
+    one_hour_cap = now + timedelta(hours=1)
+    capped_expires_at = (
+        min(candidate.expires_at, one_hour_cap)
+        if candidate.expires_at
+        else one_hour_cap
+    )
     updated = db.query(ArrivalSession).filter(
         ArrivalSession.id == candidate.id,
         ArrivalSession.status == "invited",
@@ -409,6 +417,7 @@ def activate_arrival(
     ).update({
         ArrivalSession.status: "active",
         ArrivalSession.activated_at: now,
+        ArrivalSession.expires_at: capped_expires_at,
         ArrivalSession.last_activity_at: now,
         ArrivalSession.client_last_seen_at: now,
         ArrivalSession.client_token_hash: candidate.client_token_hash or token_hash,
@@ -517,6 +526,9 @@ def get_arrival_invite_status(payload: ArrivalActivateInput, db: Session = Depen
     session = _find_session_by_token(db, payload.inviteToken)
     if not session or is_session_superseded(db, session):
         raise HTTPException(status_code=410, detail="This arrival link has expired or is no longer valid.")
+
+    if expire_arrival_sessions_if_due(db, now, session_ids=[session.id]):
+        db.refresh(session)
 
     session.client_last_seen_at = now
     if session.status == "active" and session.expires_at > now:
@@ -1177,15 +1189,7 @@ def get_public_arrival_chat_image(message_id: str):
 def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
     viewer = _viewer_role_from_request(request)
     now = datetime.utcnow()
-    expired_count = db.query(ArrivalSession).filter(
-        ArrivalSession.expires_at <= now,
-        ArrivalSession.status.in_(["invited", "active"]),
-    ).update({
-        ArrivalSession.status: "expired",
-        ArrivalSession.next_alert_at: None,
-    }, synchronize_session=False)
-    if expired_count > 0:
-        db.commit()
+    expire_arrival_sessions_if_due(db, now)
     expire_stale_arrival_calls(db)
     cfg = load_employee_app_config()
     line_services_cache: Dict[str, List[Dict[str, Any]]] = {}
@@ -1231,6 +1235,7 @@ def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
 @router.get("/api/arrival/admin/sessions/{session_id}")
 def get_admin_arrival_session(session_id: str, request: Request, db: Session = Depends(get_db)):
     viewer = _viewer_role_from_request(request)
+    expire_arrival_sessions_if_due(db, session_ids=[session_id])
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival session not found.")
@@ -1296,9 +1301,11 @@ def send_admin_arrival_message(
         raise HTTPException(status_code=404, detail="Arrival session not found.")
 
     now = datetime.utcnow()
+    if expire_arrival_sessions_if_due(db, now, session_ids=[session.id]):
+        db.refresh(session)
     booking = _arrival_booking(db, session.booking_id)
     win = compute_arrival_window_info(booking, session, now_utc=now)
-    if session.expires_at <= now or session.status == "closed":
+    if session.expires_at <= now or session.status in {"closed", "expired"}:
         raise HTTPException(status_code=410, detail="Arrival chat is no longer active.")
     if not win["canMessage"]:
         if not win.get("arrivalChatEnabled", True):
@@ -1379,6 +1386,14 @@ def send_admin_arrival_message(
                 db.add(outbound_msg)
                 thread.unread_count = 0
                 thread.updated_at = now
+        if payload.quickReplySlot == 3 and not session.room_details_sent_at:
+            session.room_details_sent_at = now
+            fifteen_min_cap = now + timedelta(minutes=15)
+            session.expires_at = (
+                min(session.expires_at, fifteen_min_cap)
+                if session.expires_at
+                else fifteen_min_cap
+            )
         session.last_activity_at = now
         db.commit()
 

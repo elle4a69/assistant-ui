@@ -360,3 +360,56 @@ test('uploadArrivalQuickReplyImage formats FastAPI 422 array detail and sends a 
   assert.ok(appendedFile instanceof File);
   assert.equal(appendedFile.name, 'upload.jpg');
 });
+
+test('formatArrivalExpiryLabel formats 1h/15m countdowns and roomDetailsSentAt state for active sessions only', async () => {
+  const api = await loadApiModule();
+  const baseMs = Date.parse('2026-12-08T00:00:00.000Z');
+
+  assert.equal(
+    api.formatArrivalExpiryLabel(
+      {
+        status: 'active',
+        expiresAt: new Date(baseMs + 60 * 60_000).toISOString(),
+        roomDetailsSentAt: null,
+      },
+      baseMs,
+    ),
+    'Auto-closes in 60m',
+  );
+
+  assert.equal(
+    api.formatArrivalExpiryLabel(
+      {
+        status: 'active',
+        expiresAt: new Date(baseMs + 15 * 60_000).toISOString(),
+        roomDetailsSentAt: new Date(baseMs).toISOString(),
+      },
+      baseMs,
+    ),
+    'Room details sent · closes in 15m',
+  );
+
+  assert.equal(
+    api.formatArrivalExpiryLabel(
+      {
+        status: 'active',
+        expiresAt: new Date(baseMs + 45_000).toISOString(),
+        roomDetailsSentAt: new Date(baseMs - 14 * 60_000).toISOString(),
+      },
+      baseMs,
+    ),
+    'Room details sent · closes in <1m',
+  );
+
+  assert.equal(
+    api.formatArrivalExpiryLabel(
+      {
+        status: 'expired',
+        expiresAt: new Date(baseMs + 10 * 60_000).toISOString(),
+        roomDetailsSentAt: null,
+      },
+      baseMs,
+    ),
+    null,
+  );
+});

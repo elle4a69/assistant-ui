@@ -332,3 +332,294 @@ def test_reopened_legacy_active_link_is_safely_bound_and_preserves_original_toke
         assert public_client.post("/api/arrival/status", json={"inviteToken": minted_token}).status_code == 200
     finally:
         _cleanup(booking_id)
+
+
+def test_inbound_sms_mirrors_only_active_non_expired_sessions():
+    from backend.services.arrival_service import handle_inbound_sms_arrival_tunnel
+
+    booking_id = "arrival-mirror-gate-test"
+    _cleanup(booking_id)
+    now_utc = datetime.utcnow()
+    now_hobart = main.to_hobart_naive(datetime.now(main.ZoneInfo("Australia/Hobart")))
+    db = SessionLocal()
+    try:
+        thread = Thread(
+            id="arrival-mirror-thread",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            state="auto-reply",
+            priority="medium",
+            sla_due_at=now_utc + timedelta(hours=3),
+            unread_count=1,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        booking = CalendarEvent(
+            id=booking_id,
+            summary="Mirror Gate Test",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            thread_id=thread.id,
+            start_time=now_hobart + timedelta(minutes=5),
+            end_time=now_hobart + timedelta(hours=1, minutes=5),
+            status="scheduled",
+            notes="",
+        )
+        sess = ArrivalSession(
+            id="arrival-mirror-session",
+            booking_id=booking_id,
+            thread_id=thread.id,
+            sms_account_key="primary",
+            invite_token_hash=main._hash_arrival_token("MirrorToken123456"),
+            status="invited",
+            expires_at=now_utc + timedelta(hours=3),
+            created_at=now_utc,
+            last_activity_at=now_utc,
+        )
+        db.add(thread)
+        db.flush()
+        db.add_all([booking, sess])
+        db.commit()
+
+        # 1. Invited session: non-clear-phrase SMS must NOT mirror into ArrivalChatMessage
+        res_invited = handle_inbound_sms_arrival_tunnel(db, thread, "msg-inv-1", "On my way", now_utc)
+        db.commit()
+        assert res_invited["mirrored_session_id"] is None
+        assert db.query(ArrivalChatMessage).filter(ArrivalChatMessage.session_id == sess.id).count() == 0
+
+        # 2. Active non-expired session: non-clear-phrase SMS DOES mirror
+        sess.status = "active"
+        sess.activated_at = now_utc
+        db.commit()
+        res_active = handle_inbound_sms_arrival_tunnel(db, thread, "msg-act-1", "Parked near the side door", now_utc)
+        db.commit()
+        assert res_active["mirrored_session_id"] == sess.id
+        client_msgs = db.query(ArrivalChatMessage).filter(
+            ArrivalChatMessage.session_id == sess.id,
+            ArrivalChatMessage.sender == "client",
+        ).all()
+        assert len(client_msgs) == 1
+        assert client_msgs[0].text == "Parked near the side door"
+
+        # 3. Closed session: non-clear-phrase SMS must NOT mirror
+        sess.status = "closed"
+        sess.closed_at = now_utc
+        db.commit()
+        res_closed = handle_inbound_sms_arrival_tunnel(db, thread, "msg-cls-1", "Still here", now_utc)
+        db.commit()
+        assert res_closed["mirrored_session_id"] is None
+        assert db.query(ArrivalChatMessage).filter(
+            ArrivalChatMessage.session_id == sess.id,
+            ArrivalChatMessage.sender == "client",
+        ).count() == 1
+    finally:
+        db.close()
+        _cleanup(booking_id)
+
+
+def test_checkin_caps_expires_at_to_one_hour_for_web_and_sms():
+    from backend.services.arrival_service import handle_inbound_sms_arrival_tunnel
+
+    booking_id = "arrival-1h-cap-sms-test"
+    _cleanup(booking_id)
+    now_utc = datetime.utcnow()
+    now_hobart = main.to_hobart_naive(datetime.now(main.ZoneInfo("Australia/Hobart")))
+    db = SessionLocal()
+    try:
+        thread = Thread(
+            id="arrival-1h-cap-thread",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            state="auto-reply",
+            priority="medium",
+            sla_due_at=now_utc + timedelta(hours=6),
+            unread_count=1,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        booking = CalendarEvent(
+            id=booking_id,
+            summary="1h Cap SMS Test",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            thread_id=thread.id,
+            start_time=now_hobart,
+            end_time=now_hobart + timedelta(hours=2),
+            status="scheduled",
+            notes="",
+        )
+        sess = ArrivalSession(
+            id="arrival-1h-cap-session",
+            booking_id=booking_id,
+            thread_id=thread.id,
+            sms_account_key="primary",
+            invite_token_hash=main._hash_arrival_token("OneHourCapToken1"),
+            status="invited",
+            expires_at=now_utc + timedelta(hours=8),
+            created_at=now_utc,
+            last_activity_at=now_utc,
+        )
+        db.add(thread)
+        db.flush()
+        db.add_all([booking, sess])
+        db.commit()
+
+        res = handle_inbound_sms_arrival_tunnel(db, thread, "msg-1h-1", "I'm here", now_utc)
+        db.commit()
+        assert res["customer_arrived"] is True
+        db.refresh(sess)
+        assert sess.status == "active"
+        assert sess.activated_at == now_utc
+        assert sess.expires_at <= now_utc + timedelta(hours=1)
+    finally:
+        db.close()
+        _cleanup(booking_id)
+
+
+def test_checkin_and_room_details_slot_3_clamps_expiry_without_extending(admin_and_public_clients, monkeypatch):
+    admin_client, public_client = admin_and_public_clients
+    booking_id = "arrival-room-ready-clamp-test"
+    _cleanup(booking_id)
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda *_a, **_kw: {"status": "success", "provider": "android_gateway"},
+    )
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_mms",
+        lambda *_a, **_kw: {"status": "success", "provider": "android_gateway"},
+    )
+    try:
+        invite_res = admin_client.post(
+            f"/api/arrival/admin/bookings/{booking_id}/invite",
+            json=_booking_payload(),
+        )
+        assert invite_res.status_code == 200
+        invite = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+
+        act_res = public_client.post("/api/arrival/activate", json={"inviteToken": invite})
+        assert act_res.status_code == 200
+        sess_data = act_res.json()["session"]
+        sess_id = sess_data["id"]
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.activated_at is not None
+            assert sess.expires_at <= sess.activated_at + timedelta(hours=1)
+            assert sess.room_details_sent_at is None
+        finally:
+            db.close()
+
+        # First tap of quickReplySlot == 3 ("I'm ready") sets room_details_sent_at and clamps expires_at <= now + 15m
+        r1 = admin_client.post(
+            f"/api/arrival/admin/sessions/{sess_id}/messages",
+            json={"text": "Room 4 is ready!", "quickReplySlot": 3},
+        )
+        assert r1.status_code == 200
+
+        detail = admin_client.get(f"/api/arrival/admin/sessions/{sess_id}").json()
+        assert detail["roomDetailsSentAt"] is not None
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.room_details_sent_at is not None
+            assert sess.expires_at <= sess.room_details_sent_at + timedelta(minutes=15)
+            # Simulate 5 minutes passing; a second tap must NOT overwrite room_details_sent_at or extend expires_at
+            earlier_sent = sess.room_details_sent_at - timedelta(minutes=5)
+            earlier_exp = sess.expires_at - timedelta(minutes=5)
+            sess.room_details_sent_at = earlier_sent
+            sess.expires_at = earlier_exp
+            db.commit()
+        finally:
+            db.close()
+
+        r2 = admin_client.post(
+            f"/api/arrival/admin/sessions/{sess_id}/messages",
+            json={"text": "Room 4 is ready!", "quickReplySlot": 3},
+        )
+        assert r2.status_code == 200
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.room_details_sent_at == earlier_sent
+            assert sess.expires_at == earlier_exp
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)
+
+
+def test_expire_arrival_sessions_if_due_prevents_zombie_session_recreation():
+    from backend.services.arrival_service import (
+        expire_arrival_sessions_if_due,
+        handle_inbound_sms_arrival_tunnel,
+    )
+
+    booking_id = "arrival-zombie-prevent-test"
+    _cleanup(booking_id)
+    now_utc = datetime.utcnow()
+    now_hobart = main.to_hobart_naive(datetime.now(main.ZoneInfo("Australia/Hobart")))
+    db = SessionLocal()
+    try:
+        thread = Thread(
+            id="arrival-zombie-thread",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            state="auto-reply",
+            priority="medium",
+            sla_due_at=now_utc + timedelta(hours=3),
+            unread_count=1,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        booking = CalendarEvent(
+            id=booking_id,
+            summary="Zombie Prevent Test",
+            customer_phone=TEST_PHONE,
+            sms_account_key="primary",
+            thread_id=thread.id,
+            start_time=now_hobart,
+            end_time=now_hobart + timedelta(hours=1),
+            status="scheduled",
+            notes="",
+        )
+        sess = ArrivalSession(
+            id="arrival-zombie-session",
+            booking_id=booking_id,
+            thread_id=thread.id,
+            sms_account_key="primary",
+            invite_token_hash=main._hash_arrival_token("ZombieToken12345"),
+            status="active",
+            activated_at=now_utc - timedelta(minutes=20),
+            expires_at=now_utc - timedelta(seconds=5),
+            next_alert_at=now_utc + timedelta(seconds=30),
+            created_at=now_utc - timedelta(minutes=25),
+            last_activity_at=now_utc - timedelta(minutes=20),
+        )
+        db.add(thread)
+        db.flush()
+        db.add_all([booking, sess])
+        db.commit()
+
+        expired_ids = expire_arrival_sessions_if_due(db, now_utc)
+        assert sess.id in expired_ids
+        db.refresh(sess)
+        assert sess.status == "expired"
+        assert sess.next_alert_at is None
+
+        # Subsequent inbound SMS (both clear phrase and non-clear phrase) must NOT re-create or re-activate
+        res_clear = handle_inbound_sms_arrival_tunnel(db, thread, "msg-zmb-1", "I'm here", now_utc)
+        res_text = handle_inbound_sms_arrival_tunnel(db, thread, "msg-zmb-2", "Hello?", now_utc)
+        db.commit()
+        assert res_clear["activated_session_id"] is None
+        assert res_clear["mirrored_session_id"] is None
+        assert res_text["mirrored_session_id"] is None
+        assert db.query(ArrivalSession).filter(ArrivalSession.booking_id == booking_id).count() == 1
+        assert db.query(ArrivalSession).filter(ArrivalSession.booking_id == booking_id).one().status == "expired"
+    finally:
+        db.close()
+        _cleanup(booking_id)

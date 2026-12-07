@@ -28,6 +28,7 @@ import {
   closeArrivalSession,
   computeArrivalWindow,
   deleteArrivalQuickReplyImage,
+  formatArrivalExpiryLabel,
   getAdminArrivalSession,
   getArrivalAssetUrl,
   getEmployeeAppConfig,
@@ -668,6 +669,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               ? `Active window: ${opensLabel} – ${closesLabel}`
               : `Window: ${selectedWindow.windowState}`;
             const needsAck = Boolean(selected.activatedAt && !selected.acknowledgedAt && selected.status === 'active');
+            const expiryLabel = formatArrivalExpiryLabel(selected, nowMs);
 
             return (
               <>
@@ -734,6 +736,19 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 font-bold text-indigo-800">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Acknowledged at {formatBusinessDateTime(selected.acknowledgedAt)}
+                      </span>
+                    )}
+                    {expiryLabel && (
+                      <span
+                        data-testid="arrival-session-expiry-badge"
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-bold ${
+                          selected.roomDetailsSentAt
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        <Clock3 className="h-3.5 w-3.5" />
+                        {expiryLabel}
                       </span>
                     )}
                     <span

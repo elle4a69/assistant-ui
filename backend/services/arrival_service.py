@@ -16,7 +16,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
@@ -563,6 +563,64 @@ def close_open_calls_for_session(db: Session, session_id: str, now_utc: Optional
     return closed_ids
 
 
+def expire_arrival_sessions_if_due(
+    db: Session,
+    now: Optional[datetime] = None,
+    session_ids: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """Transition due invited/active ArrivalSessions to expired, commit, and emit silence/call-ended events."""
+    eff_now = now or datetime.utcnow()
+    query = db.query(ArrivalSession).filter(
+        ArrivalSession.status.in_(["invited", "active"]),
+        ArrivalSession.expires_at <= eff_now,
+    )
+    if session_ids is not None:
+        id_list = [sid for sid in session_ids if sid]
+        if not id_list:
+            return []
+        query = query.filter(ArrivalSession.id.in_(id_list))
+
+    due_sessions = query.all()
+    if not due_sessions:
+        return []
+
+    expired_ids: List[str] = []
+    active_transitions: List[Tuple[str, Optional[str], List[str]]] = []
+    for session in due_sessions:
+        was_active = session.status == "active"
+        session.status = "expired"
+        session.next_alert_at = None
+        expired_ids.append(session.id)
+        if was_active:
+            closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=eff_now)
+            active_transitions.append((session.id, session.booking_id, closed_call_ids))
+
+    db.commit()
+
+    for sid, booking_id, closed_call_ids in active_transitions:
+        emit_arrival_silence_event(sid, booking_id)
+        for cid in closed_call_ids:
+            publish_employee_event(
+                event_type="call_ended",
+                alert_id=f"call:{cid}",
+                payload={
+                    "category": "call_state",
+                    "behavior": "silence",
+                    "burstCount": 0,
+                    "forceMaxAlarmVolume": False,
+                    "title": "Call Ended",
+                    "bodyLines": [],
+                    "ackEndpoint": None,
+                    "deepLinkPath": f"/arrivals?session={sid}",
+                    "sessionId": sid,
+                    "callId": cid,
+                    "callStatus": "ended",
+                },
+            )
+
+    return expired_ids
+
+
 _UNSET = object()
 
 
@@ -650,6 +708,7 @@ def _arrival_payload(
         "clientOnline": client_online,
         "expiresAt": session.expires_at.isoformat() + "Z",
         "activatedAt": session.activated_at.isoformat() + "Z" if session.activated_at else None,
+        "roomDetailsSentAt": session.room_details_sent_at.isoformat() + "Z" if session.room_details_sent_at else None,
         "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
         "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
         "nextAlertAt": session.next_alert_at.isoformat() + "Z" if session.next_alert_at else None,
@@ -689,10 +748,9 @@ def _require_arrival_client(
     if not session:
         raise HTTPException(status_code=401, detail="This arrival session is not valid.")
     now = datetime.utcnow()
-    if session.expires_at <= now:
-        if session.status not in {"closed", "expired"}:
-            session.status = "expired"
-            db.commit()
+    if expire_arrival_sessions_if_due(db, now, session_ids=[session.id]):
+        db.refresh(session)
+    if session.expires_at <= now or session.status == "expired":
         raise HTTPException(status_code=410, detail="This arrival session has expired.")
     if session.status == "closed":
         raise HTTPException(status_code=410, detail="This arrival session is closed.")
@@ -1219,14 +1277,7 @@ def process_due_arrival_alerts() -> int:
     db = session_factory()
     dispatched = 0
     try:
-        db.query(ArrivalSession).filter(
-            ArrivalSession.status == "active",
-            ArrivalSession.expires_at <= now,
-        ).update({
-            ArrivalSession.status: "expired",
-            ArrivalSession.next_alert_at: None,
-        }, synchronize_session=False)
-        db.commit()
+        expire_arrival_sessions_if_due(db, now)
 
         legacy_active_sessions = db.query(ArrivalSession).filter(
             ArrivalSession.status == "active",
@@ -1430,6 +1481,17 @@ def handle_inbound_sms_arrival_tunnel(
     arrival_record_fn = _dyn("record_customer_arrival_event", record_customer_arrival_event)
     clear_phrase = bool(callable(arrival_check_fn) and arrival_check_fn(text))
 
+    thread_due_ids = [
+        row.id
+        for row in db.query(ArrivalSession.id).filter(
+            ArrivalSession.thread_id == thread.id,
+            ArrivalSession.status.in_(["invited", "active"]),
+            ArrivalSession.expires_at <= now,
+        ).all()
+    ]
+    if thread_due_ids:
+        expire_arrival_sessions_if_due(db, now, session_ids=thread_due_ids)
+
     c_phone = canonical_phone_number(thread.customer_phone)
     candidate_bookings = (
         db.query(CalendarEvent)
@@ -1468,6 +1530,31 @@ def handle_inbound_sms_arrival_tunnel(
         for b in candidate_bookings:
             s_utc = hobart_naive_to_utc_naive(b.start_time)
             if (s_utc - timedelta(minutes=before_min)) <= now <= (s_utc + timedelta(minutes=after_min)):
+                existing_live = (
+                    db.query(ArrivalSession)
+                    .filter(
+                        ArrivalSession.booking_id == b.id,
+                        ArrivalSession.status.in_(["invited", "active"]),
+                        ArrivalSession.expires_at > now,
+                    )
+                    .order_by(ArrivalSession.created_at.desc())
+                    .first()
+                )
+                if existing_live is not None:
+                    in_window_booking = b
+                    in_window_session = existing_live
+                    break
+                has_ended_session = (
+                    db.query(ArrivalSession.id)
+                    .filter(
+                        ArrivalSession.booking_id == b.id,
+                        ArrivalSession.status.in_(["closed", "expired"]),
+                    )
+                    .first()
+                    is not None
+                )
+                if has_ended_session:
+                    continue
                 in_window_booking = b
                 in_window_session = ensure_session_for_booking(db, b)
                 break
@@ -1489,6 +1576,12 @@ def handle_inbound_sms_arrival_tunnel(
             if in_window_session.status != "active":
                 in_window_session.status = "active"
                 in_window_session.activated_at = now
+                one_hour_cap = now + timedelta(hours=1)
+                in_window_session.expires_at = (
+                    min(in_window_session.expires_at, one_hour_cap)
+                    if in_window_session.expires_at
+                    else one_hour_cap
+                )
                 in_window_session.acknowledged_at = None
                 in_window_session.last_alert_at = now
                 in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
@@ -1531,7 +1624,12 @@ def handle_inbound_sms_arrival_tunnel(
         # Customer has scheduled booking(s), all outside the arrival window -> do not false-trigger arrival
         return result
 
-    if in_window_session is not None and text:
+    if (
+        in_window_session is not None
+        and in_window_session.status == "active"
+        and in_window_session.expires_at > now
+        and text
+    ):
         chat_msg = ArrivalChatMessage(
             id=str(uuid.uuid4()),
             session_id=in_window_session.id,
@@ -1543,8 +1641,7 @@ def handle_inbound_sms_arrival_tunnel(
         in_window_session.last_activity_at = now
         result["mirrored_session_id"] = in_window_session.id
         result["mirrored_message_id"] = chat_msg.id
-        if in_window_session.status == "active":
-            result["customer_arrived"] = True
+        result["customer_arrived"] = True
 
     return result
 
@@ -1586,6 +1683,7 @@ __all__ = [
     "emit_arrival_silence_event",
     "emit_arrival_message_burst_event",
     "ensure_session_for_booking",
+    "expire_arrival_sessions_if_due",
     "handle_inbound_sms_arrival_tunnel",
     "expire_stale_arrival_calls",
     "serialize_arrival_call",

@@ -150,6 +150,7 @@ class ArrivalSession(Base):
     status = Column(String, nullable=False, default="invited", index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
     activated_at = Column(DateTime, nullable=True)
+    room_details_sent_at = Column(DateTime, nullable=True)
     acknowledged_at = Column(DateTime, nullable=True, index=True)
     last_alert_at = Column(DateTime, nullable=True)
     next_alert_at = Column(DateTime, nullable=True, index=True)
