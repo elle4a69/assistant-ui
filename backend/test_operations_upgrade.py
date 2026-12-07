@@ -599,3 +599,60 @@ def test_requeue_coding_task_preserves_turbo_mode(monkeypatch):
             assert req.json()["task"]["turboMode"] is True
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_start_coding_task_schema_and_tool_forwarding(monkeypatch):
+    schema = next(item for item in ops.OPERATIONS_TOOL_SCHEMAS if item.get("name") == "start_coding_task")
+    params = schema["parameters"]
+    assert params["properties"]["conflict_key"] == {"type": "string"}
+    assert params["properties"]["turbo_mode"] == {"type": "boolean"}
+    assert params["required"] == ["title", "instructions", "acceptance_test"]
+    assert params["additionalProperties"] is False
+
+    captured = []
+
+    def fake_start(db, title, instructions, acceptance_test, **kwargs):
+        captured.append({
+            "title": title,
+            "instructions": instructions,
+            "acceptance_test": acceptance_test,
+            "kwargs": kwargs,
+        })
+        return {"status": "queued", "task_id": "task-1"}
+
+    monkeypatch.setattr(ops, "_operations_start_coding_task", fake_start)
+    monkeypatch.setattr(main, "_operations_start_coding_task", fake_start)
+    _engine, SessionFactory = _make_session_factory()
+    db = SessionFactory()
+    try:
+        res1 = ops.execute_operations_tool(
+            db,
+            "start_coding_task",
+            {
+                "title": "Fix calendar sync",
+                "instructions": "Update the calendar sync helper and add unit test coverage.",
+                "acceptance_test": "pytest backend/test_operations_upgrade.py passes",
+                "conflict_key": "calendar-sync",
+                "turbo_mode": True,
+            },
+            "Implement calendar sync fix",
+        )
+        assert res1["status"] == "queued"
+        assert captured[-1]["kwargs"] == {"conflict_key": "calendar-sync", "turbo_mode": True}
+
+        # Verify callers without conflict_key / turbo_mode still work without kwargs
+        monkeypatch.setattr(ops, "_operations_start_coding_task", lambda *_args: {"status": "queued", "task_id": "task-2"})
+        monkeypatch.setattr(main, "_operations_start_coding_task", lambda *_args: {"status": "queued", "task_id": "task-2"})
+        res2 = ops.execute_operations_tool(
+            db,
+            "start_coding_task",
+            {
+                "title": "Fix calendar sync",
+                "instructions": "Update the calendar sync helper and add unit test coverage.",
+                "acceptance_test": "pytest backend/test_operations_upgrade.py passes",
+            },
+            "Implement calendar sync fix",
+        )
+        assert res2["status"] == "queued"
+    finally:
+        db.close()

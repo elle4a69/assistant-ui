@@ -246,7 +246,8 @@ def test_deployment_proposal_stays_pending_until_later_exact_confirmation(queued
         "reviewed_commit": "b" * 40,
         "deployment_state": "pending",
         "next_step": (
-            "The owner must type the exact confirmation phrase in a later message to queue this deployment; "
+            "The owner must confirm in the Task & Notification Centre release confirmation UI or type the exact "
+            "deploy <action_id> confirmation phrase in a later message to queue this deployment; "
             "no worker, main change or production release has been started."
         ),
     }

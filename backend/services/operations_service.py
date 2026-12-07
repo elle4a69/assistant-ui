@@ -614,11 +614,15 @@ def operations_ai_instructions(
                 "available evidence can identify the work. If a referenced ID is unavailable, inspect the relevant live "
                 "runner, deployment, and source evidence and either continue the existing matching task or create the one "
                 "deduplicated repair task yourself. "
-                "The task starts from current main, runs relevant checks, and pushes one isolated review branch. Check the "
-                "task instead of starting duplicates. Safe bounded task branches are independently retested by the "
-                "autonomous promotion workflow, then fast-forwarded to main, deployed to Fly and health-checked without "
-                "requiring another owner confirmation. Workflow, credential, infrastructure, destructive data and other "
-                "protected changes remain excluded from autonomous promotion and must use the existing protected path. "
+                "Tasks dispatch immediately via GitHub Actions workflow_dispatch from current main, run relevant checks, and "
+                "push one isolated ops/task-<id> review branch (never fast-forwarding main directly). Non-conflicting tasks "
+                "with distinct conflict_key scopes can run in parallel up to OPS_AGENT_MAX_CONCURRENT_TASKS. Check the "
+                "task instead of starting duplicates. Once a review branch finishes, the server watchdog automatically "
+                "inspects the diff and tests, posts a summary to chat and the Durable Notification Centre, and either "
+                "auto-deploys (when turbo_mode=True and OPS_AGENT_ALLOW_DEPLOY=true) or prepares the pending release "
+                "(deployment_awaiting_approval) for explicit owner confirmation (deploy <action_id> or Approve Production "
+                "Release in the UI). Workflow, credential, infrastructure, destructive data and other protected changes "
+                "remain excluded from automatic deployment and must use the existing protected path. "
                 "When the owner asks to cancel a queued task, use cancel_coding_task immediately after confirming it is "
                 "the matching unclaimed task; never cancel a claimed or running task. "
                 "Never read credential files or ask a coding worker to expose secrets. "
@@ -1068,9 +1072,12 @@ OPERATIONS_TOOL_SCHEMAS = [
         "type": "function",
         "name": "start_coding_task",
         "description": (
-            "Start one asynchronous Codex implementation task on a GitHub-hosted runner based on current main. Use after "
-            "inspecting evidence when the owner has asked for an implementation. The worker may edit and test code and "
-            "pushes only a review branch; it cannot change main or deploy. Duplicate or concurrent tasks are rejected. "
+            "Dispatch one asynchronous Codex implementation task immediately via GitHub Actions workflow_dispatch on "
+            "an isolated ops/task-<id> review branch based on current main. Use after inspecting evidence when the "
+            "owner has asked for an implementation. The worker edits and tests code on the review branch and cannot "
+            "fast-forward main directly. Non-conflicting tasks with distinct conflict_key scopes can run in parallel "
+            "up to OPS_AGENT_MAX_CONCURRENT_TASKS; duplicate or conflicting tasks are rejected. Set turbo_mode=true "
+            "only when the owner wants automatic deployment after passing tests (when OPS_AGENT_ALLOW_DEPLOY=true). "
             "Return immediately and check progress with inspect_coding_task."
         ),
         "parameters": {
@@ -1079,6 +1086,8 @@ OPERATIONS_TOOL_SCHEMAS = [
                 "title": {"type": "string", "minLength": 3, "maxLength": 160},
                 "instructions": {"type": "string", "minLength": 20, "maxLength": 6000},
                 "acceptance_test": {"type": "string", "minLength": 5, "maxLength": 1000},
+                "conflict_key": {"type": "string"},
+                "turbo_mode": {"type": "boolean"},
             },
             "required": ["title", "instructions", "acceptance_test"],
             "additionalProperties": False,
@@ -1157,8 +1166,9 @@ OPERATIONS_TOOL_SCHEMAS = [
         "name": "propose_code_deployment",
         "description": (
             "Review a completed, committed coding task and create one audited pending production deployment proposal. "
-            "This never queues a worker, changes main or deploys. Return the exact phrase the owner must type in a later "
-            "message to authorize the GitHub-worker fast-forward, Fly deployment and health check."
+            "This never queues a worker, changes main or deploys. Return the exact deploy <action_id> phrase so the "
+            "owner can confirm via the Task & Notification Centre release confirmation UI or by typing deploy <action_id> "
+            "in a later message to authorize the GitHub-worker fast-forward, Fly deployment and health check."
         ),
         "parameters": {
             "type": "object",
@@ -3968,7 +3978,8 @@ def _operations_propose_code_deployment(db: Session, task_id: str, reason: str) 
                         "reviewed_commit": candidate_payload.get("commit_sha"),
                         "deployment_state": candidate.status,
                         "next_step": (
-                            "The owner must type the exact confirmation phrase in a later message to queue this "
+                            "The owner must confirm in the Task & Notification Centre release confirmation UI or type "
+                            "the exact deploy <action_id> confirmation phrase in a later message to queue this "
                             "deployment; no release has been started."
                         ),
                     }
@@ -4014,7 +4025,8 @@ def _operations_propose_code_deployment(db: Session, task_id: str, reason: str) 
         "reviewed_commit": task_payload.get("commit_sha"),
         "deployment_state": "pending",
         "next_step": (
-            "The owner must type the exact confirmation phrase in a later message to queue this deployment; "
+            "The owner must confirm in the Task & Notification Centre release confirmation UI or type the exact "
+            "deploy <action_id> confirmation phrase in a later message to queue this deployment; "
             "no worker, main change or production release has been started."
         ),
     }
@@ -5052,11 +5064,18 @@ def execute_operations_tool(
         )
     if tool_name == "start_coding_task":
         start_fn = _dyn("_operations_start_coding_task", _operations_start_coding_task)
+        start_kwargs: Dict[str, Any] = {}
+        raw_conflict_key = arguments.get("conflict_key")
+        if isinstance(raw_conflict_key, str) and raw_conflict_key.strip():
+            start_kwargs["conflict_key"] = raw_conflict_key.strip()
+        if "turbo_mode" in arguments and arguments.get("turbo_mode") is not None:
+            start_kwargs["turbo_mode"] = bool(arguments.get("turbo_mode"))
         return start_fn(
             db,
             str(arguments.get("title", "")),
             str(arguments.get("instructions", "")),
             str(arguments.get("acceptance_test", "")),
+            **start_kwargs,
         )
     if tool_name == "inspect_coding_task":
         return _operations_inspect_coding_task(db, str(arguments.get("task_id", "")).strip())
@@ -6060,13 +6079,21 @@ def _agent_execute_action(
                     "reason": "This autonomous run already submitted a coding task; inspect the existing task instead of duplicating it.",
                 }
             elif tool_name == "start_coding_task":
+                start_kwargs: Dict[str, Any] = {
+                    "lock_timeout_seconds": 1,
+                    "origin_run_id": run_id,
+                }
+                raw_conflict_key = tool_arguments.get("conflict_key")
+                if isinstance(raw_conflict_key, str) and raw_conflict_key.strip():
+                    start_kwargs["conflict_key"] = raw_conflict_key.strip()
+                if "turbo_mode" in tool_arguments and tool_arguments.get("turbo_mode") is not None:
+                    start_kwargs["turbo_mode"] = bool(tool_arguments.get("turbo_mode"))
                 result = _operations_start_coding_task(
                     db,
                     str(tool_arguments.get("title", "")),
                     str(tool_arguments.get("instructions", "")),
                     str(tool_arguments.get("acceptance_test", "")),
-                    lock_timeout_seconds=1,
-                    origin_run_id=run_id,
+                    **start_kwargs,
                 )
             elif tool_name == "cancel_coding_task":
                 result = _operations_cancel_coding_task(

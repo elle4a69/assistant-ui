@@ -163,8 +163,9 @@ BUSINESS_ASSISTANT_TOOL_SCHEMAS = [
         "name": "create_maintenance_handoff",
         "description": (
             "Create a structured support ticket when a reported bug, feature request, upgrade or technical problem needs engineering. "
-            "The ticket is anonymised, queued for the separate coding agent, and may prepare a review branch and deployment request; "
-            "it can never deploy without the owner's later approval."
+            "The ticket is anonymised for the separate coding agent. When preApprovedForImplementation is off, the ticket pauses "
+            "at awaiting_authorisation; when on, a review-branch task dispatches immediately. When turboMode is enabled, it "
+            "auto-deploys after passing tests; otherwise it requires explicit owner release confirmation."
         ),
         "parameters": {
             "type": "object",
@@ -206,8 +207,10 @@ def business_assistant_instructions(snapshot: str, memory: str = "[]", conversat
         "preserves drafts and never sends SMS. You have absolutely no coding, source-file, GitHub, shell, deployment, infrastructure or "
         "developer-setting capability. Never claim otherwise and never try to work around this boundary. If a reported "
         "problem appears technical, inspect only the safe evidence available to you, then call create_maintenance_handoff "
-        "to create a concise support ticket for the separate maintenance agent. A ticket may be implemented and independently "
-        "checked on a private review branch, but it can never deploy without the owner's later approval. Do not design code changes yourself. "
+        "to create a concise support ticket for the separate maintenance agent. When preApprovedForImplementation is off, "
+        "the ticket pauses at awaiting_authorisation; when on, a review-branch task dispatches immediately. When turboMode "
+        "is enabled, passing changes auto-deploy after tests; otherwise they require explicit owner release confirmation. "
+        "Do not design code changes yourself. "
         "Dynamic facts such as current prices, durations, availability and booking times must come from their live "
         "authoritative settings/calendar rather than being memorised as literal rules. Keep shared rules "
         "business knowledge separated correctly. Be warm, concise and practical, use Australian English and avoid "
