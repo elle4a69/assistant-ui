@@ -10,6 +10,7 @@ import {
   SupportTicket,
 } from './api';
 import { useOperationsRealtimeVoice } from './useOperationsRealtimeVoice';
+import OperationsTaskCenter from './OperationsTaskCenter';
 
 const OPERATIONS_URL_PATTERN = /(https?:\/\/[^\s<>\])]+)/g;
 
@@ -30,6 +31,7 @@ export default function OperationsAIChat() {
   const [error, setError] = useState<string | null>(null);
   const [curatorQuestionCount, setCuratorQuestionCount] = useState(0);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadMessages = async () => {
@@ -83,7 +85,9 @@ export default function OperationsAIChat() {
     setSending(true);
     setMessages((current) => [...current, optimisticMessage]);
     try {
-      const result = await sendOperationsChatMessage(message);
+      const result = await sendOperationsChatMessage(message, {
+        preApprovedForImplementation,
+      });
       setMessages((current) => [
         ...current.filter((item) => item.id !== optimisticMessage.id),
         result.userMessage,
@@ -185,6 +189,8 @@ export default function OperationsAIChat() {
           Text and realtime voice share the same private business conversation. This assistant can onboard the business, refine customer-agent behaviour, work through curator questions and record confirmed rules. It has no coding or deployment capability; technical faults are handed to the separate maintenance agent.
         </p>
       </div>
+
+      <OperationsTaskCenter variant="light" />
 
       {supportTickets.length > 0 && (
         <div className="border-b border-slate-200 bg-slate-50 px-4 py-3" aria-label="Support and engineering requests">
@@ -309,6 +315,21 @@ export default function OperationsAIChat() {
               {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </button>
           </div>
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={preApprovedForImplementation}
+              onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
+              data-testid="pre-approved-implementation-toggle"
+              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span>Pre-approved for implementation (review branch only)</span>
+          </label>
+          <span className="text-[10px] text-slate-500">
+            Production release still requires separate approval.
+          </span>
         </div>
         <div className="mt-2 flex items-center justify-between gap-3 text-[9px] text-slate-400">
           <span className="flex items-center gap-1"><CornerDownLeft className="h-3 w-3" /> Enter to send · Shift+Enter for a new line</span>

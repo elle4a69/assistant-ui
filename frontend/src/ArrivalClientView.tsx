@@ -27,8 +27,10 @@ import {
   type ArrivalWindowState,
   cancelArrivalBooking,
   computeArrivalWindow,
+  getArrivalAssetUrl,
   getArrivalInviteStatus,
   getClientArrivalSession,
+  getParkingImageUrl,
   getProviderAvatarUrl,
   listArrivalRescheduleSlots,
   parseBookingSummaryParts,
@@ -192,6 +194,7 @@ export default function ArrivalClientView() {
   const [text, setText] = useState('');
   const [speakReplies, setSpeakReplies] = useState(false);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [parkingImageLoadFailed, setParkingImageLoadFailed] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Self-service Reschedule & Cancel UI state
@@ -481,6 +484,10 @@ export default function ArrivalClientView() {
     setVoiceCallActive(voiceCall.phase !== 'idle');
   }, [voiceCall.phase]);
 
+  useEffect(() => {
+    setParkingImageLoadFailed(false);
+  }, [statusData?.parkingImageUrl]);
+
   const handleActivate = async () => {
     unlockVoiceRingtoneAudio();
     if (
@@ -661,6 +668,7 @@ export default function ArrivalClientView() {
   const arrivalAddress = (statusData?.arrivalAddress || '').trim();
   const arrivalParkingInstructions = (statusData?.arrivalParkingInstructions || '').trim();
   const safeMapsUrl = buildSafeGoogleMapsUrl(statusData?.arrivalGoogleMapsUrl, arrivalAddress);
+  const parkingImageUrl = getParkingImageUrl(statusData?.parkingImageUrl);
   const arrivalWelcomeMessage = (statusData?.arrivalWelcomeMessage ?? '').trim();
   const isBeforeCheckInWindow = Boolean(
     effectiveWindow.windowOpensAt
@@ -689,7 +697,7 @@ export default function ArrivalClientView() {
       <audio ref={voiceCall.remoteAudioRef} playsInline autoPlay className="hidden" />
 
       {/* Top Booking Summary Header — always prominent even days before check-in opens */}
-      <header className="shrink-0 bg-slate-950 px-4 py-4 text-white shadow-md">
+      <header className="shrink-0 bg-slate-950 px-4 py-3 text-white shadow-md">
         <div className="mx-auto w-full max-w-2xl">
           <div className="flex items-start justify-between gap-3">
             {!avatarLoadFailed && (
@@ -764,7 +772,7 @@ export default function ArrivalClientView() {
         </div>
       </header>
 
-      <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 p-4 pb-8">
+      <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col space-y-3 px-4 pt-3 pb-4">
         {loadingInitial && (
           <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600 shadow-sm">
             <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
@@ -807,29 +815,21 @@ export default function ArrivalClientView() {
 
         {/* Stage 1: Pre-Arrival View */}
         {showStage1PreArrival && (
-          <div className="flex flex-col gap-4">
-            {(arrivalAddress || arrivalParkingInstructions) && (
+          <div className="flex flex-col space-y-3">
+            {arrivalAddress && (
               <div
                 data-testid="arrival-address-card"
-                className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
               >
-                {arrivalAddress && (
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-                      <MapPin className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Address</p>
-                      <p className="mt-0.5 whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
-                    </div>
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <MapPin className="h-5 w-5" />
                   </div>
-                )}
-                {arrivalParkingInstructions && (
-                  <div className={arrivalAddress ? 'border-t border-slate-100 pt-3' : ''}>
-                    <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Parking Instructions</p>
-                    <p className="mt-0.5 whitespace-pre-line text-sm text-slate-700">{arrivalParkingInstructions}</p>
+                  <div>
+                    <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Address</p>
+                    <p className="mt-0.5 whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
                   </div>
-                )}
+                </div>
               </div>
             )}
 
@@ -839,179 +839,192 @@ export default function ArrivalClientView() {
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="arrival-maps-button"
-                className="flex items-center justify-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm font-black text-indigo-800 shadow-sm transition hover:bg-indigo-100"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm font-black text-indigo-800 shadow-sm transition hover:bg-indigo-100"
               >
                 <MapPin className="h-4 w-4 shrink-0" />
                 <span>Google Maps Navigation</span>
               </a>
             )}
 
-            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    unlockVoiceRingtoneAudio();
-                    setArrivalConfirmOpen(true);
-                  }}
-                  disabled={activating}
-                  data-testid="arrival-checkin-button"
-                  className="flex min-h-24 w-full items-center justify-center gap-3 rounded-3xl bg-emerald-500 px-6 text-xl font-black text-slate-950 shadow-lg shadow-emerald-950/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:text-2xl"
-                >
-                  {activating ? <Loader2 className="h-7 w-7 animate-spin" /> : <CheckCircle2 className="h-7 w-7" />}
-                  <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
-                </button>
-                <p className="mt-2.5 text-xs text-slate-500">
-                  Tap once when you arrive outside or downstairs. Reopening this page later will not send duplicate alerts.
-                </p>
+            {arrivalParkingInstructions && (
+              <div
+                data-testid="arrival-parking-card"
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+              >
+                <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Parking Instructions</p>
+                <p className="mt-0.5 whitespace-pre-line text-sm text-slate-700">{arrivalParkingInstructions}</p>
               </div>
+            )}
 
-              {/* Subtle Self-Service Reschedule & Cancel Links */}
-              {canSelfManage && (
-                <div className="mt-4 border-t border-slate-100 pt-4">
-                  <div className="flex flex-col items-center gap-2 text-center text-xs text-slate-500">
-                    {!alreadyRescheduled && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (rescheduleOpen) {
-                            setRescheduleOpen(false);
-                          } else {
-                            void openReschedulePicker();
-                          }
-                        }}
-                        data-testid="arrival-reschedule-toggle"
-                        className="font-semibold text-indigo-600 underline underline-offset-2 hover:text-indigo-800"
-                      >
-                        {rescheduleOpen ? 'Close time picker' : 'If you need to reschedule your appointment, tap here.'}
-                      </button>
-                    )}
+            {parkingImageUrl && !parkingImageLoadFailed && (
+              <img
+                src={parkingImageUrl}
+                alt="Parking instructions"
+                data-testid="arrival-parking-image"
+                onError={() => setParkingImageLoadFailed(true)}
+                className="w-full max-w-sm mx-auto aspect-square rounded-2xl object-cover shadow-sm"
+              />
+            )}
+
+            {/* Subtle Self-Service Reschedule & Cancel Links */}
+            {canSelfManage && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-col items-center gap-2 text-center text-xs text-slate-500">
+                  {!alreadyRescheduled && (
                     <button
                       type="button"
                       onClick={() => {
-                        setRescheduleOpen(false);
-                        setCancelConfirmOpen(prev => !prev);
+                        if (rescheduleOpen) {
+                          setRescheduleOpen(false);
+                        } else {
+                          void openReschedulePicker();
+                        }
                       }}
-                      data-testid="arrival-cancel-toggle"
-                      className="font-semibold text-rose-600 underline underline-offset-2 hover:text-rose-800"
+                      data-testid="arrival-reschedule-toggle"
+                      className="font-semibold text-indigo-600 underline underline-offset-2 hover:text-indigo-800"
                     >
-                      If you need to cancel it, tap here.
+                      {rescheduleOpen ? 'Close time picker' : 'If you need to reschedule your appointment, tap here.'}
                     </button>
-                  </div>
-
-                  {rescheduleOpen && (
-                    <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
-                      {loadingSlots ? (
-                        <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-slate-600">
-                          <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                          <span>Checking live availability…</span>
-                        </div>
-                      ) : dateKeys.length === 0 ? (
-                        <p className="py-4 text-center text-xs font-semibold text-slate-500">
-                          No alternative slots are currently open online.
-                        </p>
-                      ) : (
-                        <div className="space-y-4">
-                          <div>
-                            <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">1. Choose Date</p>
-                            <div className="flex gap-2 overflow-x-auto pb-1">
-                              {dateKeys.map(dateKey => (
-                                <button
-                                  key={dateKey}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedDateKey(dateKey);
-                                    setSelectedSlotStart('');
-                                  }}
-                                  className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition ${
-                                    selectedDateKey === dateKey
-                                      ? 'border-indigo-600 bg-indigo-600 text-white'
-                                      : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
-                                  }`}
-                                >
-                                  {formatHobartDateChip(dateKey)}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div>
-                            <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">2. Choose New Time</p>
-                            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                              {slotsForSelectedDate.map(slot => (
-                                <button
-                                  key={slot.startTime}
-                                  type="button"
-                                  onClick={() => setSelectedSlotStart(slot.startTime)}
-                                  className={`rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
-                                    selectedSlotStart === slot.startTime
-                                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                                      : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-400'
-                                  }`}
-                                >
-                                  {formatHobartSlotTime(slot.startTime)}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
-                            <button
-                              type="button"
-                              onClick={() => setRescheduleOpen(false)}
-                              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!selectedSlotStart || rescheduling}
-                              onClick={() => void handleConfirmReschedule()}
-                              data-testid="arrival-reschedule-confirm"
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50"
-                            >
-                              {rescheduling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                              {rescheduling ? 'Updating…' : 'Confirm New Time'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
                   )}
-
-                  {cancelConfirmOpen && (
-                    <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left">
-                      <p className="text-xs font-black text-rose-900">
-                        Are you sure you want to cancel this appointment?
-                      </p>
-                      <p className="mt-1 text-xs text-rose-800">
-                        This immediately releases your booked time slot and cannot be undone.
-                      </p>
-                      <div className="mt-3 flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCancelConfirmOpen(false)}
-                          disabled={cancelling}
-                          className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
-                        >
-                          Keep Booking
-                        </button>
-                        <button
-                          type="button"
-                          disabled={cancelling}
-                          onClick={() => void handleConfirmCancel()}
-                          data-testid="arrival-cancel-confirm"
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-50"
-                        >
-                          {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                          {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRescheduleOpen(false);
+                      setCancelConfirmOpen(prev => !prev);
+                    }}
+                    data-testid="arrival-cancel-toggle"
+                    className="font-semibold text-rose-600 underline underline-offset-2 hover:text-rose-800"
+                  >
+                    If you need to cancel it, tap here.
+                  </button>
                 </div>
-              )}
-            </div>
+
+                {rescheduleOpen && (
+                  <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
+                    {loadingSlots ? (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-slate-600">
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                        <span>Checking live availability…</span>
+                      </div>
+                    ) : dateKeys.length === 0 ? (
+                      <p className="py-4 text-center text-xs font-semibold text-slate-500">
+                        No alternative slots are currently open online.
+                      </p>
+                    ) : (
+                      <div className="space-y-4">
+                        <div>
+                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">1. Choose Date</p>
+                          <div className="flex gap-2 overflow-x-auto pb-1">
+                            {dateKeys.map(dateKey => (
+                              <button
+                                key={dateKey}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedDateKey(dateKey);
+                                  setSelectedSlotStart('');
+                                }}
+                                className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                  selectedDateKey === dateKey
+                                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
+                                }`}
+                              >
+                                {formatHobartDateChip(dateKey)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">2. Choose New Time</p>
+                          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                            {slotsForSelectedDate.map(slot => (
+                              <button
+                                key={slot.startTime}
+                                type="button"
+                                onClick={() => setSelectedSlotStart(slot.startTime)}
+                                className={`rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
+                                  selectedSlotStart === slot.startTime
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-400'
+                                }`}
+                              >
+                                {formatHobartSlotTime(slot.startTime)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                          <button
+                            type="button"
+                            onClick={() => setRescheduleOpen(false)}
+                            className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!selectedSlotStart || rescheduling}
+                            onClick={() => void handleConfirmReschedule()}
+                            data-testid="arrival-reschedule-confirm"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            {rescheduling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            {rescheduling ? 'Updating…' : 'Confirm New Time'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {cancelConfirmOpen && (
+                  <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left">
+                    <p className="text-xs font-black text-rose-900">
+                      Are you sure you want to cancel this appointment?
+                    </p>
+                    <p className="mt-1 text-xs text-rose-800">
+                      This immediately releases your booked time slot and cannot be undone.
+                    </p>
+                    <div className="mt-3 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCancelConfirmOpen(false)}
+                        disabled={cancelling}
+                        className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                      >
+                        Keep Booking
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cancelling}
+                        onClick={() => void handleConfirmCancel()}
+                        data-testid="arrival-cancel-confirm"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                unlockVoiceRingtoneAudio();
+                setArrivalConfirmOpen(true);
+              }}
+              disabled={activating}
+              data-testid="arrival-checkin-button"
+              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 hover:bg-amber-300 py-3.5 px-4 text-base sm:text-xl font-semibold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {activating && <Loader2 className="h-5 w-5 animate-spin" />}
+              <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
+            </button>
           </div>
         )}
 
@@ -1174,6 +1187,13 @@ export default function ArrivalClientView() {
                         : 'rounded-bl-md bg-white text-slate-800 border border-slate-200/70'
                     }`}
                   >
+                    {Boolean(message.imageUrl?.trim()) && (
+                      <img
+                        src={getArrivalAssetUrl(message.imageUrl)}
+                        alt="Arrival instructions"
+                        className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
+                      />
+                    )}
                     {message.text}
                   </div>
                 </div>

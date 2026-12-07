@@ -14,6 +14,7 @@ import base64
 import concurrent.futures
 import contextlib
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -123,6 +124,7 @@ try:
         OperationsAgentRun,
         OperationsChatMessage,
         OperationsMemory,
+        OperationsNotification,
         SupportTicket,
         Thread,
         ThreadEvent,
@@ -213,6 +215,7 @@ except ImportError:
         OperationsAgentRun,
         OperationsChatMessage,
         OperationsMemory,
+        OperationsNotification,
         SupportTicket,
         Thread,
         ThreadEvent,
@@ -521,6 +524,14 @@ def operations_deployment_enabled() -> bool:
 def operations_code_access_available() -> bool:
     auth_pass = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     return bool(auth_pass) and _gh_client().configured and operations_code_mode() == "github"
+
+
+def operations_max_concurrent_tasks() -> int:
+    try:
+        raw = int(os.getenv("OPS_AGENT_MAX_CONCURRENT_TASKS", "3"))
+    except (TypeError, ValueError):
+        raw = 3
+    return max(1, min(10, raw))
 
 
 def ensure_operations_owner_working_style(db: Session) -> None:
@@ -3019,6 +3030,9 @@ def _operations_verified_queue_run(oidc_token: str) -> tuple[Dict[str, Any], Dic
 def _operations_claim_worker_task(
     db: Session,
     oidc_token: str,
+    *,
+    preferred_task_id: Optional[str] = None,
+    preferred_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Give one queued audited action to a verified GitHub-hosted worker."""
     verified_fn = _dyn("_operations_verified_queue_run", _operations_verified_queue_run)
@@ -3047,8 +3061,53 @@ def _operations_claim_worker_task(
         )
         if not action:
             queued = [item for item in candidates if item.status == "queued"]
-            action = next((item for item in queued if item.action_type == "code_deployment"), None)
-            action = action or next((item for item in queued if item.action_type == "coding_task"), None)
+            running_deployment = next(
+                (item for item in candidates if item.action_type == "code_deployment" and item.status == "running"),
+                None,
+            )
+            running_coding_actions = [
+                item for item in candidates if item.action_type == "coding_task" and item.status == "running"
+            ]
+            active_conflict_keys = {
+                (_operations_action_payload(item).get("conflict_key") or "").strip() or "__default__"
+                for item in running_coding_actions
+            }
+            coding_slots_available = len(running_coding_actions) < operations_max_concurrent_tasks()
+
+            def _can_claim(item: OperationsAction) -> bool:
+                if item.action_type == "code_deployment":
+                    return running_deployment is None
+                if not coding_slots_available:
+                    return False
+                key = (_operations_action_payload(item).get("conflict_key") or "").strip() or "__default__"
+                return key not in active_conflict_keys
+
+            pref_id = (preferred_task_id or "").strip()
+            pref_kind = (preferred_kind or "").strip().casefold()
+            if pref_id:
+                action = next(
+                    (
+                        item for item in queued
+                        if (
+                            item.id == pref_id
+                            or str(_operations_action_payload(item).get("task_id") or "") == pref_id
+                        )
+                        and (
+                            not pref_kind
+                            or (pref_kind == "deployment" and item.action_type == "code_deployment")
+                            or (pref_kind == "coding" and item.action_type == "coding_task")
+                        )
+                        and _can_claim(item)
+                    ),
+                    None,
+                )
+            if not action:
+                if pref_kind == "coding":
+                    action = next((item for item in queued if item.action_type == "coding_task" and _can_claim(item)), None)
+                    action = action or next((item for item in queued if item.action_type == "code_deployment" and _can_claim(item)), None)
+                else:
+                    action = next((item for item in queued if item.action_type == "code_deployment" and _can_claim(item)), None)
+                    action = action or next((item for item in queued if item.action_type == "coding_task" and _can_claim(item)), None)
         if not action:
             return {"protocol_version": OPERATIONS_WORKER_PROTOCOL_VERSION, "kind": "none"}
         payload = _operations_action_payload(action)
@@ -3076,6 +3135,7 @@ def _operations_claim_worker_task(
             "worker_claimed_at": datetime.utcnow().isoformat() + "Z",
             "workflow_sha": current_main,
             "base_sha": payload.get("base_sha") or current_main,
+            "lifecycle_state": "claimed" if action.action_type == "coding_task" else "deploying",
             "stage": "coding" if action.action_type == "coding_task" else "promoting",
         })
         action.payload = json.dumps(payload, ensure_ascii=False)
@@ -3172,10 +3232,32 @@ def _operations_code_task_guard(timeout_seconds: Optional[float] = None):
             _operations_code_task_lock.release()
 
 
-def _operations_request_immediate_worker() -> Dict[str, Any]:
+def _operations_request_immediate_worker(
+    task_id: Optional[str] = None,
+    kind: Optional[str] = None,
+) -> Dict[str, Any]:
     """Best-effort wake-up after commit; never undo or misreport queued work."""
     try:
-        _gh_client().dispatch_workflow()
+        client = _gh_client()
+        inputs: Dict[str, str] = {}
+        if task_id is not None and str(task_id).strip():
+            inputs["task_id"] = str(task_id).strip()
+        if kind is not None and str(kind).strip():
+            inputs["kind"] = str(kind).strip()
+        if inputs:
+            try:
+                sig = inspect.signature(client.dispatch_workflow)
+                accepts_inputs = "inputs" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_inputs = False
+            if accepts_inputs:
+                client.dispatch_workflow(inputs=inputs)
+            else:
+                client.dispatch_workflow()
+        else:
+            client.dispatch_workflow()
     except Exception as exc:
         # Even an unexpected transport failure must not turn a durable queue
         # submission into a reported failure that invites duplicate work.
@@ -3205,6 +3287,10 @@ def _operations_start_coding_task(
     support_ticket_id: Optional[str] = None,
     queue_if_busy: bool = False,
     auto_propose_deployment: bool = False,
+    conflict_key: Optional[str] = None,
+    pre_approved_for_implementation: bool = True,
+    created_by: str = "owner",
+    requeued_from_task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     code_access_fn = _dyn("operations_code_access_available", operations_code_access_available)
     if not code_access_fn():
@@ -3226,19 +3312,30 @@ def _operations_start_coding_task(
             "reason": "Remove or anonymize personal data and secret values before starting the coding task.",
         }
 
+    effective_conflict_key = (conflict_key or "").strip()[:120] or "__default__"
+
     with _operations_code_task_guard(lock_timeout_seconds) as acquired:
         if not acquired:
             return {"status": "busy", "reason": "The coding-task queue is busy; try again shortly."}
-        active = (
+        active_tasks = (
             db.query(OperationsAction)
             .filter(
                 OperationsAction.action_type == "coding_task",
                 OperationsAction.status.in_(OPERATIONS_CODE_ACTIVE_STATUSES),
             )
             .order_by(OperationsAction.created_at.desc())
-            .first()
+            .all()
         )
-        if active:
+        conflicting_active = next(
+            (
+                item for item in active_tasks
+                if ((_operations_action_payload(item).get("conflict_key") or "").strip() or "__default__") == effective_conflict_key
+            ),
+            None,
+        )
+        at_capacity = len(active_tasks) >= operations_max_concurrent_tasks()
+        if conflicting_active or at_capacity:
+            blocker = conflicting_active or active_tasks[0]
             if queue_if_busy:
                 action_id = str(uuid.uuid4())
                 payload = {
@@ -3246,19 +3343,31 @@ def _operations_start_coding_task(
                     "instructions": instructions,
                     "acceptance_test": acceptance_test,
                     "instructions_sha256": hashlib.sha256(instructions.encode("utf-8")).hexdigest(),
+                    "conflict_key": effective_conflict_key,
+                    "lifecycle_state": "queued",
                     "stage": "awaiting_queue",
                     "branch": f"ops/task-{action_id}",
                     "queued_at": datetime.utcnow().isoformat() + "Z",
-                    "queue_reason": "Another verified coding task is currently active.",
+                    "queue_reason": (
+                        "A task with the same conflict key is currently active."
+                        if conflicting_active
+                        else "Maximum concurrent coding tasks reached."
+                    ),
                     "auto_propose_deployment": bool(auto_propose_deployment),
+                    "pre_approved_for_implementation": bool(pre_approved_for_implementation),
+                    "created_by": created_by,
                 }
+                if origin_run_id:
+                    payload["origin_agent_run_id"] = str(origin_run_id)
                 if support_ticket_id:
                     payload["support_ticket_id"] = str(support_ticket_id)
+                if requeued_from_task_id:
+                    payload["requeued_from_task_id"] = str(requeued_from_task_id)
                 action = OperationsAction(
                     id=action_id,
                     action_type="coding_task",
                     payload=json.dumps(payload),
-                    reason=f"Approved support-ticket coding task: {title}",
+                    reason=f"Approved support-ticket coding task: {title}" if support_ticket_id else f"Owner-authorised coding task: {title}",
                     status="pending",
                 )
                 db.add(action)
@@ -3267,13 +3376,14 @@ def _operations_start_coding_task(
                     "status": "queued",
                     "task_id": action_id,
                     "title": title,
+                    "conflict_key": effective_conflict_key,
                     "queue_position": "after the currently active coding task",
                     "deployment": "will require owner approval after independent checks pass",
                 }
             return {
                 "status": "already_running",
-                "task_id": active.id,
-                "title": _operations_action_payload(active).get("title"),
+                "task_id": blocker.id,
+                "title": _operations_action_payload(blocker).get("title"),
                 "next_step": "Inspect the existing task instead of starting another.",
             }
         action_id = str(uuid.uuid4())
@@ -3283,15 +3393,21 @@ def _operations_start_coding_task(
             "instructions": instructions,
             "acceptance_test": acceptance_test,
             "instructions_sha256": hashlib.sha256(instructions.encode("utf-8")).hexdigest(),
+            "conflict_key": effective_conflict_key,
+            "lifecycle_state": "queued",
             "stage": "awaiting_runner",
             "branch": branch,
             "queued_at": datetime.utcnow().isoformat() + "Z",
             "auto_propose_deployment": bool(auto_propose_deployment),
+            "pre_approved_for_implementation": bool(pre_approved_for_implementation),
+            "created_by": created_by,
         }
         if origin_run_id:
             payload["origin_agent_run_id"] = str(origin_run_id)
         if support_ticket_id:
             payload["support_ticket_id"] = str(support_ticket_id)
+        if requeued_from_task_id:
+            payload["requeued_from_task_id"] = str(requeued_from_task_id)
         action = OperationsAction(
             id=action_id,
             action_type="coding_task",
@@ -3302,7 +3418,7 @@ def _operations_start_coding_task(
         )
         db.add(action)
         db.commit()
-    worker_request = _operations_request_immediate_worker()
+    worker_request = _operations_request_immediate_worker(task_id=action_id, kind="coding")
     if not worker_request["worker_requested"]:
         action = db.get(OperationsAction, action_id)
         if action:
@@ -3320,6 +3436,7 @@ def _operations_start_coding_task(
         # reported as failed because of a post-commit refresh/read.
         "task_id": action_id,
         "title": title,
+        "conflict_key": effective_conflict_key,
         "isolation": "GitHub-hosted runner with a dedicated review branch",
         "deployment": "not authorised; this task cannot change main or deploy",
         "next_step": worker_request["worker_request_message"] + " The Operations agent will continue the task through its normal checks and recovery pass.",
@@ -3327,29 +3444,45 @@ def _operations_start_coding_task(
 
 
 def _operations_promote_next_coding_task(db: Session) -> Optional[str]:
-    """Move one support-ticket task into the existing single-worker queue."""
+    """Promote pending coding tasks into available non-conflicting slots."""
+    promoted_ids: List[str] = []
     with _operations_code_task_lock:
-        active = db.query(OperationsAction).filter(
+        active_tasks = db.query(OperationsAction).filter(
             OperationsAction.action_type == "coding_task",
             OperationsAction.status.in_(OPERATIONS_CODE_ACTIVE_STATUSES),
-        ).first()
-        if active:
+        ).all()
+        max_concurrent = operations_max_concurrent_tasks()
+        if len(active_tasks) >= max_concurrent:
             return None
-        queued = db.query(OperationsAction).filter(
+        active_keys = {
+            (_operations_action_payload(item).get("conflict_key") or "").strip() or "__default__"
+            for item in active_tasks
+        }
+        pending_tasks = db.query(OperationsAction).filter(
             OperationsAction.action_type == "coding_task",
             OperationsAction.status == "pending",
-        ).order_by(OperationsAction.created_at.asc(), OperationsAction.id.asc()).first()
-        if not queued:
-            return None
-        payload = _operations_action_payload(queued)
-        payload.update({
-            "stage": "awaiting_runner",
-            "promoted_at": datetime.utcnow().isoformat() + "Z",
-        })
-        queued.payload = json.dumps(payload, ensure_ascii=False)
-        queued.status = "queued"
-        db.commit()
-        return queued.id
+        ).order_by(OperationsAction.created_at.asc(), OperationsAction.id.asc()).all()
+        for queued in pending_tasks:
+            if len(active_tasks) + len(promoted_ids) >= max_concurrent:
+                break
+            payload = _operations_action_payload(queued)
+            key = (payload.get("conflict_key") or "").strip() or "__default__"
+            if key in active_keys:
+                continue
+            payload.update({
+                "lifecycle_state": "queued",
+                "stage": "awaiting_runner",
+                "promoted_at": datetime.utcnow().isoformat() + "Z",
+            })
+            queued.payload = json.dumps(payload, ensure_ascii=False)
+            queued.status = "queued"
+            active_keys.add(key)
+            promoted_ids.append(queued.id)
+        if promoted_ids:
+            db.commit()
+    for pid in promoted_ids:
+        _operations_request_immediate_worker(task_id=pid, kind="coding")
+    return promoted_ids[0] if promoted_ids else None
 
 
 def _operations_update_support_ticket(
@@ -3976,13 +4109,569 @@ def _operations_execute_code_deployment(
                 detail="A deployment could not be queued and needs owner review.",
             )
             return {"status": "failed", "action_id": action.id, "reason": str(exc)}
-    worker_request = _operations_request_immediate_worker()
+    worker_request = _operations_request_immediate_worker(task_id=action_id, kind="deployment")
     return {
         "status": "deployment_queued",
         **worker_request,
         "action_id": action_id,
         "commit": expected_commit,
         "next_step": worker_request["worker_request_message"] + " Use inspect_deployments to verify promotion and Fly health.",
+    }
+
+
+def _latest_deployment_for_task(db: Session, task_id: str) -> Optional[OperationsAction]:
+    deployments = (
+        db.query(OperationsAction)
+        .filter(OperationsAction.action_type == "code_deployment")
+        .order_by(OperationsAction.created_at.desc(), OperationsAction.id.desc())
+        .all()
+    )
+    for dep in deployments:
+        if str(_operations_action_payload(dep).get("task_id") or "") == str(task_id):
+            return dep
+    return None
+
+
+def _derive_coding_task_lifecycle_state(
+    action: OperationsAction,
+    deployment_action: Optional[OperationsAction] = None,
+) -> str:
+    if deployment_action is not None:
+        dep_status = str(deployment_action.status or "").casefold()
+        dep_payload = _operations_action_payload(deployment_action)
+        dep_lc = str(dep_payload.get("lifecycle_state") or "").casefold()
+        if dep_status == "pushed" or dep_lc == "deployed":
+            return "deployed"
+        if dep_status in {"queued", "running"} or dep_lc == "deploying":
+            return "deploying"
+        if dep_status == "pending":
+            return "deployment_awaiting_approval"
+        if dep_status == "failed" or dep_lc == "failed":
+            return "failed"
+
+    payload = _operations_action_payload(action)
+    lc = str(payload.get("lifecycle_state") or "").casefold()
+    status = str(action.status or "").casefold()
+
+    if status == "cancelled" or lc == "cancelled":
+        return "cancelled"
+    if status == "completed_no_changes":
+        return "completed_no_changes"
+    if status == "stale" or lc == "stale":
+        return "stale"
+    if status == "test_failed" or lc == "test_failed":
+        return "test_failed"
+    if status == "failed" or lc == "failed":
+        return "failed"
+    if status == "completed" or lc == "review_ready":
+        return "review_ready"
+    if lc in {"claimed", "running", "deployment_awaiting_approval", "deploying", "deployed"}:
+        return lc
+    if status == "running":
+        return "running"
+    if status in {"queued", "pending", "starting"}:
+        return "queued"
+    return status or "queued"
+
+
+def _serialize_coding_task(
+    db: Session,
+    action: OperationsAction,
+    deployment_action: Optional[OperationsAction] = None,
+) -> Dict[str, Any]:
+    if deployment_action is None:
+        deployment_action = _latest_deployment_for_task(db, action.id)
+    payload = _operations_action_payload(action)
+    dep_payload = _operations_action_payload(deployment_action) if deployment_action else {}
+    lifecycle_state = _derive_coding_task_lifecycle_state(action, deployment_action)
+
+    deployment_action_id = deployment_action.id if deployment_action else payload.get("deployment_action_id")
+    deployment_confirmation_phrase = (
+        f"deploy {deployment_action_id}"
+        if deployment_action_id and lifecycle_state == "deployment_awaiting_approval"
+        else None
+    )
+    raw_error = dep_payload.get("error") or payload.get("error") or ""
+    safe_error = redact_sensitive_text(str(raw_error), limit=1_500) if raw_error else None
+    pre_approved = payload.get("pre_approved_for_implementation")
+    if pre_approved is None:
+        pre_approved = True
+
+    return {
+        "id": action.id,
+        "title": payload.get("title"),
+        "instructions": redact_sensitive_text(str(payload.get("instructions") or ""), limit=6_000),
+        "acceptanceTest": payload.get("acceptance_test"),
+        "conflictKey": payload.get("conflict_key") or "__default__",
+        "lifecycleState": lifecycle_state,
+        "status": action.status,
+        "stage": payload.get("stage"),
+        "createdBy": payload.get("created_by") or ("business_assistant" if payload.get("support_ticket_id") else "owner"),
+        "createdAt": action.created_at.isoformat() + "Z" if action.created_at else None,
+        "workerClaimedAt": payload.get("worker_claimed_at"),
+        "workerRunId": payload.get("worker_run_id"),
+        "workerRunUrl": payload.get("run_url") or payload.get("worker_run_url"),
+        "branch": payload.get("branch"),
+        "baseSha": payload.get("base_sha"),
+        "commitSha": payload.get("commit_sha"),
+        "verification": payload.get("verification"),
+        "reviewApprovedBy": dep_payload.get("review_approved_by") or payload.get("review_approved_by"),
+        "reviewApprovedAt": dep_payload.get("review_approved_at") or payload.get("review_approved_at") or dep_payload.get("reviewed_at"),
+        "deploymentActionId": deployment_action_id,
+        "deploymentConfirmationPhrase": deployment_confirmation_phrase,
+        "deploymentApprovedBy": dep_payload.get("deployment_approved_by") or payload.get("deployment_approved_by"),
+        "deploymentApprovedAt": dep_payload.get("deployment_approved_at") or payload.get("deployment_approved_at"),
+        "finalDeploymentStatus": deployment_action.status if deployment_action else payload.get("final_deployment_status"),
+        "healthUrl": dep_payload.get("health_url") or payload.get("health_url"),
+        "preApprovedForImplementation": bool(pre_approved),
+        "error": safe_error,
+        "finishedAt": dep_payload.get("finished_at") or payload.get("finished_at"),
+    }
+
+
+def _serialize_operations_notification(item: OperationsNotification) -> Dict[str, Any]:
+    return {
+        "id": item.id,
+        "taskId": item.task_id,
+        "eventType": item.event_type,
+        "title": item.title,
+        "message": item.message,
+        "severity": item.severity,
+        "readAt": item.read_at.isoformat() + "Z" if item.read_at else None,
+        "createdAt": item.created_at.isoformat() + "Z" if item.created_at else None,
+    }
+
+
+def _create_operations_notification(
+    db: Session,
+    *,
+    task_id: str,
+    event_type: str,
+    title: str,
+    message: str,
+    severity: str = "info",
+) -> OperationsNotification:
+    notif = OperationsNotification(
+        task_id=str(task_id),
+        event_type=str(event_type),
+        title=str(title)[:200],
+        message=redact_sensitive_text(str(message), limit=2_000),
+        severity=str(severity or "info"),
+    )
+    db.add(notif)
+    db.commit()
+    db.refresh(notif)
+    return notif
+
+
+def list_operations_notifications(db: Session, limit: int = 50) -> Dict[str, Any]:
+    bounded_limit = max(1, min(100, int(limit)))
+    rows = (
+        db.query(OperationsNotification)
+        .order_by(OperationsNotification.created_at.desc(), OperationsNotification.id.desc())
+        .limit(bounded_limit)
+        .all()
+    )
+    unread_count = (
+        db.query(OperationsNotification)
+        .filter(OperationsNotification.read_at.is_(None))
+        .count()
+    )
+    return {
+        "notifications": [_serialize_operations_notification(row) for row in rows],
+        "unreadCount": unread_count,
+    }
+
+
+def mark_operations_notification_read(db: Session, notification_id: str) -> Dict[str, Any]:
+    notif = db.query(OperationsNotification).filter(OperationsNotification.id == notification_id).first()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Operations notification not found.")
+    if notif.read_at is None:
+        notif.read_at = datetime.utcnow()
+        db.commit()
+        db.refresh(notif)
+    return _serialize_operations_notification(notif)
+
+
+def mark_all_operations_notifications_read(db: Session) -> Dict[str, Any]:
+    now = datetime.utcnow()
+    unread = db.query(OperationsNotification).filter(OperationsNotification.read_at.is_(None)).all()
+    for notif in unread:
+        notif.read_at = now
+    if unread:
+        db.commit()
+    return {"status": "ok", "updated": len(unread)}
+
+
+def list_coding_tasks(db: Session, limit: int = 50) -> Dict[str, Any]:
+    bounded_limit = max(1, min(100, int(limit)))
+    actions = (
+        db.query(OperationsAction)
+        .filter(OperationsAction.action_type == "coding_task")
+        .order_by(OperationsAction.created_at.desc(), OperationsAction.id.desc())
+        .limit(bounded_limit)
+        .all()
+    )
+    for action in actions:
+        if action.status in OPERATIONS_CODE_ACTIVE_STATUSES:
+            _operations_refresh_coding_task(db, action)
+            db.refresh(action)
+    _operations_reconcile_deployment_actions(db)
+    return {
+        "tasks": [_serialize_coding_task(db, action) for action in actions],
+    }
+
+
+def propose_coding_task_release(
+    db: Session,
+    task_id: str,
+    actor: str = "owner",
+) -> Dict[str, Any]:
+    task = db.query(OperationsAction).filter(
+        OperationsAction.id == task_id,
+        OperationsAction.action_type == "coding_task",
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Coding task not found.")
+    proposal = _operations_propose_code_deployment(
+        db,
+        task_id,
+        f"Owner-requested release proposal for coding task {task_id}.",
+    )
+    if proposal.get("status") not in {"pending_confirmation", "already_proposed"}:
+        raise HTTPException(
+            status_code=409,
+            detail=proposal.get("reason") or proposal.get("next_step") or "Release cannot be proposed for this task.",
+        )
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    dep_id = str(proposal.get("action_id") or "")
+    dep_action = db.get(OperationsAction, dep_id) if dep_id else None
+    task_payload = _operations_action_payload(task)
+    task_payload.update({
+        "lifecycle_state": "deployment_awaiting_approval" if (dep_action and dep_action.status == "pending") else task_payload.get("lifecycle_state"),
+        "review_approved_by": task_payload.get("review_approved_by") or actor,
+        "review_approved_at": task_payload.get("review_approved_at") or now_iso,
+        "deployment_action_id": dep_id or task_payload.get("deployment_action_id"),
+    })
+    task.payload = json.dumps(task_payload, ensure_ascii=False)
+    if dep_action is not None:
+        dep_payload = _operations_action_payload(dep_action)
+        dep_payload.update({
+            "review_approved_by": dep_payload.get("review_approved_by") or actor,
+            "review_approved_at": dep_payload.get("review_approved_at") or now_iso,
+        })
+        dep_action.payload = json.dumps(dep_payload, ensure_ascii=False)
+    db.commit()
+    db.refresh(task)
+    if dep_action is not None:
+        db.refresh(dep_action)
+    if proposal.get("status") == "pending_confirmation":
+        title = str(task_payload.get("title") or "Coding task")
+        _create_operations_notification(
+            db,
+            task_id=task.id,
+            event_type="deployment_awaiting_approval",
+            title=f"Release awaiting approval: {title}",
+            message=f"Type '{proposal.get('confirmation_phrase')}' to approve production deployment.",
+            severity="info",
+        )
+    return {
+        "status": proposal.get("status"),
+        "task": _serialize_coding_task(db, task, dep_action),
+        "deploymentActionId": dep_id,
+        "confirmationPhrase": proposal.get("confirmation_phrase"),
+    }
+
+
+def deploy_coding_task(
+    db: Session,
+    task_id: str,
+    confirmation: str,
+    actor: str = "owner",
+) -> Dict[str, Any]:
+    task = db.query(OperationsAction).filter(
+        OperationsAction.id == task_id,
+        OperationsAction.action_type == "coding_task",
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Coding task not found.")
+    deploy_enabled_fn = _dyn("operations_deployment_enabled", operations_deployment_enabled)
+    if not deploy_enabled_fn():
+        raise HTTPException(status_code=403, detail="Code deployment is disabled in operations settings.")
+    dep_action = _latest_deployment_for_task(db, task_id)
+    if not dep_action:
+        raise HTTPException(status_code=409, detail="This coding task has no deployment proposal awaiting approval.")
+    result = _operations_execute_code_deployment(db, dep_action.id, str(confirmation or ""))
+    if result.get("status") not in {"deployment_queued", "already_queued"}:
+        raise HTTPException(status_code=409, detail=result.get("reason") or "The deployment could not be approved.")
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    db.refresh(dep_action)
+    dep_payload = _operations_action_payload(dep_action)
+    dep_payload.update({
+        "lifecycle_state": "deploying",
+        "deployment_approved_by": dep_payload.get("deployment_approved_by") or actor,
+        "deployment_approved_at": dep_payload.get("deployment_approved_at") or now_iso,
+    })
+    dep_action.payload = json.dumps(dep_payload, ensure_ascii=False)
+    task_payload = _operations_action_payload(task)
+    task_payload.update({
+        "lifecycle_state": "deploying",
+        "deployment_approved_by": task_payload.get("deployment_approved_by") or actor,
+        "deployment_approved_at": task_payload.get("deployment_approved_at") or now_iso,
+    })
+    task.payload = json.dumps(task_payload, ensure_ascii=False)
+    ticket = db.query(SupportTicket).filter(SupportTicket.deployment_action_id == dep_action.id).first()
+    if ticket:
+        ticket.status = "deployment_in_progress"
+    db.commit()
+    db.refresh(task)
+    db.refresh(dep_action)
+    return {
+        "status": result.get("status"),
+        "task": _serialize_coding_task(db, task, dep_action),
+        "deployment": result,
+    }
+
+
+def requeue_coding_task(
+    db: Session,
+    task_id: str,
+    actor: str = "owner",
+) -> Dict[str, Any]:
+    task = db.query(OperationsAction).filter(
+        OperationsAction.id == task_id,
+        OperationsAction.action_type == "coding_task",
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Coding task not found.")
+    dep_action = _latest_deployment_for_task(db, task_id)
+    lifecycle = _derive_coding_task_lifecycle_state(task, dep_action)
+    if lifecycle not in {"stale", "test_failed", "failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot requeue task in state '{lifecycle}'; only stale, test_failed, failed, or cancelled tasks can be requeued.",
+        )
+    payload = _operations_action_payload(task)
+    started = _operations_start_coding_task(
+        db,
+        str(payload.get("title") or ""),
+        str(payload.get("instructions") or ""),
+        str(payload.get("acceptance_test") or "Verify the change and run backend tests."),
+        conflict_key=payload.get("conflict_key"),
+        support_ticket_id=payload.get("support_ticket_id"),
+        queue_if_busy=True,
+        auto_propose_deployment=bool(payload.get("auto_propose_deployment")),
+        pre_approved_for_implementation=bool(payload.get("pre_approved_for_implementation", True)),
+        created_by=actor,
+        requeued_from_task_id=task.id,
+    )
+    if started.get("status") not in {"started", "queued"}:
+        raise HTTPException(status_code=409, detail=started.get("reason") or "Failed to requeue coding task.")
+    new_task = db.get(OperationsAction, str(started.get("task_id") or ""))
+    return {
+        "status": started.get("status"),
+        "requeuedFromTaskId": task.id,
+        "task": _serialize_coding_task(db, new_task) if new_task else None,
+        "result": started,
+    }
+
+
+def _operations_handle_worker_report(
+    db: Session,
+    oidc_token: str,
+    report: Any,
+) -> Dict[str, Any]:
+    """Verify OIDC worker identity and record incremental/terminal task progress."""
+    verified_fn = _dyn("_operations_verified_queue_run", _operations_verified_queue_run)
+    claims, run, _current_main = verified_fn(oidc_token)
+    run_id = str(claims.get("run_id") or "")
+
+    def _get(field: str, default: Any = None) -> Any:
+        if isinstance(report, dict):
+            return report.get(field, default)
+        return getattr(report, field, default)
+
+    action_id = str(_get("actionId") or "").strip()
+    outcome = str(_get("outcome") or "").strip()
+    if not action_id:
+        raise HTTPException(status_code=422, detail="actionId is required.")
+
+    action = db.query(OperationsAction).filter(
+        OperationsAction.id == action_id,
+        OperationsAction.action_type.in_(["coding_task", "code_deployment"]),
+    ).first()
+    if not action:
+        raise HTTPException(status_code=404, detail="Operations action not found.")
+
+    payload = _operations_action_payload(action)
+    existing_run_id = str(payload.get("worker_run_id") or "").strip()
+    if existing_run_id and run_id and existing_run_id != run_id:
+        raise HTTPException(status_code=409, detail="This action is claimed by a different worker run.")
+
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    if run.get("html_url"):
+        payload["run_url"] = run.get("html_url")
+    if run_id and not existing_run_id:
+        payload["worker_run_id"] = run_id
+
+    for src_key, dst_key in (
+        ("branch", "branch"),
+        ("commitSha", "commit_sha"),
+        ("baseSha", "base_sha"),
+        ("healthUrl", "health_url"),
+    ):
+        val = _get(src_key)
+        if val:
+            payload[dst_key] = str(val).strip()
+    verification = _get("verification")
+    if verification is not None:
+        payload["verification"] = verification
+    error = _get("error")
+    if error:
+        payload["error"] = redact_sensitive_text(str(error), limit=1_500)
+
+    notif_spec: Optional[tuple[str, str, str, str]] = None
+    slot_opened = False
+    task_title = str(payload.get("title") or "Coding task")
+    notif_task_id = str(payload.get("task_id") or action.id) if action.action_type == "code_deployment" else action.id
+
+    if outcome == "claimed":
+        payload["lifecycle_state"] = "claimed"
+        payload.setdefault("worker_claimed_at", now_iso)
+        action.status = "running"
+    elif outcome == "running":
+        payload["lifecycle_state"] = "running"
+        payload["stage"] = "coding" if action.action_type == "coding_task" else "promoting"
+        action.status = "running"
+    elif outcome == "test_failed":
+        payload["lifecycle_state"] = "test_failed"
+        payload["stage"] = "test_failed"
+        payload["finished_at"] = now_iso
+        action.status = "failed"
+        action.executed_at = datetime.utcnow()
+        slot_opened = True
+        notif_spec = (
+            "task_test_failed",
+            f"Tests failed: {task_title}",
+            payload.get("error") or "Verification checks failed during the coding run.",
+            "error",
+        )
+    elif outcome == "review_ready":
+        payload["lifecycle_state"] = "review_ready"
+        payload["stage"] = "complete"
+        payload["finished_at"] = now_iso
+        action.status = "completed"
+        action.executed_at = datetime.utcnow()
+        slot_opened = True
+        notif_spec = (
+            "task_review_ready",
+            f"Ready for review: {task_title}",
+            "Implementation and verification checks passed; ready for release proposal.",
+            "info",
+        )
+    elif outcome == "stale":
+        payload["lifecycle_state"] = "stale"
+        payload["stage"] = "stale"
+        payload["finished_at"] = now_iso
+        payload.setdefault("error", "Main changed while the task was running; requeue from current main.")
+        action.status = "stale"
+        action.executed_at = datetime.utcnow()
+        slot_opened = True
+        notif_spec = (
+            "task_stale",
+            f"Task became stale: {task_title}",
+            payload["error"],
+            "warning",
+        )
+    elif outcome == "deploying":
+        payload["lifecycle_state"] = "deploying"
+        payload["stage"] = "promoting"
+        action.status = "running"
+    elif outcome == "deployed":
+        payload["lifecycle_state"] = "deployed"
+        payload["stage"] = "pushed"
+        payload["pushed_at"] = now_iso
+        payload["finished_at"] = now_iso
+        action.status = "pushed" if action.action_type == "code_deployment" else "completed"
+        action.executed_at = datetime.utcnow()
+        if action.action_type == "code_deployment":
+            linked_task = db.get(OperationsAction, notif_task_id)
+            if linked_task:
+                lt_payload = _operations_action_payload(linked_task)
+                lt_payload.update({
+                    "lifecycle_state": "deployed",
+                    "final_deployment_status": "pushed",
+                    "health_url": payload.get("health_url") or lt_payload.get("health_url"),
+                    "finished_at": now_iso,
+                })
+                linked_task.payload = json.dumps(lt_payload, ensure_ascii=False)
+                task_title = str(lt_payload.get("title") or task_title)
+        health_url_str = payload.get("health_url")
+        notif_spec = (
+            "task_deployed",
+            f"Deployed: {task_title}",
+            f"Production deployment succeeded ({health_url_str})." if health_url_str else "Production deployment succeeded.",
+            "success",
+        )
+    elif outcome == "failed":
+        payload["lifecycle_state"] = "failed"
+        payload["stage"] = "failed"
+        payload["finished_at"] = now_iso
+        action.status = "failed"
+        action.executed_at = datetime.utcnow()
+        if action.action_type == "coding_task":
+            slot_opened = True
+        notif_spec = (
+            "task_failed",
+            f"Task failed: {task_title}",
+            payload.get("error") or "The coding or deployment run failed.",
+            "error",
+        )
+    else:
+        raise HTTPException(status_code=422, detail=f"Unsupported worker outcome: {outcome}")
+
+    action.payload = json.dumps(payload, ensure_ascii=False)
+    db.commit()
+    db.refresh(action)
+
+    if action.action_type == "code_deployment":
+        if action.status in {"pushed", "failed"}:
+            _operations_update_support_ticket_deployment(db, action)
+    else:
+        _operations_update_support_ticket(db, action)
+
+    if notif_spec is not None:
+        _create_operations_notification(
+            db,
+            task_id=notif_task_id,
+            event_type=notif_spec[0],
+            title=notif_spec[1],
+            message=notif_spec[2],
+            severity=notif_spec[3],
+        )
+
+    if action.action_type == "coding_task" and outcome == "review_ready" and payload.get("auto_propose_deployment"):
+        proposal = _operations_propose_code_deployment(
+            db,
+            action.id,
+            "Verified support-ticket implementation is ready for owner deployment approval.",
+        )
+        if proposal.get("status") in {"pending_confirmation", "already_proposed"}:
+            _operations_update_support_ticket(
+                db,
+                action,
+                deployment_action_id=str(proposal.get("action_id") or "") or None,
+            )
+
+    if slot_opened:
+        _operations_promote_next_coding_task(db)
+
+    return {
+        "status": "ok",
+        "actionId": action.id,
+        "outcome": outcome,
+        "lifecycleState": payload.get("lifecycle_state"),
     }
 
 
@@ -5479,4 +6168,4 @@ async def _stream_agent_run(websocket: WebSocket, run_id: str, after_sequence: i
 
 
 
-__all__ = ['AgentConsoleBusyError', 'AgentConsoleCancelledError', 'AgentConsoleStepBudgetExceededError', 'AgentConsoleTimeoutError', 'logger', '_dyn', 'serialize_operations_chat_message', 'build_operations_ai_snapshot', 'build_operations_ai_memory_context', 'OPERATIONS_OWNER_WORKING_STYLE_TITLE', 'OPERATIONS_MESSAGE_CONTEXT_RULE_TITLE', 'OPERATIONS_CODE_MODES', 'operations_code_mode', 'operations_deployment_enabled', 'operations_code_access_available', 'ensure_operations_owner_working_style', 'operations_ai_instructions', 'OPERATIONS_RUNTIME_ACTIONS', 'OPERATIONS_TOOL_SCHEMAS', 'OPERATIONS_AI_TOOLS', 'OPERATIONS_VOICE_TOOL_NAMES', 'OPERATIONS_VOICE_TOOL_SCHEMAS', 'create_operations_realtime_session', '_operations_recent_failures', '_operations_sms_accounts', '_operations_conversation', '_operations_timestamp', '_operations_bounded_range', '_operations_message_cursor', '_operations_decode_message_cursor', '_operations_match_excerpt', '_operations_search_message_bodies', '_operations_calendar_event_snapshot', '_operations_google_calendar_service', '_operations_inspect_deleted_calendar_events', '_operations_get_google_event', '_operations_propose_booking_recovery', '_operations_recovery_event_body', '_operations_mirror_google_booking', '_operations_execute_booking_recovery', '_operations_find_message_threads', '_safe_thread_event_meta', '_operations_inspect_message_thread', 'execute_operations_voice_tool', '_operations_message_handling_diagnostics', '_operations_recall_memory', '_operations_remember_learning', '_operations_research_internet', '_write_boolean_setting', '_operations_action_payload', '_operations_validate_code_path', '_operations_validate_change_path', '_operations_safe_run', '_operations_realtime_message_id', 'persist_operations_realtime_turn', '_operations_verified_queue_run', '_operations_claim_worker_task', '_operations_inspect_coding_runner', '_operations_read_code_file', '_operations_code_task_guard', '_operations_request_immediate_worker', '_operations_start_coding_task', '_operations_cancel_coding_task', '_operations_matching_task_run', '_operations_change_summary', '_operations_comparison_head_sha', '_operations_refresh_coding_task', '_operations_inspect_coding_task', '_operations_inspect_code_changes', '_operations_reconcile_deployment_actions', '_operations_deployment_status', '_operations_propose_code_deployment', '_operations_execute_code_deployment', 'execute_operations_tool', '_operations_web_source_urls', '_agent_model_executor', '_agent_action_executor', 'AgentConsoleBusyError', 'agent_console_enabled', 'agent_console_max_steps', 'agent_console_total_timeout_seconds', '_serialize_agent_run', '_serialize_agent_event', '_agent_console_chat_message_id', '_record_agent_chat_message', '_bounded_context_section', '_build_agent_conversation_context', '_load_agent_console_context', '_append_agent_event', '_remove_agent_workspace', '_agent_workspace_size', '_prune_agent_console_history', '_finish_agent_run', '_interrupt_orphaned_agent_runs', 'recover_interrupted_agent_console_runs', '_prune_agent_console_history_once', '_agent_console_retention_worker', 'start_agent_console_retention_worker', '_interrupt_agent_run_if_orphaned', '_create_agent_run', '_request_agent_cancel', '_agent_run_cancel_requested', '_agent_run_execution_state', '_agent_stop_before_next_operation', '_agent_record_running', '_agent_record_step', '_agent_record_observation', '_agent_public_action_label', '_agent_virtual_tool_name', '_await_critical_agent_future', '_agent_record_action_started', '_agent_model_step', '_agent_execute_action', '_run_agent_console', '_agent_task_done', '_agent_websocket_origin_allowed', '_agent_websocket_authenticated', '_agent_load_snapshot', '_stream_agent_run']
+__all__ = ['AgentConsoleBusyError', 'AgentConsoleCancelledError', 'AgentConsoleStepBudgetExceededError', 'AgentConsoleTimeoutError', 'logger', '_dyn', 'serialize_operations_chat_message', 'build_operations_ai_snapshot', 'build_operations_ai_memory_context', 'OPERATIONS_OWNER_WORKING_STYLE_TITLE', 'OPERATIONS_MESSAGE_CONTEXT_RULE_TITLE', 'OPERATIONS_CODE_MODES', 'operations_code_mode', 'operations_deployment_enabled', 'operations_code_access_available', 'ensure_operations_owner_working_style', 'operations_ai_instructions', 'OPERATIONS_RUNTIME_ACTIONS', 'OPERATIONS_TOOL_SCHEMAS', 'OPERATIONS_AI_TOOLS', 'OPERATIONS_VOICE_TOOL_NAMES', 'OPERATIONS_VOICE_TOOL_SCHEMAS', 'create_operations_realtime_session', '_operations_recent_failures', '_operations_sms_accounts', '_operations_conversation', '_operations_timestamp', '_operations_bounded_range', '_operations_message_cursor', '_operations_decode_message_cursor', '_operations_match_excerpt', '_operations_search_message_bodies', '_operations_calendar_event_snapshot', '_operations_google_calendar_service', '_operations_inspect_deleted_calendar_events', '_operations_get_google_event', '_operations_propose_booking_recovery', '_operations_recovery_event_body', '_operations_mirror_google_booking', '_operations_execute_booking_recovery', '_operations_find_message_threads', '_safe_thread_event_meta', '_operations_inspect_message_thread', 'execute_operations_voice_tool', '_operations_message_handling_diagnostics', '_operations_recall_memory', '_operations_remember_learning', '_operations_research_internet', '_write_boolean_setting', '_operations_action_payload', '_operations_validate_code_path', '_operations_validate_change_path', '_operations_safe_run', '_operations_realtime_message_id', 'persist_operations_realtime_turn', '_operations_verified_queue_run', '_operations_claim_worker_task', '_operations_inspect_coding_runner', '_operations_read_code_file', '_operations_code_task_guard', '_operations_request_immediate_worker', '_operations_start_coding_task', '_operations_cancel_coding_task', '_operations_matching_task_run', '_operations_change_summary', '_operations_comparison_head_sha', '_operations_refresh_coding_task', '_operations_inspect_coding_task', '_operations_inspect_code_changes', '_operations_reconcile_deployment_actions', '_operations_deployment_status', '_operations_propose_code_deployment', 'operations_max_concurrent_tasks', '_latest_deployment_for_task', '_derive_coding_task_lifecycle_state', '_serialize_coding_task', '_serialize_operations_notification', '_create_operations_notification', 'list_operations_notifications', 'mark_operations_notification_read', 'mark_all_operations_notifications_read', 'list_coding_tasks', 'propose_coding_task_release', 'deploy_coding_task', 'requeue_coding_task', '_operations_handle_worker_report', '_operations_execute_code_deployment', 'execute_operations_tool', '_operations_web_source_urls', '_agent_model_executor', '_agent_action_executor', 'AgentConsoleBusyError', 'agent_console_enabled', 'agent_console_max_steps', 'agent_console_total_timeout_seconds', '_serialize_agent_run', '_serialize_agent_event', '_agent_console_chat_message_id', '_record_agent_chat_message', '_bounded_context_section', '_build_agent_conversation_context', '_load_agent_console_context', '_append_agent_event', '_remove_agent_workspace', '_agent_workspace_size', '_prune_agent_console_history', '_finish_agent_run', '_interrupt_orphaned_agent_runs', 'recover_interrupted_agent_console_runs', '_prune_agent_console_history_once', '_agent_console_retention_worker', 'start_agent_console_retention_worker', '_interrupt_agent_run_if_orphaned', '_create_agent_run', '_request_agent_cancel', '_agent_run_cancel_requested', '_agent_run_execution_state', '_agent_stop_before_next_operation', '_agent_record_running', '_agent_record_step', '_agent_record_observation', '_agent_public_action_label', '_agent_virtual_tool_name', '_await_critical_agent_future', '_agent_record_action_started', '_agent_model_step', '_agent_execute_action', '_run_agent_console', '_agent_task_done', '_agent_websocket_origin_allowed', '_agent_websocket_authenticated', '_agent_load_snapshot', '_stream_agent_run']

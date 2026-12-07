@@ -429,24 +429,25 @@ export default function BookingsView({
   }, []);
 
   const fetchSeqRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   const fetchAllData = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setLoading(true);
     setError(null);
-    let timeoutId: number | null = null;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 12_000);
     try {
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutId = window.setTimeout(() => {
-          reject(new Error('Request timed out loading appointments. Please check backend connection.'));
-        }, 12_000);
-      });
-      const [bookingsData, whData] = await Promise.race([
-        Promise.all([
-          listBookings({ includePast: true }),
-          getWorkingHours().catch(() => []),
-        ]),
-        timeoutPromise,
+      const [bookingsData, whData] = await Promise.all([
+        listBookings({ includePast: true, signal: controller.signal }),
+        getWorkingHours({ signal: controller.signal }).catch(() => []),
       ]);
       if (seq !== fetchSeqRef.current) return;
       bookingsData.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
@@ -455,12 +456,15 @@ export default function BookingsView({
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       setError(
-        err instanceof Error && err.message.includes('timed out')
-          ? err.message
+        timedOut || (err instanceof Error && err.message.includes('timed out'))
+          ? 'Request timed out loading appointments. Please check backend connection.'
           : 'Failed to load appointments. Please check backend connection.',
       );
     } finally {
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.clearTimeout(timeoutId);
+      if (fetchAbortRef.current === controller) {
+        fetchAbortRef.current = null;
+      }
       if (seq === fetchSeqRef.current) {
         setLoading(false);
       }
@@ -477,6 +481,9 @@ export default function BookingsView({
       .catch(() => {
         // Default +/-30m window remains active if runtime config is unreachable.
       });
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchAllData]);
 
   useEffect(() => {

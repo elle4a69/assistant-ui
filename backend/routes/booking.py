@@ -137,6 +137,8 @@ def get_bookings(
             dt = dt.replace(tzinfo=tz_hobart)
         return dt.astimezone(tz_hobart).isoformat()
 
+    line_services_cache: Dict[str, List[Dict[str, Any]]] = {}
+
     def financial_details(
         summary: str,
         sms_account_key: Optional[str],
@@ -162,7 +164,11 @@ def get_bookings(
         if normalized_service_name in verified_legacy_prices:
             return provider_name, verified_legacy_prices[normalized_service_name]
         # Compatibility for bookings created before price snapshots existed.
-        for service in load_line_services(account_key):
+        services = line_services_cache.get(account_key)
+        if services is None:
+            services = load_line_services(account_key)
+            line_services_cache[account_key] = services
+        for service in services:
             if str(service.get("name") or "").strip().casefold() == service_name.casefold():
                 try:
                     return provider_name, int(service.get("price"))
@@ -211,6 +217,14 @@ def get_bookings(
         except Exception as ex:
             print(f"Error listing Google Calendar events: {ex}")
             
+    results_by_id: Dict[str, Dict[str, Any]] = {}
+    results_by_slot: Dict[tuple[str, Optional[str]], Dict[str, Any]] = {}
+    for item in results:
+        item_id = item.get("id")
+        if item_id:
+            results_by_id.setdefault(item_id, item)
+        results_by_slot.setdefault((item.get("startTime"), item.get("customerPhone")), item)
+
     db_events_query = db.query(CalendarEvent)
     if not include_past:
         db_events_query = db_events_query.filter(CalendarEvent.end_time > now_hobart)
@@ -219,11 +233,7 @@ def get_bookings(
         # de.start_time and de.end_time are naive local Hobart times in database.
         # Return them with an explicit Hobart offset so browsers preserve the booked time.
         de_start_str = format_booking_dt(de.start_time)
-        existing_result = next((
-            result for result in results
-            if result["id"] == de.id
-            or (result["startTime"] == de_start_str and result["customerPhone"] == de.customer_phone)
-        ), None)
+        existing_result = results_by_id.get(de.id) or results_by_slot.get((de_start_str, de.customer_phone))
         if existing_result:
             existing_result["smsAccountKey"] = de.sms_account_key
             existing_result["threadId"] = de.thread_id
@@ -234,7 +244,7 @@ def get_bookings(
             existing_result["amount"] = amount
         else:
             provider_name, amount = financial_details(de.summary, de.sms_account_key, de.amount)
-            results.append({
+            new_item = {
                 "id": de.id,
                 "customerPhone": de.customer_phone,
                 "summary": de.summary,
@@ -246,7 +256,10 @@ def get_bookings(
                 "notes": getattr(de, "notes", "") or "",
                 "providerName": provider_name,
                 "amount": amount,
-            })
+            }
+            results.append(new_item)
+            results_by_id.setdefault(de.id, new_item)
+            results_by_slot.setdefault((de_start_str, de.customer_phone), new_item)
             
     is_employee = getattr(getattr(request, "state", None), "auth_role", None) == "employee"
     for item in results:

@@ -268,6 +268,7 @@ def _resolve_booking_amount(
     booking: Optional[CalendarEvent],
     service_name: str,
     fallback_account_key: Optional[str] = None,
+    line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Optional[int]:
     if not booking:
         return None
@@ -290,12 +291,18 @@ def _resolve_booking_amount(
     account_key = getattr(booking, "sms_account_key", None) or fallback_account_key or "primary"
     if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
         account_key = "primary"
-    try:
-        from backend.services.settings_service import load_line_services as _default_loader
-    except ImportError:
-        from services.settings_service import load_line_services as _default_loader
-    loader = _dyn("load_line_services", _default_loader)
-    for service in loader(account_key):
+    if line_services_cache is not None and account_key in line_services_cache:
+        services = line_services_cache[account_key]
+    else:
+        try:
+            from backend.services.settings_service import load_line_services as _default_loader
+        except ImportError:
+            from services.settings_service import load_line_services as _default_loader
+        loader = _dyn("load_line_services", _default_loader)
+        services = loader(account_key)
+        if line_services_cache is not None:
+            line_services_cache[account_key] = services
+    for service in services:
         candidate_name = " ".join(str(service.get("name") or "").strip().casefold().split())
         if candidate_name and candidate_name in {normalized_service_name, (service_name or "").strip().casefold()}:
             try:
@@ -308,6 +315,7 @@ def _resolve_booking_amount(
 def sanitized_client_booking_view(
     booking: Optional[CalendarEvent],
     fallback_account_key: Optional[str] = None,
+    line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """Return customer-safe booking metadata (never exposes customerPhone, notes, or threadId)."""
     if not booking:
@@ -326,7 +334,12 @@ def sanitized_client_booking_view(
         }
     _, service_name, provider_name = _parse_summary_parts(booking.summary)
     duration_min = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
-    resolved_amount = _resolve_booking_amount(booking, service_name, fallback_account_key=fallback_account_key)
+    resolved_amount = _resolve_booking_amount(
+        booking,
+        service_name,
+        fallback_account_key=fallback_account_key,
+        line_services_cache=line_services_cache,
+    )
     reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0)
     return {
         "id": booking.id,
@@ -430,6 +443,7 @@ def _arrival_messages(db: Session, session_id: str, *, scrub_phones: bool = Fals
             "id": message.id,
             "sender": message.sender,
             "text": redact_phone_numbers(message.text) if scrub_phones else message.text,
+            "imageUrl": message.image_url or "",
             "createdAt": message.created_at.isoformat() + "Z",
         }
         for message in messages
@@ -549,23 +563,43 @@ def close_open_calls_for_session(db: Session, session_id: str, now_utc: Optional
     return closed_ids
 
 
+_UNSET = object()
+
+
 def _arrival_payload(
     db: Session,
     session: ArrivalSession,
+    *,
     include_messages: bool = True,
     viewer_role: str = "admin",
+    booking: Any = _UNSET,
+    active_call: Any = _UNSET,
+    cfg: Optional[Dict[str, Any]] = None,
+    line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
-    booking = _arrival_booking(db, session.booking_id)
-    win = compute_arrival_window_info(booking, session)
-    active_call = get_active_arrival_call(db, session.id)
+    cfg = cfg if cfg is not None else load_employee_app_config()
+    if booking is _UNSET:
+        booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, cfg=cfg)
+    if active_call is _UNSET:
+        active_call = get_active_arrival_call(db, session.id)
     client_name, service_name, provider_name = _parse_summary_parts(booking.summary if booking else "Appointment")
 
     is_restricted = viewer_role in {"client", "employee"}
 
-    resolved_amount = _resolve_booking_amount(booking, service_name, fallback_account_key=session.sms_account_key)
+    resolved_amount = _resolve_booking_amount(
+        booking,
+        service_name,
+        fallback_account_key=session.sms_account_key,
+        line_services_cache=line_services_cache,
+    )
     reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0) if booking else 0
     if viewer_role == "client":
-        booking_dict = sanitized_client_booking_view(booking, fallback_account_key=session.sms_account_key)
+        booking_dict = sanitized_client_booking_view(
+            booking,
+            fallback_account_key=session.sms_account_key,
+            line_services_cache=line_services_cache,
+        )
     elif viewer_role == "employee":
         booking_dict = {
             "id": booking.id if booking else session.booking_id,

@@ -165,17 +165,20 @@ class OperationsGitHubClient:
             raise OperationsGitHubError("GitHub returned an unexpected response.")
         return value
 
-    def dispatch_workflow(self) -> None:
-        """Wake only the trusted Operations queue on main, without task inputs.
+    def dispatch_workflow(self, inputs: Optional[Dict[str, str]] = None) -> None:
+        """Wake only the trusted Operations queue on main, with optional task inputs.
 
         Dispatch does not authorise coding or deployment: the worker must still
         authenticate and atomically claim an already-audited backend action.
         """
         repository = self._validated_configuration().repository
+        payload: Dict[str, Any] = {"ref": "main"}
+        if inputs:
+            payload["inputs"] = {str(k): str(v) for k, v in inputs.items()}
         self._request(
             "POST",
             f"/repos/{repository}/actions/workflows/{OPERATIONS_CODE_WORKFLOW}/dispatches",
-            {"ref": "main"},
+            payload,
             timeout_seconds=5.0,
         )
 

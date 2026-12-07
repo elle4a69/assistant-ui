@@ -5,6 +5,10 @@ import {
   getProviderAvatarUrl,
   uploadProviderAvatar,
   deleteProviderAvatar,
+  getParkingImageUrl,
+  getParkingImageSettings,
+  uploadParkingImage,
+  deleteParkingImage,
   getAiPhotos,
   uploadAiPhoto,
   deleteAiPhoto,
@@ -342,6 +346,13 @@ export default function SettingsView() {
   const [deletingProviderAvatar, setDeletingProviderAvatar] = useState(false);
   const providerAvatarInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Parking image state
+  const [parkingImageUrl, setParkingImageUrl] = useState<string>('');
+  const [hasParkingImage, setHasParkingImage] = useState(false);
+  const [parkingImageLoadFailed, setParkingImageLoadFailed] = useState(false);
+  const [uploadingParkingImage, setUploadingParkingImage] = useState(false);
+  const [deletingParkingImage, setDeletingParkingImage] = useState(false);
+
   // AI Photos (for MMS) state
   const [aiPhotos, setAiPhotos] = useState<AiPhotoItem[]>([]);
   const [aiPhotoLabel, setAiPhotoLabel] = useState('');
@@ -387,6 +398,42 @@ export default function SettingsView() {
       triggerBanner('error', err instanceof Error ? err.message : 'Failed to reset provider photo.');
     } finally {
       setDeletingProviderAvatar(false);
+    }
+  };
+
+  const handleParkingImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploadingParkingImage(true);
+    try {
+      const bytes = await file.arrayBuffer();
+      const safeName = file.name?.trim() ? file.name : 'upload.jpg';
+      const materializedFile = new globalThis.File([bytes], safeName, { type: file.type || 'image/jpeg' });
+      const result = await uploadParkingImage(materializedFile);
+      setParkingImageUrl(result.parkingImageUrl || '');
+      setHasParkingImage(Boolean(result.hasParkingImage));
+      setParkingImageLoadFailed(false);
+      triggerBanner('success', 'Parking image updated.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to upload parking image.');
+    } finally {
+      setUploadingParkingImage(false);
+      event.target.value = '';
+    }
+  };
+
+  const handleParkingImageDelete = async () => {
+    setDeletingParkingImage(true);
+    try {
+      const result = await deleteParkingImage();
+      setParkingImageUrl(result.parkingImageUrl || '');
+      setHasParkingImage(Boolean(result.hasParkingImage));
+      setParkingImageLoadFailed(false);
+      triggerBanner('success', 'Parking image removed.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to remove parking image.');
+    } finally {
+      setDeletingParkingImage(false);
     }
   };
 
@@ -498,6 +545,12 @@ export default function SettingsView() {
       setArrivalGoogleMapsUrl(emp.arrivalGoogleMapsUrl || '');
       setArrivalWelcomeMessage(emp.arrivalWelcomeMessage ?? DEFAULT_ARRIVAL_WELCOME_MESSAGE);
     } catch (e) { console.error('employee app settings fetch failed:', e); }
+    try {
+      const parkingImg = await retryOnce(getParkingImageSettings);
+      setParkingImageUrl(parkingImg.parkingImageUrl || '');
+      setHasParkingImage(Boolean(parkingImg.hasParkingImage));
+      setParkingImageLoadFailed(false);
+    } catch (e) { console.error('parking image settings fetch failed:', e); }
     try { setQaRules(await retryOnce(getQARules)); } catch (e) { console.error('qa rules fetch failed:', e); }
     try { setFirstContactConfig(await retryOnce(getFirstContactAutoresponder)); } catch (e) { console.error('first-contact auto-responder fetch failed:', e); }
     try { setLearnedEntries(await retryOnce(listLearnedInformation)); } catch (e) { console.error('learned rules fetch failed:', e); }
@@ -3651,6 +3704,64 @@ export default function SettingsView() {
                   placeholder={DEFAULT_ARRIVAL_WELCOME_MESSAGE}
                   className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
+              </div>
+            </div>
+
+            {/* Parking Image */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {hasParkingImage && parkingImageUrl && !parkingImageLoadFailed ? (
+                  <img
+                    src={getParkingImageUrl(parkingImageUrl)}
+                    alt="Parking preview"
+                    onError={() => setParkingImageLoadFailed(true)}
+                    className="w-20 h-20 aspect-square shrink-0 rounded-xl object-cover border border-slate-200 bg-white"
+                  />
+                ) : (
+                  <div className="w-20 h-20 aspect-square shrink-0 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-[10px] font-semibold text-slate-400 text-center px-1">
+                    No image
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-800 text-xs">Parking Image</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Shown as a square photo below Parking Instructions on the client pre-arrival page. Accepts JPG, PNG, or WebP.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <input
+                  id="parking-image-file-input"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingParkingImage || deletingParkingImage}
+                  onChange={handleParkingImageUpload}
+                  className="sr-only"
+                />
+                <label
+                  htmlFor="parking-image-file-input"
+                  data-testid="parking-image-upload-btn"
+                  className={`flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-2 text-xs font-bold text-white ${uploadingParkingImage || deletingParkingImage ? 'pointer-events-none opacity-50' : 'cursor-pointer'}`}
+                >
+                  {uploadingParkingImage ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <UploadCloud className="w-3.5 h-3.5" />
+                  )}
+                  {uploadingParkingImage ? 'Uploading...' : 'Upload Parking Image'}
+                </label>
+                {hasParkingImage && (
+                  <button
+                    type="button"
+                    data-testid="parking-image-delete-btn"
+                    disabled={uploadingParkingImage || deletingParkingImage}
+                    onClick={handleParkingImageDelete}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-3 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                    {deletingParkingImage ? 'Removing...' : 'Remove'}
+                  </button>
+                )}
               </div>
             </div>
 

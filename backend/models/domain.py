@@ -164,6 +164,7 @@ class ArrivalChatMessage(Base):
     session_id = Column(String, ForeignKey("arrival_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     sender = Column(String, nullable=False)
     text = Column(Text, nullable=False)
+    image_url = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
@@ -254,6 +255,20 @@ class OperationsAction(Base):
     status = Column(String, nullable=False, default="pending")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     executed_at = Column(DateTime, nullable=True)
+
+
+class OperationsNotification(Base):
+    """Durable operational notification for coding task and deployment lifecycle transitions."""
+    __tablename__ = "operations_notifications"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    task_id = Column(String, nullable=False, index=True)
+    event_type = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    message = Column(Text, nullable=False)
+    severity = Column(String, default="info", nullable=False)
+    read_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
 class SupportTicket(Base):
@@ -398,6 +413,7 @@ __all__ = [
     "NotificationDelivery",
     "OperationsChatMessage",
     "OperationsAction",
+    "OperationsNotification",
     "SupportTicket",
     "OperationsMemory",
     "OperationsAgentRun",

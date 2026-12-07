@@ -2,12 +2,20 @@ name: Operations Cloud Coding
 run-name: Operations cloud queue
 
 on:
-  push:
-    branches:
-      - main
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      task_id:
+        description: "Optional coding or deployment task ID"
+        required: false
+        type: string
+        default: ""
+      kind:
+        description: "Optional work kind (coding or deployment)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   actions: write
@@ -15,8 +23,9 @@ permissions:
   id-token: write
   statuses: write
 
-# The backend atomic queue claim is the sole single-task guard. Overlapping
-# wake-ups must be free to claim work or reconcile an earlier failed worker.
+concurrency:
+  group: ${{ inputs.kind == 'deployment' && format('ops-release-{0}', github.repository) || format('ops-code-{0}-{1}', github.repository, github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   process-queue:
@@ -28,39 +37,32 @@ jobs:
         shell: bash
         env:
           CLAIM_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-claim
+          INPUT_TASK_ID: ${{ inputs.task_id }}
+          INPUT_KIND: ${{ inputs.kind }}
         run: |
           set -euo pipefail
           umask 077
-          claim_status=000
+          claim_payload=$(jq -n --arg task_id "$INPUT_TASK_ID" --arg kind "$INPUT_KIND" '{task_id: $task_id, kind: $kind}')
+          oidc_response=$(curl --fail --silent --show-error \
+            --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
+          oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
+          claim_status=$(curl --silent --show-error \
+            --output "$RUNNER_TEMP/operations-claim.json" \
+            --write-out '%{http_code}' \
+            --request POST \
+            --header "Authorization: Bearer $oidc_token" \
+            --header "Content-Type: application/json" \
+            --data "$claim_payload" \
+            "$CLAIM_ENDPOINT" || true)
+          unset oidc_response oidc_token
           claim_protocol=0
-          for attempt in $(seq 1 90); do
-            oidc_response=$(curl --fail --silent --show-error \
-              --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
-            oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
-            claim_status=$(curl --silent --show-error \
-              --output "$RUNNER_TEMP/operations-claim.json" \
-              --write-out '%{http_code}' \
-              --request POST \
-              --header "Authorization: Bearer $oidc_token" \
-              --header "Content-Type: application/json" \
-              --data '{}' \
-              "$CLAIM_ENDPOINT" || true)
-            unset oidc_response oidc_token
-            if [ "$claim_status" = "200" ]; then
-              claim_protocol=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("protocol_version", 0))' \
-                < "$RUNNER_TEMP/operations-claim.json" || true)
-              if [ "$claim_protocol" = "2" ]; then
-                break
-              fi
-            fi
-            rm -f "$RUNNER_TEMP/operations-claim.json"
-            if [ "$GITHUB_EVENT_NAME" != "push" ]; then
-              break
-            fi
-            sleep 5
-          done
+          if [ "$claim_status" = "200" ]; then
+            claim_protocol=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("protocol_version", 0))' \
+              < "$RUNNER_TEMP/operations-claim.json" || true)
+          fi
           if [ "$claim_status" != "200" ] || [ "$claim_protocol" != "2" ]; then
+            rm -f "$RUNNER_TEMP/operations-claim.json"
             echo "The Operations queue endpoint did not accept this worker protocol (HTTP $claim_status)." >&2
             exit 1
           fi
@@ -146,7 +148,9 @@ jobs:
         shell: bash
         run: |
           git switch --create "$TASK_BRANCH"
-          echo "OPERATIONS_REVIEW_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          base_sha=$(git rev-parse HEAD)
+          echo "OPERATIONS_REVIEW_BASE=$base_sha" >> "$GITHUB_ENV"
+          echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
 
       - name: Install worker and project dependencies
         if: env.WORK_KIND == 'coding'
@@ -341,6 +345,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$OPERATIONS_REVIEW_BASE"
@@ -354,22 +359,85 @@ jobs:
             git add -A
             git commit --allow-empty -m "Temporary Operations worker changes before rebase"
             # Keep an empty result as a review commit; never amend main itself.
-            # A real conflict must fail, with no automatic conflict resolution.
-            git rebase --empty=keep --reapply-cherry-picks "$latest_main"
+            # A real conflict must fail and report stale, with no automatic conflict resolution.
+            if ! git rebase --empty=keep --reapply-cherry-picks "$latest_main"; then
+              git rebase --abort || true
+              rm -f "$RUNNER_TEMP/operations-worker-credential"
+              oidc_response=$(curl --fail --silent --show-error \
+                --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
+              oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
+              jq -n \
+                --arg actionId "$ACTION_ID" \
+                --arg baseSha "$BASE_SHA" \
+                --arg error "Base branch main changed and automatic rebase had conflicts." \
+                '{actionId: $actionId, outcome: "stale", baseSha: $baseSha, error: $error}' \
+              | curl --fail --silent --show-error \
+                  --request POST \
+                  --header "Authorization: Bearer $oidc_token" \
+                  --header "Content-Type: application/json" \
+                  --data-binary @- \
+                  "$REPORT_ENDPOINT"
+              unset oidc_response oidc_token
+              exit 1
+            fi
             temporary_commit=true
           fi
           echo "OPERATIONS_REVIEW_BASE=$latest_main" >> "$GITHUB_ENV"
+          echo "BASE_SHA=$latest_main" >> "$GITHUB_ENV"
           echo "OPERATIONS_TEMP_COMMIT=$temporary_commit" >> "$GITHUB_ENV"
 
       - name: Require verified application checks
         if: env.WORK_KIND == 'coding'
         shell: bash
+        env:
+          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
         run: |
           set -euo pipefail
-          npm run build --prefix frontend
-          python -m pytest backend -q
-          git diff --check "$OPERATIONS_REVIEW_BASE"
+          check_log="$RUNNER_TEMP/operations-final-checks.log"
+          : > "$check_log"
+          frontend_ok=true
+          backend_ok=true
+          diff_ok=true
+          if ! npm run build --prefix frontend >> "$check_log" 2>&1; then
+            frontend_ok=false
+          fi
+          if ! python -m pytest backend -q >> "$check_log" 2>&1; then
+            backend_ok=false
+          fi
+          if ! git diff --check "$OPERATIONS_REVIEW_BASE" >> "$check_log" 2>&1; then
+            diff_ok=false
+          fi
           rm -f "$RUNNER_TEMP/operations-worker-credential"
+          verification_json=$(jq -c -n \
+            --argjson frontend_build "$frontend_ok" \
+            --argjson backend_tests "$backend_ok" \
+            --argjson diff_check "$diff_ok" \
+            '{frontend_build: $frontend_build, backend_tests: $backend_tests, diff_check: $diff_check}')
+          if [ "$frontend_ok" != "true" ] || [ "$backend_ok" != "true" ] || [ "$diff_ok" != "true" ]; then
+            error_summary=$(tail -c 4000 "$check_log" || true)
+            oidc_response=$(curl --fail --silent --show-error \
+              --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
+            oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
+            jq -n \
+              --arg actionId "$ACTION_ID" \
+              --arg baseSha "$BASE_SHA" \
+              --argjson verification "$verification_json" \
+              --arg error "$error_summary" \
+              '{actionId: $actionId, outcome: "test_failed", baseSha: $baseSha, verification: $verification, error: $error}' \
+            | curl --fail --silent --show-error \
+                --request POST \
+                --header "Authorization: Bearer $oidc_token" \
+                --header "Content-Type: application/json" \
+                --data-binary @- \
+                "$REPORT_ENDPOINT"
+            unset oidc_response oidc_token
+            cat "$check_log" >&2
+            exit 1
+          fi
+          rm -f "$check_log"
+          echo "VERIFICATION_JSON=$verification_json" >> "$GITHUB_ENV"
 
       - name: Validate and commit bounded changes
         if: env.WORK_KIND == 'coding'
@@ -451,20 +519,32 @@ jobs:
           gh auth setup-git
           git push origin "HEAD:refs/heads/$TASK_BRANCH"
 
-      - name: Start autonomous verification and promotion
+      - name: Report coding task review_ready
         if: env.WORK_KIND == 'coding'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error \
-            --request POST \
-            --header "Accept: application/vnd.github+json" \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/operations-autonomous.yml/dispatches" \
-            --data "{\"ref\":\"$TASK_BRANCH\"}"
+          commit_sha=$(git rev-parse HEAD)
+          oidc_response=$(curl --fail --silent --show-error \
+            --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
+          oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
+          jq -n \
+            --arg actionId "$ACTION_ID" \
+            --arg branch "$TASK_BRANCH" \
+            --arg commitSha "$commit_sha" \
+            --arg baseSha "$BASE_SHA" \
+            --argjson verification "$VERIFICATION_JSON" \
+            '{actionId: $actionId, outcome: "review_ready", branch: $branch, commitSha: $commitSha, baseSha: $baseSha, verification: $verification}' \
+          | curl --fail --silent --show-error \
+              --request POST \
+              --header "Authorization: Bearer $oidc_token" \
+              --header "Content-Type: application/json" \
+              --data-binary @- \
+              "$REPORT_ENDPOINT"
+          unset oidc_response oidc_token
 
       - name: Validate confirmed deployment
         if: env.WORK_KIND == 'deployment'
@@ -534,8 +614,69 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/fly.yml/dispatches" \
             --data '{"ref":"main"}'
 
+      - name: Wait for Fly deployment
+        if: env.WORK_KIND == 'deployment'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=""
+          for attempt in $(seq 1 90); do
+            run_id=$(gh run list --workflow fly.yml --commit "$EXPECTED_COMMIT" --limit 10 --json databaseId,headSha,status,conclusion \
+              --jq '[.[] | select(.headSha == env.EXPECTED_COMMIT)][0].databaseId // ""')
+            if [ -n "$run_id" ]; then
+              break
+            fi
+            sleep 5
+          done
+          test -n "$run_id"
+          gh run watch "$run_id" --exit-status
+
+      - name: Verify production health
+        if: env.WORK_KIND == 'deployment'
+        shell: bash
+        run: |
+          curl --fail --silent --show-error \
+            --retry 12 --retry-delay 5 --retry-all-errors \
+            https://assistant-ui-hub.fly.dev/api/health
+
+      - name: Report deployment outcome
+        if: always() && env.WORK_KIND == 'deployment'
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
+          HEALTH_URL: https://assistant-ui-hub.fly.dev/api/health
+        run: |
+          set -euo pipefail
+          outcome="deployed"
+          error_msg=""
+          if [ "$JOB_STATUS" != "success" ]; then
+            outcome="failed"
+            error_msg="Deployment or production health verification failed."
+          fi
+          oidc_response=$(curl --fail --silent --show-error \
+            --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=assistant-ui-hub-operations")
+          oidc_token=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$oidc_response")
+          jq -n \
+            --arg actionId "$ACTION_ID" \
+            --arg outcome "$outcome" \
+            --arg commitSha "$EXPECTED_COMMIT" \
+            --arg healthUrl "$HEALTH_URL" \
+            --arg error "$error_msg" \
+            '{actionId: $actionId, outcome: $outcome, commitSha: $commitSha, healthUrl: $healthUrl, error: $error}' \
+          | curl --fail --silent --show-error \
+              --request POST \
+              --header "Authorization: Bearer $oidc_token" \
+              --header "Content-Type: application/json" \
+              --data-binary @- \
+              "$REPORT_ENDPOINT"
+          unset oidc_response oidc_token
+
       - name: Report cloud queue result
-        if: always() && (github.event_name == 'push' || env.WORK_KIND != 'none')
+        if: always() && env.WORK_KIND != 'none'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

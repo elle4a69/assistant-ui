@@ -74,6 +74,19 @@ try:
         load_ai_photos,
         save_ai_photo,
     )
+    from backend.services.media_asset_service import (
+        ImageTooLargeError,
+        MAX_IMAGE_ASSET_BYTES,
+        SUPPORTED_IMAGE_EXTENSIONS,
+        UnsupportedImageError,
+        delete_parking_image as delete_parking_image_asset,
+        detect_image_asset,
+        get_parking_image_state,
+        load_image_asset_meta,
+        save_parking_image as save_parking_image_asset,
+        write_bytes_atomic,
+        write_json_atomic,
+    )
 except ImportError:
     from core.config import (
         BUSINESS_VARIABLES_PATH, LINE_PROFILES_PATH,
@@ -127,6 +140,19 @@ except ImportError:
         load_ai_photos,
         save_ai_photo,
     )
+    from services.media_asset_service import (
+        ImageTooLargeError,
+        MAX_IMAGE_ASSET_BYTES,
+        SUPPORTED_IMAGE_EXTENSIONS,
+        UnsupportedImageError,
+        delete_parking_image as delete_parking_image_asset,
+        detect_image_asset,
+        get_parking_image_state,
+        load_image_asset_meta,
+        save_parking_image as save_parking_image_asset,
+        write_bytes_atomic,
+        write_json_atomic,
+    )
 
 import sys
 
@@ -148,21 +174,8 @@ def _set_dyn(name: str, value: Any) -> None:
 
 router = APIRouter()
 
-MAX_PROVIDER_AVATAR_BYTES = 5 * 1024 * 1024
-_PROVIDER_AVATAR_IMAGE_TYPES = {
-    b"\xff\xd8\xff": ("jpg", "image/jpeg"),
-    b"\x89PNG\r\n\x1a\n": ("png", "image/png"),
-}
-_PROVIDER_AVATAR_EXTENSIONS = ("jpg", "png", "webp")
-
-
-def _detect_provider_avatar_image(data: bytes) -> Optional[tuple[str, str]]:
-    for signature, image_type in _PROVIDER_AVATAR_IMAGE_TYPES.items():
-        if data.startswith(signature):
-            return image_type
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "webp", "image/webp"
-    return None
+MAX_PROVIDER_AVATAR_BYTES = MAX_IMAGE_ASSET_BYTES
+_PROVIDER_AVATAR_EXTENSIONS = SUPPORTED_IMAGE_EXTENSIONS
 
 
 def _provider_avatar_paths() -> tuple[str, str]:
@@ -174,16 +187,7 @@ def _provider_avatar_paths() -> tuple[str, str]:
 
 def _load_provider_avatar_meta() -> Optional[Dict[str, Any]]:
     _, meta_path = _provider_avatar_paths()
-    if not os.path.isfile(meta_path):
-        return None
-    try:
-        with open(meta_path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        if not isinstance(raw, dict):
-            return None
-        return raw
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return None
+    return load_image_asset_meta(meta_path)
 
 
 def _provider_avatar_state() -> tuple[bool, str, Optional[str], Optional[str]]:
@@ -203,22 +207,6 @@ def _provider_avatar_state() -> tuple[bool, str, Optional[str], Optional[str]]:
                 )
                 return True, url, file_path, media_type
     return False, "/api/public/provider-avatar", None, None
-
-
-def _write_bytes_atomic(dest_path: str, data: bytes) -> None:
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    tmp_path = f"{dest_path}.{uuid.uuid4().hex}.tmp"
-    with open(tmp_path, "wb") as f:
-        f.write(data)
-    os.replace(tmp_path, dest_path)
-
-
-def _write_json_atomic(dest_path: str, payload: Dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    tmp_path = f"{dest_path}.{uuid.uuid4().hex}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
-    os.replace(tmp_path, dest_path)
 
 @router.get("/api/settings/blocked-contacts")
 def list_blocked_contacts(db: Session = Depends(get_db)):
@@ -935,7 +923,7 @@ async def upload_provider_avatar(file: UploadFile = File(...)):
     await file.close()
     if len(data) > MAX_PROVIDER_AVATAR_BYTES:
         raise HTTPException(status_code=413, detail="Avatar image must be no larger than 5 MB.")
-    detected = _detect_provider_avatar_image(data)
+    detected = detect_image_asset(data)
     if not detected:
         raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP image.")
 
@@ -947,9 +935,9 @@ async def upload_provider_avatar(file: UploadFile = File(...)):
     previous_filename = str(previous_meta.get("filename") or "") if previous_meta else ""
     updated_at = str(int(datetime.now(timezone.utc).timestamp() * 1000))
 
-    _write_bytes_atomic(dest_path, data)
+    write_bytes_atomic(dest_path, data)
     try:
-        _write_json_atomic(
+        write_json_atomic(
             meta_path,
             {
                 "filename": filename,
@@ -1021,6 +1009,57 @@ def get_public_provider_avatar():
             return FileResponse(candidate, media_type="image/jpeg")
 
     raise HTTPException(status_code=404, detail="Provider avatar not found")
+
+
+@router.get("/api/settings/parking-image")
+def get_parking_image():
+    state = get_parking_image_state()
+    return {
+        "parkingImageUrl": state["url"],
+        "hasParkingImage": state["hasParkingImage"],
+    }
+
+
+@router.post("/api/settings/parking-image")
+async def upload_parking_image(file: UploadFile = File(...)):
+    data = await file.read(MAX_IMAGE_ASSET_BYTES + 1)
+    await file.close()
+    try:
+        state = save_parking_image_asset(data)
+    except ImageTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except UnsupportedImageError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save parking image metadata.") from exc
+    return {
+        "status": "ok",
+        "parkingImageUrl": state["url"],
+        "hasParkingImage": True,
+    }
+
+
+@router.delete("/api/settings/parking-image")
+def delete_parking_image():
+    delete_parking_image_asset()
+    return {
+        "status": "ok",
+        "parkingImageUrl": "",
+        "hasParkingImage": False,
+    }
+
+
+@router.api_route("/api/public/parking-image", methods=["GET", "HEAD"])
+def get_public_parking_image():
+    state = get_parking_image_state()
+    file_path = state.get("filePath")
+    if state["hasParkingImage"] and file_path:
+        return FileResponse(
+            file_path,
+            media_type=state.get("mediaType"),
+            headers={"Cache-Control": "no-store"},
+        )
+    raise HTTPException(status_code=404, detail="Parking image not found")
 
 
 @router.get("/api/settings/employee-app")
@@ -1115,6 +1154,10 @@ __all__ = [
     "upload_provider_avatar",
     "delete_provider_avatar",
     "get_public_provider_avatar",
+    "get_parking_image",
+    "upload_parking_image",
+    "delete_parking_image",
+    "get_public_parking_image",
     "list_ai_photos",
     "upload_ai_photo",
     "remove_ai_photo",

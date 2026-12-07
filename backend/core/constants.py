@@ -367,6 +367,7 @@ PUBLIC_EXACT_PATHS = {
     "/api/auth/login",
     "/api/auth/logout",
     "/api/internal/operations/worker-claim",
+    "/api/internal/operations/worker-report",
 }
 
 TAKEOVER_RELEASE_EVENT_TYPES = {

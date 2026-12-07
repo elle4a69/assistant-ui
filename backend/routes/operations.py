@@ -25,12 +25,18 @@ try:
         OperationsAction, OperationsAgentRun, OperationsAgentEvent, OperationsChatMessage, SupportTicket,
     )
     from backend.schemas.domain import (
-        OperationsChatInput, OperationsRealtimeTurnInput, OperationsRealtimeToolInput,
+        CodingTaskCreateInput,
+        CodingTaskDeployInput,
+        OperationsChatInput,
+        OperationsRealtimeTurnInput,
+        OperationsRealtimeToolInput,
         OperationsVoiceToolInput,
+        OperationsWorkerReportInput,
     )
     from backend.services.operations_service import (
         _serialize_agent_run,
         _serialize_agent_event,
+        _serialize_coding_task,
         _build_agent_conversation_context,
         _create_agent_run,
         _run_agent_console,
@@ -47,17 +53,26 @@ try:
         build_operations_ai_memory_context,
         build_operations_ai_snapshot,
         create_operations_realtime_session,
+        deploy_coding_task,
         ensure_operations_owner_working_style,
         execute_operations_tool,
         execute_operations_voice_tool,
+        list_coding_tasks,
+        list_operations_notifications,
+        mark_all_operations_notifications_read,
+        mark_operations_notification_read,
         operations_ai_instructions,
         operations_code_access_available,
         persist_operations_realtime_turn,
+        propose_coding_task_release,
+        requeue_coding_task,
         serialize_operations_chat_message,
         OPERATIONS_AI_TOOLS,
         _operations_claim_worker_task,
         _operations_execute_code_deployment,
+        _operations_handle_worker_report,
         _operations_inspect_coding_task,
+        _operations_start_coding_task,
     )
     from backend.services.business_assistant_service import (
         BUSINESS_ASSISTANT_TOOLS,
@@ -74,12 +89,18 @@ except ImportError:
         OperationsAction, OperationsAgentRun, OperationsAgentEvent, OperationsChatMessage, SupportTicket,
     )
     from schemas.domain import (
-        OperationsChatInput, OperationsRealtimeTurnInput, OperationsRealtimeToolInput,
+        CodingTaskCreateInput,
+        CodingTaskDeployInput,
+        OperationsChatInput,
+        OperationsRealtimeTurnInput,
+        OperationsRealtimeToolInput,
         OperationsVoiceToolInput,
+        OperationsWorkerReportInput,
     )
     from services.operations_service import (
         _serialize_agent_run,
         _serialize_agent_event,
+        _serialize_coding_task,
         _build_agent_conversation_context,
         _create_agent_run,
         _run_agent_console,
@@ -96,17 +117,26 @@ except ImportError:
         build_operations_ai_memory_context,
         build_operations_ai_snapshot,
         create_operations_realtime_session,
+        deploy_coding_task,
         ensure_operations_owner_working_style,
         execute_operations_tool,
         execute_operations_voice_tool,
+        list_coding_tasks,
+        list_operations_notifications,
+        mark_all_operations_notifications_read,
+        mark_operations_notification_read,
         operations_ai_instructions,
         operations_code_access_available,
         persist_operations_realtime_turn,
+        propose_coding_task_release,
+        requeue_coding_task,
         serialize_operations_chat_message,
         OPERATIONS_AI_TOOLS,
         _operations_claim_worker_task,
         _operations_execute_code_deployment,
+        _operations_handle_worker_report,
         _operations_inspect_coding_task,
+        _operations_start_coding_task,
     )
     from services.business_assistant_service import (
         BUSINESS_ASSISTANT_TOOLS,
@@ -252,6 +282,8 @@ async def operations_agent_websocket(websocket: WebSocket):
 def claim_operations_worker_task(
     request: Request,
     response: Response,
+    task_id: Optional[str] = Query(default=None),
+    kind: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """Let one verified GitHub-hosted queue run claim an audited action."""
@@ -259,7 +291,85 @@ def claim_operations_worker_task(
     if scheme.casefold() != "bearer" or not token.strip():
         raise HTTPException(status_code=401, detail="The GitHub worker identity was rejected.")
     response.headers["Cache-Control"] = "no-store"
-    return _operations_claim_worker_task(db, token.strip())
+    return _operations_claim_worker_task(
+        db,
+        token.strip(),
+        preferred_task_id=task_id,
+        preferred_kind=kind,
+    )
+
+
+@router.post("/api/internal/operations/worker-report")
+def report_operations_worker_task(
+    payload: OperationsWorkerReportInput,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Receive OIDC-authenticated incremental or terminal status reports from the GitHub worker."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.casefold() != "bearer" or not token.strip():
+        raise HTTPException(status_code=401, detail="The GitHub worker identity was rejected.")
+    response.headers["Cache-Control"] = "no-store"
+    return _operations_handle_worker_report(db, token.strip(), payload)
+
+
+@router.get("/api/settings/coding-tasks")
+def get_coding_tasks(limit: int = Query(default=50, ge=1, le=100), db: Session = Depends(get_db)):
+    return list_coding_tasks(db, limit=limit)
+
+
+@router.post("/api/settings/coding-tasks")
+def create_coding_task(payload: CodingTaskCreateInput, db: Session = Depends(get_db)):
+    acceptance_test = (payload.acceptanceTest or "").strip() or "Run backend and frontend verification checks."
+    started = _operations_start_coding_task(
+        db,
+        payload.title,
+        payload.instructions,
+        acceptance_test,
+        queue_if_busy=True,
+        conflict_key=payload.conflictKey,
+        pre_approved_for_implementation=payload.preApprovedForImplementation,
+        created_by="owner",
+    )
+    if started.get("status") not in {"started", "queued"}:
+        raise HTTPException(status_code=400, detail=started.get("reason") or "Could not start coding task.")
+    task = db.get(OperationsAction, str(started.get("task_id") or ""))
+    return {
+        "status": started.get("status"),
+        "task": _serialize_coding_task(db, task) if task else None,
+        "result": started,
+    }
+
+
+@router.post("/api/settings/coding-tasks/{task_id}/propose-release")
+def propose_coding_task_release_route(task_id: str, db: Session = Depends(get_db)):
+    return propose_coding_task_release(db, task_id, actor="owner")
+
+
+@router.post("/api/settings/coding-tasks/{task_id}/deploy")
+def deploy_coding_task_route(task_id: str, payload: CodingTaskDeployInput, db: Session = Depends(get_db)):
+    return deploy_coding_task(db, task_id, payload.confirmation, actor="owner")
+
+
+@router.post("/api/settings/coding-tasks/{task_id}/requeue")
+def requeue_coding_task_route(task_id: str, db: Session = Depends(get_db)):
+    return requeue_coding_task(db, task_id, actor="owner")
+
+
+@router.get("/api/settings/operations-notifications")
+def get_operations_notifications(limit: int = Query(default=50, ge=1, le=100), db: Session = Depends(get_db)):
+    return list_operations_notifications(db, limit=limit)
+
+
+@router.post("/api/settings/operations-notifications/read-all")
+def read_all_operations_notifications(db: Session = Depends(get_db)):
+    return mark_all_operations_notifications_read(db)
+
+
+@router.post("/api/settings/operations-notifications/{notification_id}/read")
+def read_operations_notification(notification_id: str, db: Session = Depends(get_db)):
+    return mark_operations_notification_read(db, notification_id)
 
 
 @router.get("/api/settings/operations-chat/messages")
@@ -389,7 +499,13 @@ def send_operations_chat_message(payload: OperationsChatInput, db: Session = Dep
                     arguments = json.loads(item.arguments or "{}")
                 except (TypeError, json.JSONDecodeError):
                     arguments = {}
-                result = execute_business_assistant_tool(db, item.name, arguments, content)
+                result = execute_business_assistant_tool(
+                    db,
+                    item.name,
+                    arguments,
+                    content,
+                    pre_approved=payload.preApprovedForImplementation,
+                )
                 model_input.append({
                     "type": "function_call_output",
                     "call_id": item.call_id,

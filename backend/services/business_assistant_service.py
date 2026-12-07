@@ -269,6 +269,7 @@ def execute_business_assistant_tool(
     name: str,
     arguments: Dict[str, Any],
     current_user_message: str = "",
+    pre_approved: Optional[bool] = None,
 ) -> Dict[str, Any]:
     if name not in BUSINESS_ASSISTANT_TOOL_NAMES:
         return {
@@ -389,6 +390,18 @@ def execute_business_assistant_tool(
                 "ticket_status": ticket.status,
                 "note": "Access and security changes are never started automatically; explicit owner authorisation is required.",
             }
+        if pre_approved is False:
+            ticket.status = "awaiting_authorisation"
+            ticket.resolution_summary = "Owner pre-approval was not granted; awaiting explicit authorisation before engineering starts."
+            db.commit()
+            return {
+                "status": "ticket_created",
+                "ticket_id": ticket.id,
+                "coding_task_id": None,
+                "title": payload["title"],
+                "ticket_status": ticket.status,
+                "note": "Explicit owner approval is required before starting implementation for this ticket.",
+            }
         instructions = (
             "Investigate the following anonymised support ticket. Confirm the fault or requested behaviour from the codebase and tests, "
             "then implement the smallest safe end-to-end correction if the evidence supports it. Do not access customer records, secrets, "
@@ -408,6 +421,8 @@ def execute_business_assistant_tool(
             support_ticket_id=ticket.id,
             queue_if_busy=True,
             auto_propose_deployment=True,
+            pre_approved_for_implementation=True if pre_approved is None else bool(pre_approved),
+            created_by="business_assistant",
         )
         if started.get("status") in {"started", "queued"}:
             ticket.coding_task_id = str(started.get("task_id") or "") or None

@@ -317,6 +317,10 @@ class ArrivalMessageInput(BaseModel):
         return self
 
 
+class ProviderArrivalMessageInput(ArrivalMessageInput):
+    quickReplySlot: Optional[int] = Field(default=None, ge=0, le=5)
+
+
 class WebRtcSignalOfferInput(BaseModel):
     sdp: str = Field(min_length=1, max_length=65536)
     type: Literal["offer"] = "offer"
@@ -459,6 +463,39 @@ class QuickReplyInput(BaseModel):
 
 class OperationsChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
+    preApprovedForImplementation: Optional[bool] = None
+
+
+class CodingTaskCreateInput(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    instructions: str = Field(min_length=1, max_length=6000)
+    acceptanceTest: Optional[str] = Field(default=None, max_length=1000)
+    conflictKey: Optional[str] = Field(default=None, max_length=120)
+    preApprovedForImplementation: bool = True
+
+
+class CodingTaskDeployInput(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=200)
+
+
+class OperationsWorkerReportInput(BaseModel):
+    actionId: str = Field(min_length=1, max_length=100)
+    outcome: Literal[
+        "claimed",
+        "running",
+        "test_failed",
+        "review_ready",
+        "stale",
+        "deploying",
+        "deployed",
+        "failed",
+    ]
+    branch: Optional[str] = Field(default=None, max_length=200)
+    commitSha: Optional[str] = Field(default=None, max_length=64)
+    baseSha: Optional[str] = Field(default=None, max_length=64)
+    verification: Optional[Dict[str, Any]] = None
+    healthUrl: Optional[str] = Field(default=None, max_length=500)
+    error: Optional[str] = Field(default=None, max_length=4000)
 
 
 class OperationsVoiceToolInput(BaseModel):
@@ -698,6 +735,7 @@ __all__ = [
     "ArrivalTokenInput",
     "ArrivalRescheduleInput",
     "ArrivalMessageInput",
+    "ProviderArrivalMessageInput",
     "WebRtcSignalOfferInput",
     "WebRtcSignalAnswerInput",
     "WebRtcIceInput",
@@ -717,6 +755,9 @@ __all__ = [
     "SettingsUpdateInput",
     "QuickReplyInput",
     "OperationsChatInput",
+    "CodingTaskCreateInput",
+    "CodingTaskDeployInput",
+    "OperationsWorkerReportInput",
     "OperationsVoiceToolInput",
     "OperationsRealtimeToolInput",
     "OperationsRealtimeTurnInput",

@@ -37,6 +37,7 @@ try:
         CalendarEvent,
         EmployeeAppEvent,
     )
+    from backend.services.media_asset_service import get_quick_reply_image_state
 except ImportError:
     from core.config import (
         AUTH_PASSWORD,
@@ -58,6 +59,7 @@ except ImportError:
         CalendarEvent,
         EmployeeAppEvent,
     )
+    from services.media_asset_service import get_quick_reply_image_state
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +269,14 @@ def _normalize_arrival_quick_replies(raw: Any) -> List[Dict[str, Any]]:
             if not label or len(label) > 20 or not message or len(message) > 2000:
                 continue
             slots[raw_slot] = {"slot": raw_slot, "label": label, "message": message}
-    return [dict(slots[i]) for i in range(6)]
+    result: List[Dict[str, Any]] = []
+    for i in range(6):
+        item = dict(slots[i])
+        state = get_quick_reply_image_state(i)
+        if state.get("hasImage") and state.get("url"):
+            item["imageUrl"] = state["url"]
+        result.append(item)
+    return result
 
 
 def _clean_string_list(values: Any, *, max_items: int = 50) -> List[str]:

@@ -9,6 +9,9 @@ const transpiled = ts.transpileModule(protocolSource, {
 }).outputText;
 const protocol = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`);
 const viewSource = await readFile(new URL('../src/AgentConsole.tsx', import.meta.url), 'utf8');
+const chatSource = await readFile(new URL('../src/OperationsAIChat.tsx', import.meta.url), 'utf8');
+const taskCenterSource = await readFile(new URL('../src/OperationsTaskCenter.tsx', import.meta.url), 'utf8');
+const apiSource = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const viteSource = await readFile(new URL('../vite.config.ts', import.meta.url), 'utf8');
 
@@ -137,4 +140,39 @@ test('Agent Runner presents one persistent conversational coding-agent thread', 
   assert.match(viewSource, /Voice turns are saved into this same conversation/);
   assert.doesNotMatch(viewSource, /One objective/);
   assert.doesNotMatch(viewSource, />\s*Start run\s*</);
+});
+
+test('OperationsTaskCenter and api.ts expose coding task lifecycle, durable notifications and release confirmation', () => {
+  for (const fnName of [
+    'listCodingTasks',
+    'createCodingTask',
+    'proposeCodingTaskRelease',
+    'approveCodingTaskDeployment',
+    'requeueCodingTask',
+    'listOperationsNotifications',
+    'markOperationsNotificationRead',
+    'markAllOperationsNotificationsRead',
+  ]) {
+    assert.match(apiSource, new RegExp(`export async function ${fnName}\\b`));
+  }
+  assert.match(apiSource, /preApprovedForImplementation\?: boolean/);
+  assert.match(apiSource, /export interface CodingTask\b/);
+  assert.match(apiSource, /export interface OperationsNotification\b/);
+
+  assert.match(taskCenterSource, /data-testid="operations-notification-centre"/);
+  assert.match(taskCenterSource, /data-testid="coding-task-requeue-btn"/);
+  assert.match(taskCenterSource, /data-testid="coding-task-propose-release-btn"/);
+  assert.match(taskCenterSource, /data-testid="coding-task-deploy-modal"/);
+  assert.match(taskCenterSource, /data-testid="coding-task-deploy-input"/);
+  assert.match(taskCenterSource, /data-testid="coding-task-deploy-confirm"/);
+  assert.match(taskCenterSource, /document\.visibilityState === 'visible'/);
+  assert.match(taskCenterSource, /5000/);
+
+  assert.match(chatSource, /<OperationsTaskCenter\b/);
+  assert.match(chatSource, /data-testid="pre-approved-implementation-toggle"/);
+  assert.match(chatSource, /preApprovedForImplementation/);
+
+  assert.match(viewSource, /<OperationsTaskCenter\b/);
+  assert.match(viewSource, /data-testid="pre-approved-implementation-toggle"/);
+  assert.match(viewSource, /createCodingTask/);
 });

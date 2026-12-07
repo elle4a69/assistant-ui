@@ -18,11 +18,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
+  createCodingTask,
   getOperationsChatMessages,
   listAgentConsoleRuns,
   type AgentConsoleRun,
   type OperationsChatMessage,
 } from './api';
+import OperationsTaskCenter from './OperationsTaskCenter';
 import {
   buildAgentWebSocketUrl,
   formatAgentTerminalMessage,
@@ -107,6 +109,11 @@ export default function AgentConsole() {
   const [recentRuns, setRecentRuns] = useState<AgentConsoleRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [consoleEnabled, setConsoleEnabled] = useState(true);
+  const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(true);
+  const [quickTaskTitle, setQuickTaskTitle] = useState('');
+  const [quickTaskInstructions, setQuickTaskInstructions] = useState('');
+  const [quickTaskLaunching, setQuickTaskLaunching] = useState(false);
+  const [quickTaskNotice, setQuickTaskNotice] = useState<string | null>(null);
 
   const setState = (next: AgentConsoleState) => {
     stateRef.current = next;
@@ -374,6 +381,34 @@ export default function AgentConsole() {
     connectSocket('attach', { runId: selected.id, afterSequence: 0 });
   };
 
+  const launchReviewBranchTask = async (event: FormEvent) => {
+    event.preventDefault();
+    const title = quickTaskTitle.trim();
+    const instructions = quickTaskInstructions.trim();
+    if (!title || !instructions || quickTaskLaunching) return;
+    setQuickTaskLaunching(true);
+    setQuickTaskNotice(null);
+    setError(null);
+    try {
+      const result = await createCodingTask({
+        title,
+        instructions,
+        preApprovedForImplementation,
+      });
+      setQuickTaskTitle('');
+      setQuickTaskInstructions('');
+      setQuickTaskNotice(
+        result.task?.id
+          ? `Queued review-branch task ${result.task.id}. Production release still requires separate approval.`
+          : 'Queued review-branch task. Production release still requires separate approval.',
+      );
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not queue review-branch task.');
+    } finally {
+      setQuickTaskLaunching(false);
+    }
+  };
+
   useEffect(() => {
     const host = terminalHostRef.current;
     if (!host) return undefined;
@@ -498,6 +533,60 @@ export default function AgentConsole() {
             : 'Connecting the microphone and loading this persistent conversation…'}
         </div>
       )}
+
+      <div className="mx-auto w-full max-w-7xl px-3 pt-3 sm:px-5 sm:pt-5">
+        <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+          <OperationsTaskCenter variant="dark" />
+          <form onSubmit={launchReviewBranchTask} className="border-t border-slate-800 bg-slate-950/60 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-indigo-300">
+                Launch Review-Branch Task
+              </span>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={preApprovedForImplementation}
+                  onChange={(event) => setPreApprovedForImplementation(event.target.checked)}
+                  data-testid="pre-approved-implementation-toggle"
+                  className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                />
+                <span>Pre-approved for implementation (review branch only)</span>
+              </label>
+            </div>
+            <div className="mt-2 grid gap-2 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
+              <input
+                type="text"
+                value={quickTaskTitle}
+                onChange={(event) => setQuickTaskTitle(event.target.value)}
+                disabled={quickTaskLaunching}
+                placeholder="Task title"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-indigo-500"
+              />
+              <input
+                type="text"
+                value={quickTaskInstructions}
+                onChange={(event) => setQuickTaskInstructions(event.target.value)}
+                disabled={quickTaskLaunching}
+                placeholder="Implementation instructions (runs on isolated review branch; release still requires separate approval)"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                disabled={quickTaskLaunching || !quickTaskTitle.trim() || !quickTaskInstructions.trim()}
+                data-testid="launch-review-branch-task-btn"
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-700"
+              >
+                {quickTaskLaunching ? 'Queueing…' : 'Queue Task'}
+              </button>
+            </div>
+            {quickTaskNotice && (
+              <p className="mt-2 text-[11px] font-semibold text-emerald-300" role="status">
+                {quickTaskNotice}
+              </p>
+            )}
+          </form>
+        </div>
+      </div>
 
       <div className="mx-auto grid w-full max-w-7xl flex-1 gap-4 p-3 sm:p-5 lg:grid-cols-[minmax(0,1fr)_300px]">
         <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">

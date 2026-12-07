@@ -1,4 +1,4 @@
-import { FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock3,
   DoorOpen,
+  Image as ImageIcon,
   Loader2,
   MapPin,
   MessageCircle,
@@ -26,13 +27,16 @@ import {
   ArrivalSession,
   closeArrivalSession,
   computeArrivalWindow,
+  deleteArrivalQuickReplyImage,
   getAdminArrivalSession,
+  getArrivalAssetUrl,
   getEmployeeAppConfig,
   listArrivalSessions,
   parseBookingSummaryParts,
   redactPhoneText,
   sendAdminArrivalMessage,
   updateArrivalQuickReplies,
+  uploadArrivalQuickReplyImage,
 } from './api';
 import {
   dismissArrivalPushNotification,
@@ -70,10 +74,12 @@ function normalizeQuickReplies(items?: ArrivalQuickReplyItem[]): ArrivalQuickRep
   if (Array.isArray(items)) {
     for (const item of items) {
       if (item && typeof item.slot === 'number' && item.slot >= 0 && item.slot < 6) {
+        const imageUrl = typeof item.imageUrl === 'string' ? item.imageUrl.trim() : '';
         bySlot.set(item.slot, {
           slot: item.slot,
           label: String(item.label || '').trim() || DEFAULT_ARRIVAL_QUICK_REPLIES[item.slot].label,
           message: String(item.message || '').trim() || DEFAULT_ARRIVAL_QUICK_REPLIES[item.slot].message,
+          ...(imageUrl ? { imageUrl } : {}),
         });
       }
     }
@@ -144,7 +150,9 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const [draftLabel, setDraftLabel] = useState('');
   const [draftMessage, setDraftMessage] = useState('');
+  const [draftImageUrl, setDraftImageUrl] = useState('');
   const [savingQuickReply, setSavingQuickReply] = useState(false);
+  const [uploadingQuickReplyImage, setUploadingQuickReplyImage] = useState(false);
   const [quickReplyError, setQuickReplyError] = useState('');
   const pressTimerRef = useRef<number | null>(null);
   const longPressedSlotRef = useRef<number | null>(null);
@@ -278,6 +286,8 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
       && (selected.canMessage ?? (selectedWindow.windowState === 'open')),
   );
 
+  const canSendQuickReply = Boolean(selected && canMessageSelected && selected.status === 'active');
+
   const [voiceCallActive, setVoiceCallActive] = useState(false);
 
   const canCallSelected = Boolean(
@@ -350,7 +360,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setSending(true);
     setError('');
     try {
-      await sendAdminArrivalMessage(selected.id, preset.message);
+      await sendAdminArrivalMessage(selected.id, preset.message, { quickReplySlot: preset.slot });
       if (!selected.acknowledgedAt) {
         await acknowledgeArrivalSession(selected.id);
         stopIncomingAlarm();
@@ -369,6 +379,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setEditingSlot(slot);
     setDraftLabel(item.label);
     setDraftMessage(item.message);
+    setDraftImageUrl(item.imageUrl || '');
     setQuickReplyError('');
   };
 
@@ -407,12 +418,16 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
       longPressedSlotRef.current = null;
       return;
     }
-    void sendQuickReply(preset);
+    if (canSendQuickReply) {
+      void sendQuickReply(preset);
+    } else {
+      openQuickReplyEditor(preset.slot);
+    }
   };
 
   const saveQuickReply = async (event: FormEvent) => {
     event.preventDefault();
-    if (editingSlot === null || savingQuickReply) return;
+    if (editingSlot === null || savingQuickReply || uploadingQuickReplyImage) return;
     const label = draftLabel.trim();
     const message = draftMessage.trim();
     if (!label || !message) {
@@ -423,7 +438,9 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setQuickReplyError('');
     try {
       const nextItems = quickReplies.map(item => (
-        item.slot === editingSlot ? { ...item, label, message } : item
+        item.slot === editingSlot
+          ? { slot: item.slot, label, message, ...(draftImageUrl ? { imageUrl: draftImageUrl } : {}) }
+          : item
       ));
       const updated = await updateArrivalQuickReplies(nextItems);
       setQuickReplies(normalizeQuickReplies(updated));
@@ -432,6 +449,64 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
       setQuickReplyError(err instanceof Error ? err.message : 'Could not save quick reply.');
     } finally {
       setSavingQuickReply(false);
+    }
+  };
+
+  const handleQuickReplyImageUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || editingSlot === null || uploadingQuickReplyImage || savingQuickReply) return;
+    setUploadingQuickReplyImage(true);
+    setQuickReplyError('');
+    try {
+      const bytes = await file.arrayBuffer();
+      const safeName = file.name?.trim() ? file.name : 'upload.jpg';
+      const materializedFile = new File([bytes], safeName, { type: file.type || 'image/jpeg' });
+      const res = await uploadArrivalQuickReplyImage(editingSlot, materializedFile);
+      if (Array.isArray(res?.arrivalQuickReplies)) {
+        const normalized = normalizeQuickReplies(res.arrivalQuickReplies);
+        setQuickReplies(normalized);
+        const updatedSlot = normalized.find(item => item.slot === editingSlot);
+        setDraftImageUrl(updatedSlot?.imageUrl || res?.imageUrl || '');
+      } else {
+        const nextImageUrl = typeof res?.imageUrl === 'string' ? res.imageUrl.trim() : '';
+        setQuickReplies(prev => prev.map(item => (
+          item.slot === editingSlot
+            ? { slot: item.slot, label: item.label, message: item.message, ...(nextImageUrl ? { imageUrl: nextImageUrl } : {}) }
+            : item
+        )));
+        setDraftImageUrl(nextImageUrl);
+      }
+    } catch (err) {
+      setQuickReplyError(err instanceof Error ? err.message : 'Could not upload quick-reply image.');
+    } finally {
+      setUploadingQuickReplyImage(false);
+      event.target.value = '';
+    }
+  };
+
+  const handleQuickReplyImageDelete = async () => {
+    if (editingSlot === null || uploadingQuickReplyImage || savingQuickReply) return;
+    setUploadingQuickReplyImage(true);
+    setQuickReplyError('');
+    try {
+      const res = await deleteArrivalQuickReplyImage(editingSlot);
+      if (Array.isArray(res?.arrivalQuickReplies)) {
+        const normalized = normalizeQuickReplies(res.arrivalQuickReplies);
+        setQuickReplies(normalized);
+        const updatedSlot = normalized.find(item => item.slot === editingSlot);
+        setDraftImageUrl(updatedSlot?.imageUrl || '');
+      } else {
+        setQuickReplies(prev => prev.map(item => (
+          item.slot === editingSlot
+            ? { slot: item.slot, label: item.label, message: item.message }
+            : item
+        )));
+        setDraftImageUrl('');
+      }
+    } catch (err) {
+      setQuickReplyError(err instanceof Error ? err.message : 'Could not remove quick-reply image.');
+    } finally {
+      setUploadingQuickReplyImage(false);
     }
   };
 
@@ -792,6 +867,13 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                             : 'rounded-bl-md bg-white text-slate-800'
                         }`}
                       >
+                        {Boolean(message.imageUrl?.trim()) && (
+                          <img
+                            src={getArrivalAssetUrl(message.imageUrl)}
+                            alt="Arrival attachment"
+                            className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
+                          />
+                        )}
                         {isEmployee ? redactPhoneText(message.text) : message.text}
                       </div>
                     </div>
@@ -823,36 +905,6 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                         <span>Send</span>
                       </button>
                     </form>
-
-                    {selected.status === 'active' && (
-                      <div className="min-w-0 bg-slate-50/70 p-0.5 pb-0 pt-0.5">
-                        <div className="grid min-w-0 grid-cols-3 gap-0.5">
-                          {quickReplies.slice(0, 6).map(preset => (
-                            <button
-                              key={preset.slot}
-                              type="button"
-                              disabled={sending || acknowledging}
-                              onPointerDown={event => startLongPress(event, preset.slot)}
-                              onPointerMove={handlePointerMove}
-                              onPointerUp={clearPressTimer}
-                              onPointerCancel={clearPressTimer}
-                              onPointerLeave={clearPressTimer}
-                              onContextMenu={event => {
-                                event.preventDefault();
-                                clearPressTimer();
-                                longPressedSlotRef.current = preset.slot;
-                                openQuickReplyEditor(preset.slot);
-                              }}
-                              onClick={() => handleQuickReplyClick(preset)}
-                              style={{ touchAction: 'manipulation', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
-                              className={`h-7 min-h-7 min-w-0 w-full select-none rounded-md border px-1 py-0.5 text-center text-[11px] font-black shadow-sm transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${QUICK_REPLY_COLOR_CLASSES[preset.slot] ?? ''}`}
-                            >
-                              <span className="block truncate">{preset.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 ) : (
                   <div className="border-t p-4 text-center text-xs font-bold text-slate-400">
@@ -866,6 +918,45 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               </>
             );
           })()}
+
+          <div className="min-w-0 border-t border-slate-200 bg-slate-50/70 p-0.5 pt-0.5">
+            {!canSendQuickReply && (
+              <div
+                data-testid="arrival-quick-replies-edit-hint"
+                className="px-1.5 py-0.5 text-center text-[10px] font-medium text-slate-500"
+              >
+                Quick Replies — tap any button to edit text &amp; image
+              </div>
+            )}
+            <div className="grid min-w-0 grid-cols-3 gap-0.5">
+              {quickReplies.slice(0, 6).map(preset => (
+                <button
+                  key={preset.slot}
+                  type="button"
+                  disabled={canSendQuickReply && (sending || acknowledging)}
+                  onPointerDown={event => startLongPress(event, preset.slot)}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={clearPressTimer}
+                  onPointerCancel={clearPressTimer}
+                  onPointerLeave={clearPressTimer}
+                  onContextMenu={event => {
+                    event.preventDefault();
+                    clearPressTimer();
+                    longPressedSlotRef.current = preset.slot;
+                    openQuickReplyEditor(preset.slot);
+                  }}
+                  onClick={() => handleQuickReplyClick(preset)}
+                  style={{ touchAction: 'manipulation', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+                  className={`h-7 min-h-7 min-w-0 w-full select-none rounded-md border px-1 py-0.5 text-center text-[11px] font-black shadow-sm transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${QUICK_REPLY_COLOR_CLASSES[preset.slot] ?? ''}`}
+                >
+                  <span className="flex items-center justify-center gap-1 truncate">
+                    {preset.imageUrl && <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                    <span className="truncate">{preset.label}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         </section>
       </div>
 
@@ -873,7 +964,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
           onClick={() => {
-            if (!savingQuickReply) setEditingSlot(null);
+            if (!savingQuickReply && !uploadingQuickReplyImage) setEditingSlot(null);
           }}
         >
           <form
@@ -885,7 +976,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               <h3 className="text-sm font-black text-slate-900">Edit Quick Reply Button</h3>
               <button
                 type="button"
-                disabled={savingQuickReply}
+                disabled={savingQuickReply || uploadingQuickReplyImage}
                 onClick={() => setEditingSlot(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Close"
@@ -932,12 +1023,64 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                   placeholder="Message sent to client via SMS & arrival chat…"
                 />
               </div>
+
+              <div>
+                <span className="mb-1 block text-xs font-black text-slate-700">
+                  Attachment Image (Optional)
+                </span>
+                <input
+                  id="arrival-quick-reply-image-input"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={savingQuickReply || uploadingQuickReplyImage}
+                  className="sr-only"
+                  onChange={handleQuickReplyImageUpload}
+                />
+                <div className="flex items-center gap-3">
+                  {draftImageUrl && (
+                    <img
+                      src={getArrivalAssetUrl(draftImageUrl)}
+                      alt="Quick reply attachment"
+                      className="w-20 h-20 aspect-square rounded-xl border border-slate-200 object-cover"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="arrival-quick-reply-image-input"
+                      data-testid="quick-reply-image-upload-btn"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 ${
+                        savingQuickReply || uploadingQuickReplyImage
+                          ? 'pointer-events-none opacity-50'
+                          : 'cursor-pointer'
+                      }`}
+                    >
+                      {uploadingQuickReplyImage ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ImageIcon className="h-3.5 w-3.5" />
+                      )}
+                      Upload Image
+                    </label>
+                    {draftImageUrl && (
+                      <button
+                        type="button"
+                        data-testid="quick-reply-image-delete-btn"
+                        disabled={savingQuickReply || uploadingQuickReplyImage}
+                        onClick={handleQuickReplyImageDelete}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                      >
+                        Remove Image
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="mt-4 flex items-center justify-end gap-2">
               <button
                 type="button"
-                disabled={savingQuickReply}
+                disabled={savingQuickReply || uploadingQuickReplyImage}
                 onClick={() => setEditingSlot(null)}
                 className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
               >
@@ -945,7 +1088,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               </button>
               <button
                 type="submit"
-                disabled={savingQuickReply || !draftLabel.trim() || !draftMessage.trim()}
+                disabled={savingQuickReply || uploadingQuickReplyImage || !draftLabel.trim() || !draftMessage.trim()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {savingQuickReply && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

@@ -436,6 +436,28 @@ class GoogleCalendarService:
             with self._bookings_cache_lock:
                 self._bookings_cache.clear()
 
+    @staticmethod
+    def _filter_future_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        tz_hobart = ZoneInfo("Australia/Hobart")
+        now_utc = datetime.now(timezone.utc)
+        filtered: List[Dict[str, Any]] = []
+        for event in events:
+            end_obj = event.get("end") or {}
+            end_raw = end_obj.get("dateTime") or end_obj.get("date")
+            if not end_raw or not isinstance(end_raw, str):
+                filtered.append(event)
+                continue
+            try:
+                b_end = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
+            except ValueError:
+                filtered.append(event)
+                continue
+            if b_end.tzinfo is None:
+                b_end = b_end.replace(tzinfo=tz_hobart)
+            if b_end.astimezone(timezone.utc) > now_utc:
+                filtered.append(event)
+        return filtered
+
     def list_bookings_events(
         self,
         include_past: bool = False,
@@ -451,6 +473,10 @@ class GoogleCalendarService:
                 cached = self._bookings_cache.get(cache_key)
                 if cached is not None and (now_ts - cached[0]) < 15.0:
                     return list(cached[1])
+                if not include_past:
+                    past_cached = self._bookings_cache.get((True, eff_calendar_id))
+                    if past_cached is not None and (now_ts - past_cached[0]) < 15.0 and len(past_cached[1]) < 250:
+                        return self._filter_future_events(past_cached[1])
                 inflight = self._bookings_inflight.get(cache_key)
                 if inflight is None:
                     inflight = {"event": threading.Event(), "result": None, "error": None}

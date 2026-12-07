@@ -829,3 +829,537 @@ def test_permanent_post_checkin_and_arrival_chat_toggle(phase2_env):
     )
     assert msg_off.status_code == 409
     assert "disabled" in msg_off.json()["detail"].lower()
+
+
+def test_list_arrival_sessions_batched_loading_and_expiry(phase2_env, monkeypatch):
+    TestingSession, _, admin_client, _, _ = phase2_env
+    now = datetime.utcnow()
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    start_soon = (datetime.now(tz_hobart) + timedelta(minutes=20)).replace(tzinfo=None)
+    end_soon = start_soon + timedelta(hours=1)
+
+    line_calls = []
+
+    def fake_load_line_services(account_key="primary"):
+        line_calls.append(account_key)
+        return [{"name": "Custom Service", "price": 420}]
+
+    monkeypatch.setattr(main, "load_line_services", fake_load_line_services)
+
+    with TestingSession() as db:
+        db.add(CalendarEvent(
+            id="bk-batch-1",
+            summary="Alex - Custom Service (Tori)",
+            customer_phone="+61411111111",
+            sms_account_key="primary",
+            start_time=start_soon,
+            end_time=end_soon,
+            status="scheduled",
+        ))
+        db.add(CalendarEvent(
+            id="bk-batch-2",
+            summary="Sam - Custom Service (Tori)",
+            customer_phone="+61422222222",
+            sms_account_key="primary",
+            start_time=start_soon + timedelta(hours=2),
+            end_time=end_soon + timedelta(hours=2),
+            status="scheduled",
+        ))
+        db.add(ArrivalSession(
+            id="sess-batch-1",
+            booking_id="bk-batch-1",
+            sms_account_key="primary",
+            invite_token_hash="hash-1",
+            status="active",
+            expires_at=now + timedelta(hours=1),
+            activated_at=now - timedelta(minutes=5),
+            last_activity_at=now,
+        ))
+        db.add(ArrivalSession(
+            id="sess-batch-2",
+            booking_id="bk-batch-2",
+            sms_account_key="primary",
+            invite_token_hash="hash-2",
+            status="invited",
+            expires_at=now + timedelta(hours=1),
+            last_activity_at=now - timedelta(minutes=1),
+        ))
+        db.add(ArrivalSession(
+            id="sess-batch-missing",
+            booking_id="bk-missing",
+            sms_account_key="primary",
+            invite_token_hash="hash-3",
+            status="invited",
+            expires_at=now + timedelta(hours=1),
+            last_activity_at=now - timedelta(minutes=2),
+        ))
+        db.add(ArrivalSession(
+            id="sess-batch-expired",
+            booking_id="bk-batch-2",
+            sms_account_key="primary",
+            invite_token_hash="hash-4",
+            status="invited",
+            expires_at=now - timedelta(minutes=5),
+            last_activity_at=now - timedelta(minutes=3),
+        ))
+        db.add(ArrivalCallSession(
+            id="call-older",
+            arrival_session_id="sess-batch-1",
+            caller="client",
+            offer_sdp="v=0\r\n",
+            status="connected",
+            created_at=now - timedelta(seconds=20),
+        ))
+        db.add(ArrivalCallSession(
+            id="call-newer",
+            arrival_session_id="sess-batch-1",
+            caller="client",
+            offer_sdp="v=0\r\n",
+            status="ringing",
+            created_at=now - timedelta(seconds=5),
+        ))
+        db.commit()
+
+    res = admin_client.get("/api/arrival/admin/sessions")
+    assert res.status_code == 200
+    by_id = {item["id"]: item for item in res.json()}
+
+    assert by_id["sess-batch-1"]["activeCall"]["id"] == "call-newer"
+    assert by_id["sess-batch-1"]["booking"]["amount"] == 420
+    assert by_id["sess-batch-2"]["activeCall"] is None
+    assert by_id["sess-batch-2"]["booking"]["amount"] == 420
+    assert by_id["sess-batch-missing"]["activeCall"] is None
+    assert by_id["sess-batch-missing"]["booking"]["summary"] == "Appointment"
+    assert by_id["sess-batch-expired"]["status"] == "expired"
+    assert line_calls == ["primary"]
+
+
+def test_list_bookings_events_reuses_include_past_cache():
+    from datetime import timezone
+    from backend.core.clients import GoogleCalendarService
+
+    svc = GoogleCalendarService(db_session_factory=lambda: None)
+    now_utc = datetime.now(timezone.utc)
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    tomorrow_date = (datetime.now(tz_hobart) + timedelta(days=2)).date().isoformat()
+
+    sample_items = [
+        {
+            "id": "ev-past",
+            "end": {"dateTime": (now_utc - timedelta(hours=2)).isoformat().replace("+00:00", "Z")},
+        },
+        {
+            "id": "ev-future-dt",
+            "end": {"dateTime": (now_utc + timedelta(hours=2)).isoformat().replace("+00:00", "Z")},
+        },
+        {
+            "id": "ev-future-allday",
+            "end": {"date": tomorrow_date},
+        },
+        {
+            "id": "ev-unparseable",
+            "end": {"dateTime": "not-a-timestamp"},
+        },
+    ]
+
+    api_calls = []
+
+    def fake_execute(fn):
+        api_calls.append(1)
+        return {"items": list(sample_items)}
+
+    svc.service = Mock()
+    svc._execute_calendar_call = fake_execute
+
+    all_events = svc.list_bookings_events(include_past=True, calendar_id="cal-test")
+    assert len(all_events) == 4
+    assert len(api_calls) == 1
+
+    future_events = svc.list_bookings_events(include_past=False, calendar_id="cal-test")
+    assert len(api_calls) == 1
+    assert [e["id"] for e in future_events] == ["ev-future-dt", "ev-future-allday", "ev-unparseable"]
+
+
+def test_parking_image_upload_public_serving_rbac_and_arrival_status(phase2_env):
+    TestingSession, tmp_path, admin_client, emp_client, public_client = phase2_env
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00\x01" + b"\x00" * 32
+    webp_bytes = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
+
+    # RBAC: unauthenticated -> 401, employee -> 403 on settings endpoints
+    assert public_client.get("/api/settings/parking-image").status_code == 401
+    assert (
+        public_client.post(
+            "/api/settings/parking-image",
+            files={"file": ("parking.png", png_bytes, "image/png")},
+        ).status_code
+        == 401
+    )
+    assert public_client.delete("/api/settings/parking-image").status_code == 401
+
+    assert emp_client.get("/api/settings/parking-image").status_code == 403
+    assert (
+        emp_client.post(
+            "/api/settings/parking-image",
+            files={"file": ("parking.png", png_bytes, "image/png")},
+        ).status_code
+        == 403
+    )
+    assert emp_client.delete("/api/settings/parking-image").status_code == 403
+
+    # Absent state: settings returns empty URL, public GET/HEAD returns 404, delete is idempotent 200
+    init_res = admin_client.get("/api/settings/parking-image")
+    assert init_res.status_code == 200
+    assert init_res.json() == {"parkingImageUrl": "", "hasParkingImage": False}
+
+    assert public_client.get("/api/public/parking-image").status_code == 404
+    assert public_client.head("/api/public/parking-image").status_code == 404
+    assert emp_client.get("/api/public/parking-image").status_code == 404
+
+    del_absent = admin_client.delete("/api/settings/parking-image")
+    assert del_absent.status_code == 200
+    assert del_absent.json() == {"status": "ok", "parkingImageUrl": "", "hasParkingImage": False}
+
+    # Create a booking and arrival invite to verify /api/arrival/status integration
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    start_dt = datetime.now(tz_hobart) + timedelta(minutes=15)
+    end_dt = start_dt + timedelta(hours=1)
+    invite_res = admin_client.post(
+        "/api/arrival/admin/bookings/bk-parking/invite",
+        json={
+            "summary": "Jordan - Massage (Tori)",
+            "customerPhone": "+61433000111",
+            "smsAccountKey": "primary",
+            "startTime": start_dt.isoformat(),
+            "endTime": end_dt.isoformat(),
+        },
+    )
+    assert invite_res.status_code == 200
+    invite_token = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[-1]
+
+    status_absent = public_client.post("/api/arrival/status", json={"inviteToken": invite_token})
+    assert status_absent.status_code == 200
+    assert status_absent.json()["parkingImageUrl"] == ""
+
+    # Validation: 415 for non-image/GIF, 413 for > 5 MB
+    assert (
+        admin_client.post(
+            "/api/settings/parking-image",
+            files={"file": ("fake.jpg", b"not-an-image", "image/jpeg")},
+        ).status_code
+        == 415
+    )
+    assert (
+        admin_client.post(
+            "/api/settings/parking-image",
+            files={"file": ("anim.gif", b"GIF89a" + b"\x00" * 20, "image/gif")},
+        ).status_code
+        == 415
+    )
+    oversized = b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024)
+    assert (
+        admin_client.post(
+            "/api/settings/parking-image",
+            files={"file": ("huge.png", oversized, "image/png")},
+        ).status_code
+        == 413
+    )
+
+    # Upload PNG with misleading filename -> stored as parking_image.png
+    up_png = admin_client.post(
+        "/api/settings/parking-image",
+        files={"file": ("misleading.txt", png_bytes, "text/plain")},
+    )
+    assert up_png.status_code == 200
+    png_body = up_png.json()
+    assert png_body["status"] == "ok"
+    assert png_body["hasParkingImage"] is True
+    assert png_body["parkingImageUrl"].startswith("/api/public/parking-image?v=")
+
+    png_path = tmp_path / "static" / "parking_image.png"
+    meta_path = tmp_path / "parking_image.json"
+    assert png_path.is_file()
+    assert png_path.read_bytes() == png_bytes
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["filename"] == "parking_image.png"
+    assert meta["mediaType"] == "image/png"
+    assert meta["updatedAt"]
+
+    # Public GET/HEAD & Employee GET return 200 with Cache-Control: no-store
+    pub_get = public_client.get("/api/public/parking-image")
+    assert pub_get.status_code == 200
+    assert pub_get.content == png_bytes
+    assert pub_get.headers["content-type"].startswith("image/png")
+    assert "no-store" in pub_get.headers.get("cache-control", "")
+
+    pub_head = public_client.head("/api/public/parking-image")
+    assert pub_head.status_code == 200
+    assert "no-store" in pub_head.headers.get("cache-control", "")
+
+    emp_get = emp_client.get("/api/public/parking-image")
+    assert emp_get.status_code == 200
+    assert emp_get.content == png_bytes
+
+    # GET /api/settings/parking-image and POST /api/arrival/status reflect the uploaded URL
+    assert admin_client.get("/api/settings/parking-image").json() == {
+        "parkingImageUrl": png_body["parkingImageUrl"],
+        "hasParkingImage": True,
+    }
+    status_present = public_client.post("/api/arrival/status", json={"inviteToken": invite_token})
+    assert status_present.status_code == 200
+    assert status_present.json()["parkingImageUrl"] == png_body["parkingImageUrl"]
+
+    # Upload JPEG -> unlinks stale PNG and stores parking_image.jpg
+    up_jpg = admin_client.post(
+        "/api/settings/parking-image",
+        files={"file": ("lot.jpg", jpeg_bytes, "image/jpeg")},
+    )
+    assert up_jpg.status_code == 200
+    assert not png_path.exists()
+    jpg_path = tmp_path / "static" / "parking_image.jpg"
+    assert jpg_path.is_file()
+    assert jpg_path.read_bytes() == jpeg_bytes
+
+    # Upload WebP -> unlinks stale JPEG and stores parking_image.webp
+    up_webp = admin_client.post(
+        "/api/settings/parking-image",
+        files={"file": ("lot.webp", webp_bytes, "image/webp")},
+    )
+    assert up_webp.status_code == 200
+    assert not jpg_path.exists()
+    webp_path = tmp_path / "static" / "parking_image.webp"
+    assert webp_path.is_file()
+    assert webp_path.read_bytes() == webp_bytes
+
+    # Delete removes image + metadata, restores 404 on public and "" on arrival status
+    del_res = admin_client.delete("/api/settings/parking-image")
+    assert del_res.status_code == 200
+    assert del_res.json() == {"status": "ok", "parkingImageUrl": "", "hasParkingImage": False}
+    assert not webp_path.exists()
+    assert not meta_path.exists()
+    assert public_client.get("/api/public/parking-image").status_code == 404
+    assert public_client.post("/api/arrival/status", json={"inviteToken": invite_token}).json()["parkingImageUrl"] == ""
+
+
+def test_quick_reply_image_upload_delete_rbac_and_public_serving(phase2_env):
+    TestingSession, tmp_path, admin_client, emp_client, public_client = phase2_env
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00\x01" + b"\x00" * 32
+
+    # Unauthenticated blocked (401)
+    assert (
+        public_client.post(
+            "/api/arrival/admin/quick-replies/0/image",
+            files={"file": ("slot0.png", png_bytes, "image/png")},
+        ).status_code
+        == 401
+    )
+    assert public_client.delete("/api/arrival/admin/quick-replies/0/image").status_code == 401
+
+    # Absent public GET/HEAD -> 404
+    assert public_client.get("/api/public/arrival-quick-reply-image/0").status_code == 404
+    assert public_client.head("/api/public/arrival-quick-reply-image/0").status_code == 404
+
+    # Slot out of range -> 422 (admin) / 403 (employee RBAC regex only allows 0-5)
+    assert (
+        admin_client.post(
+            "/api/arrival/admin/quick-replies/6/image",
+            files={"file": ("slot6.png", png_bytes, "image/png")},
+        ).status_code
+        == 422
+    )
+    assert (
+        emp_client.post(
+            "/api/arrival/admin/quick-replies/6/image",
+            files={"file": ("slot6.png", png_bytes, "image/png")},
+        ).status_code
+        == 403
+    )
+
+    # Validation: unsupported type (415) and oversized > 5 MB (413)
+    assert (
+        emp_client.post(
+            "/api/arrival/admin/quick-replies/0/image",
+            files={"file": ("bad.txt", b"not-an-image", "text/plain")},
+        ).status_code
+        == 415
+    )
+    assert (
+        emp_client.post(
+            "/api/arrival/admin/quick-replies/0/image",
+            files={"file": ("big.png", b"\x89PNG\r\n\x1a\n" + b"0" * (5 * 1024 * 1024 + 1), "image/png")},
+        ).status_code
+        == 413
+    )
+
+    # Employee allowed to upload image for slot 2
+    up_res = emp_client.post(
+        "/api/arrival/admin/quick-replies/2/image",
+        files={"file": ("door.png", png_bytes, "image/png")},
+    )
+    assert up_res.status_code == 200
+    up_body = up_res.json()
+    assert up_body["status"] == "ok"
+    assert up_body["slot"] == 2
+    assert up_body["imageUrl"].startswith("/api/public/arrival-quick-reply-image/2?v=")
+    assert up_body["arrivalQuickReplies"][2]["imageUrl"] == up_body["imageUrl"]
+    assert "imageUrl" not in up_body["arrivalQuickReplies"][0]
+
+    # GET /api/employee/app-config reflects hydrated imageUrl only for slot 2
+    cfg_res = emp_client.get("/api/employee/app-config")
+    assert cfg_res.status_code == 200
+    replies = cfg_res.json()["arrivalQuickReplies"]
+    assert replies[2]["imageUrl"] == up_body["imageUrl"]
+    assert "imageUrl" not in replies[0]
+
+    # config_updated SSE event emitted
+    with TestingSession() as db:
+        ev = (
+            db.query(EmployeeAppEvent)
+            .filter(EmployeeAppEvent.event_type == "config_updated")
+            .order_by(EmployeeAppEvent.id.desc())
+            .first()
+        )
+        assert ev is not None
+
+    # Public GET/HEAD and employee GET return 200 with Cache-Control: no-store
+    pub_get = public_client.get("/api/public/arrival-quick-reply-image/2")
+    assert pub_get.status_code == 200
+    assert pub_get.content == png_bytes
+    assert "no-store" in pub_get.headers.get("cache-control", "")
+
+    pub_head = public_client.head("/api/public/arrival-quick-reply-image/2")
+    assert pub_head.status_code == 200
+    assert "no-store" in pub_head.headers.get("cache-control", "")
+
+    assert emp_client.get("/api/public/arrival-quick-reply-image/2").status_code == 200
+
+    # Replace with JPEG -> removes stale PNG
+    rep_res = admin_client.post(
+        "/api/arrival/admin/quick-replies/2/image",
+        files={"file": ("door.jpg", jpeg_bytes, "image/jpeg")},
+    )
+    assert rep_res.status_code == 200
+    assert not (tmp_path / "static" / "quick_reply_2.png").exists()
+    assert (tmp_path / "static" / "quick_reply_2.jpg").read_bytes() == jpeg_bytes
+
+    # Employee allowed to delete (idempotent 200)
+    del_res = emp_client.delete("/api/arrival/admin/quick-replies/2/image")
+    assert del_res.status_code == 200
+    del_body = del_res.json()
+    assert del_body["status"] == "ok"
+    assert del_body["slot"] == 2
+    assert del_body["imageUrl"] == ""
+    assert "imageUrl" not in del_body["arrivalQuickReplies"][2]
+    assert public_client.get("/api/public/arrival-quick-reply-image/2").status_code == 404
+
+    del_again = emp_client.delete("/api/arrival/admin/quick-replies/2/image")
+    assert del_again.status_code == 200
+
+
+def test_arrival_chat_quick_reply_mms_fail_closed_and_snapshot(phase2_env, monkeypatch):
+    TestingSession, tmp_path, admin_client, emp_client, public_client = phase2_env
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    start_dt = datetime.now(tz_hobart) + timedelta(minutes=15)
+    end_dt = start_dt + timedelta(hours=1)
+
+    invite_res = admin_client.post(
+        "/api/arrival/admin/bookings/bk-mms/invite",
+        json={
+            "summary": "Alex - Massage (Tori)",
+            "customerPhone": "+61433888999",
+            "smsAccountKey": "primary",
+            "startTime": start_dt.isoformat(),
+            "endTime": end_dt.isoformat(),
+        },
+    )
+    assert invite_res.status_code == 200
+    token = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+    sess_id = invite_res.json()["session"]["id"]
+
+    assert public_client.post("/api/arrival/activate", json={"inviteToken": token}).status_code == 200
+
+    # Upload image for quick-reply slot 1
+    up_res = emp_client.post(
+        "/api/arrival/admin/quick-replies/1/image",
+        files={"file": ("entry.png", png_bytes, "image/png")},
+    )
+    assert up_res.status_code == 200
+
+    # 1. Fail-closed: send_mms returns error -> 502, NO DB message, NO orphan snapshot
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_mms",
+        lambda *_a, **_kw: {"status": "error", "provider": "android_gateway", "code": 502, "detail": "MMS failed +61433888999"},
+    )
+    fail_res = emp_client.post(
+        f"/api/arrival/admin/sessions/{sess_id}/messages",
+        json={"text": "Use side gate", "quickReplySlot": 1},
+    )
+    assert fail_res.status_code == 502
+    assert "+61433888999" not in fail_res.json()["detail"]
+
+    with TestingSession() as db:
+        provider_texts = [
+            row.text
+            for row in db.query(ArrivalChatMessage)
+            .filter(ArrivalChatMessage.session_id == sess_id, ArrivalChatMessage.sender == "provider")
+            .all()
+        ]
+        assert "Use side gate" not in provider_texts
+    chat_dir = tmp_path / "static" / "arrival_chat"
+    assert not chat_dir.exists() or list(chat_dir.iterdir()) == []
+
+    # 2. Success: send_mms succeeds -> persists snapshot, sets imageUrl, serves publicly even after slot deletion
+    sent_mms = []
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_mms",
+        lambda phone, text, attachments, **kw: sent_mms.append((phone, text, attachments)) or {"status": "success", "provider": "android_gateway"},
+    )
+    ok_res = emp_client.post(
+        f"/api/arrival/admin/sessions/{sess_id}/messages",
+        json={"text": "Use side gate", "quickReplySlot": 1},
+    )
+    assert ok_res.status_code == 200
+    msg_body = ok_res.json()["message"]
+    msg_id = msg_body["id"]
+    expected_url = f"/api/public/arrival-chat-image/{msg_id}"
+    assert msg_body["imageUrl"] == expected_url
+    assert len(sent_mms) == 1
+    assert sent_mms[0][0] == "+61433888999"
+    assert sent_mms[0][1] == "Use side gate"
+    assert sent_mms[0][2][0]["contentType"] == "image/png"
+    assert sent_mms[0][2][0]["name"] == "quick_reply_1.png"
+
+    # Delete quick-reply slot 1 image; immutable chat snapshot must remain intact
+    assert emp_client.delete("/api/arrival/admin/quick-replies/1/image").status_code == 200
+
+    pub_chat_img = public_client.get(expected_url)
+    assert pub_chat_img.status_code == 200
+    assert pub_chat_img.content == png_bytes
+    assert "no-store" in pub_chat_img.headers.get("cache-control", "")
+    assert public_client.head(expected_url).status_code == 200
+    assert emp_client.get(expected_url).status_code == 200
+    assert public_client.get("/api/public/arrival-chat-image/00000000-0000-0000-0000-000000000000").status_code == 404
+
+    # 3. Slot without image falls back to send_sms and empty imageUrl
+    sent_sms = []
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda phone, text, **kw: sent_sms.append((phone, text)) or {"status": "success", "provider": "android_gateway"},
+    )
+    plain_res = emp_client.post(
+        f"/api/arrival/admin/sessions/{sess_id}/messages",
+        json={"text": "Almost ready", "quickReplySlot": 0},
+    )
+    assert plain_res.status_code == 200
+    assert plain_res.json()["message"]["imageUrl"] == ""
+    assert len(sent_sms) == 1
+
+

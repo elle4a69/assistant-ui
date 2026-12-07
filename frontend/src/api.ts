@@ -65,7 +65,69 @@ export function getProviderAvatarUrl(pathOrUrl?: string): string {
   return `${API_BASE}${normalizedPath}`;
 }
 
+export function getParkingImageUrl(pathOrUrl?: string): string {
+  const target = pathOrUrl?.trim();
+  if (!target) {
+    return '';
+  }
+  if (/^https?:\/\//i.test(target)) {
+    return target;
+  }
+  const normalizedPath = target.startsWith('/') ? target : `/${target}`;
+  return `${API_BASE}${normalizedPath}`;
+}
 
+export function getArrivalAssetUrl(pathOrUrl?: string): string {
+  const target = pathOrUrl?.trim();
+  if (!target) {
+    return '';
+  }
+  if (/^https?:\/\//i.test(target)) {
+    return target;
+  }
+  const normalizedPath = target.startsWith('/') ? target : `/${target}`;
+  return `${API_BASE}${normalizedPath}`;
+}
+
+
+
+export function extractApiErrorMessage(payload: unknown, fallback: string): string {
+  const detail =
+    payload && typeof payload === 'object' && 'detail' in payload
+      ? (payload as { detail?: unknown }).detail
+      : undefined;
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const record = item as { msg?: unknown; message?: unknown };
+          if (typeof record.msg === 'string' && record.msg.trim()) return record.msg.trim();
+          if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+        }
+        return '';
+      })
+      .filter((msg) => msg.length > 0);
+    if (messages.length > 0) {
+      return messages.join('; ');
+    }
+    return fallback;
+  }
+  if (detail && typeof detail === 'object') {
+    const record = detail as { msg?: unknown; message?: unknown };
+    if (typeof record.msg === 'string' && record.msg.trim()) return record.msg;
+    if (typeof record.message === 'string' && record.message.trim()) return record.message;
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
@@ -605,6 +667,7 @@ export interface ArrivalMessage {
   id: string;
   sender: 'client' | 'provider' | 'system';
   text: string;
+  imageUrl?: string;
   createdAt: string;
 }
 
@@ -1229,9 +1292,11 @@ export async function sendCustomerSms(
 
 
 
-export async function listBookings(options: { includePast?: boolean } = {}): Promise<CalendarBooking[]> {
+export async function listBookings(options: { includePast?: boolean; signal?: AbortSignal } = {}): Promise<CalendarBooking[]> {
   const query = options.includePast ? '?includePast=true' : '';
-  const response = await apiFetch(`${API_BASE}/api/calendar/bookings${query}`);
+  const response = await apiFetch(`${API_BASE}/api/calendar/bookings${query}`, {
+    signal: options.signal,
+  });
   if (!response.ok) {
     throw new Error(`Failed to list calendar bookings: ${response.statusText}`);
   }
@@ -1557,13 +1622,14 @@ export interface ArrivalInviteStatusResponse {
   arrivalAddress?: string;
   arrivalParkingInstructions?: string;
   arrivalGoogleMapsUrl?: string;
+  parkingImageUrl?: string;
   arrivalWelcomeMessage?: string;
   booking: ArrivalClientBookingSummary | null;
   session: ArrivalSession | null;
   activeCall: ArrivalVoiceCallState | null;
 }
 
-function normalizeArrivalStatusResponse(raw: Record<string, any>): ArrivalInviteStatusResponse {
+export function normalizeArrivalStatusResponse(raw: Record<string, any>): ArrivalInviteStatusResponse {
   const canSelfManage = Boolean(raw.canSelfManage ?? raw.canModifyBooking);
   const windowState = (raw.windowState ?? (raw.active ? 'open' : 'open')) as ArrivalWindowState;
   return {
@@ -1593,6 +1659,7 @@ function normalizeArrivalStatusResponse(raw: Record<string, any>): ArrivalInvite
     arrivalAddress: String(raw.arrivalAddress ?? ''),
     arrivalParkingInstructions: String(raw.arrivalParkingInstructions ?? ''),
     arrivalGoogleMapsUrl: String(raw.arrivalGoogleMapsUrl ?? ''),
+    parkingImageUrl: String(raw.parkingImageUrl ?? ''),
     arrivalWelcomeMessage:
       raw.arrivalWelcomeMessage === undefined || raw.arrivalWelcomeMessage === null
         ? DEFAULT_ARRIVAL_WELCOME_MESSAGE
@@ -1781,7 +1848,10 @@ export async function sendClientArrivalMessage(sessionId: string, token: string,
 
   });
 
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail || 'Message failed to send.');
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Message failed to send.'));
+  }
 
 }
 
@@ -1811,15 +1881,27 @@ export async function getAdminArrivalSession(sessionId: string): Promise<Arrival
 
 
 
-export async function sendAdminArrivalMessage(sessionId: string, text: string): Promise<void> {
+export async function sendAdminArrivalMessage(
+  sessionId: string,
+  text: string,
+  options?: { quickReplySlot?: number },
+): Promise<void> {
 
   const response = await apiFetch(`${API_BASE}/api/arrival/admin/sessions/${encodeURIComponent(sessionId)}/messages`, {
 
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text,
+      ...(options?.quickReplySlot !== undefined ? { quickReplySlot: options.quickReplySlot } : {}),
+    }),
 
   });
 
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail || 'Message failed to send.');
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Message failed to send.'));
+  }
 
 }
 
@@ -1840,7 +1922,7 @@ export async function acknowledgeArrivalSession(
   );
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail || 'Could not acknowledge arrival.');
+    throw new Error(extractApiErrorMessage(payload, 'Could not acknowledge arrival.'));
   }
   return response.json();
 }
@@ -1849,6 +1931,43 @@ export interface ArrivalQuickReplyItem {
   slot: number;
   label: string;
   message: string;
+  imageUrl?: string;
+}
+
+export interface ArrivalQuickReplyImageResponse {
+  slot?: number;
+  imageUrl?: string;
+  arrivalQuickReplies?: ArrivalQuickReplyItem[];
+}
+
+export async function uploadArrivalQuickReplyImage(
+  slot: number,
+  file: File,
+): Promise<ArrivalQuickReplyImageResponse> {
+  const formData = new FormData();
+  formData.append('file', file, file.name?.trim() ? file.name : 'upload.jpg');
+  const response = await apiFetch(`${API_BASE}/api/arrival/admin/quick-replies/${slot}/image`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Could not upload quick-reply image.'));
+  }
+  return response.json();
+}
+
+export async function deleteArrivalQuickReplyImage(
+  slot: number,
+): Promise<ArrivalQuickReplyImageResponse> {
+  const response = await apiFetch(`${API_BASE}/api/arrival/admin/quick-replies/${slot}/image`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Could not remove quick-reply image.'));
+  }
+  return response.json();
 }
 
 export async function updateArrivalQuickReplies(
@@ -3095,7 +3214,7 @@ export interface ProviderAvatarResponse {
 
 export async function uploadProviderAvatar(file: File): Promise<ProviderAvatarResponse> {
   const formData = new FormData();
-  formData.append('file', file);
+  formData.append('file', file, file.name?.trim() ? file.name : 'upload.jpg');
 
   const response = await apiFetch(`${API_BASE}/api/settings/provider-avatar`, {
     method: 'POST',
@@ -3103,7 +3222,7 @@ export async function uploadProviderAvatar(file: File): Promise<ProviderAvatarRe
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail || `Failed to upload provider photo: ${response.statusText}`);
+    throw new Error(extractApiErrorMessage(payload, `Failed to upload provider photo: ${response.statusText}`));
   }
   return response.json();
 }
@@ -3115,6 +3234,49 @@ export async function deleteProviderAvatar(): Promise<ProviderAvatarResponse> {
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.detail || `Failed to reset provider photo: ${response.statusText}`);
+  }
+  return response.json();
+}
+
+export interface ParkingImageResponse {
+  status?: string;
+  parkingImageUrl: string;
+  hasParkingImage: boolean;
+}
+
+export async function getParkingImageSettings(): Promise<ParkingImageResponse> {
+  const response = await apiFetch(`${API_BASE}/api/settings/parking-image`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.detail || `Failed to load parking image settings: ${response.statusText}`);
+  }
+  return response.json();
+}
+
+export async function uploadParkingImage(file: File): Promise<ParkingImageResponse> {
+  const formData = new FormData();
+  formData.append('file', file, file.name?.trim() ? file.name : 'upload.jpg');
+
+  const response = await apiFetch(`${API_BASE}/api/settings/parking-image`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to upload parking image: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function deleteParkingImage(): Promise<ParkingImageResponse> {
+  const response = await apiFetch(`${API_BASE}/api/settings/parking-image`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to remove parking image: ${response.statusText}`));
   }
   return response.json();
 }
@@ -3543,9 +3705,9 @@ export interface WorkingHourEntry {
 
 
 
-export async function getWorkingHours(): Promise<WorkingHourEntry[]> {
+export async function getWorkingHours(init?: RequestInit): Promise<WorkingHourEntry[]> {
 
-  const response = await apiFetch(`${API_BASE}/api/settings/working-hours`);
+  const response = await apiFetch(`${API_BASE}/api/settings/working-hours`, init);
 
   if (!response.ok) throw new Error(`Failed to fetch working hours: ${response.statusText}`);
 
@@ -3710,6 +3872,7 @@ export interface EmployeeAppSettings {
   arrivalAddress?: string;
   arrivalParkingInstructions?: string;
   arrivalGoogleMapsUrl?: string;
+  parkingImageUrl?: string;
   arrivalWelcomeMessage?: string;
   configVersion?: number;
 }
@@ -3741,6 +3904,7 @@ function normalizeEmployeeAppSettings(raw: Record<string, any>): EmployeeAppSett
     arrivalAddress: String(raw.arrivalAddress ?? ''),
     arrivalParkingInstructions: String(raw.arrivalParkingInstructions ?? ''),
     arrivalGoogleMapsUrl: String(raw.arrivalGoogleMapsUrl ?? ''),
+    parkingImageUrl: String(raw.parkingImageUrl ?? ''),
     arrivalWelcomeMessage:
       raw.arrivalWelcomeMessage === undefined || raw.arrivalWelcomeMessage === null
         ? DEFAULT_ARRIVAL_WELCOME_MESSAGE
@@ -4265,36 +4429,31 @@ export async function getOperationsChatMessages(): Promise<{ messages: Operation
 
 
 
-export async function sendOperationsChatMessage(message: string): Promise<{
-
+export async function sendOperationsChatMessage(
+  message: string,
+  options?: { preApprovedForImplementation?: boolean },
+): Promise<{
   userMessage: OperationsChatMessage;
-
   assistantMessage: OperationsChatMessage;
-
   capabilities: OperationsChatCapabilities;
-
 }> {
-
   const response = await apiFetch(`${API_BASE}/api/settings/operations-chat/messages`, {
-
     method: 'POST',
-
     headers: { 'Content-Type': 'application/json' },
-
-    body: JSON.stringify({ message }),
-
+    body: JSON.stringify({
+      message,
+      ...(options?.preApprovedForImplementation !== undefined
+        ? { preApprovedForImplementation: options.preApprovedForImplementation }
+        : {}),
+    }),
   });
 
   if (!response.ok) {
-
     const payload = await response.json().catch(() => null);
-
     throw new Error(payload?.detail || `Operations AI could not answer: ${response.statusText}`);
-
   }
 
   return response.json();
-
 }
 
 
@@ -4436,27 +4595,181 @@ export interface AgentConsoleRun {
 
 
 export async function listAgentConsoleRuns(limit = 12): Promise<{
-
   enabled: boolean;
-
   runs: AgentConsoleRun[];
-
 }> {
-
   const response = await apiFetch(`${API_BASE}/api/settings/agent-console/runs?limit=${Math.max(1, Math.min(50, limit))}`, {
-
     cache: 'no-store',
-
   });
 
   if (!response.ok) {
-
     const payload = await response.json().catch(() => null);
-
     throw new Error(payload?.detail || `Could not load Operations Console runs: ${response.statusText}`);
-
   }
 
   return response.json();
+}
 
+export type CodingTaskLifecycleState =
+  | 'queued'
+  | 'claimed'
+  | 'running'
+  | 'test_failed'
+  | 'review_ready'
+  | 'stale'
+  | 'deployment_awaiting_approval'
+  | 'deploying'
+  | 'deployed'
+  | 'failed'
+  | 'cancelled'
+  | 'completed_no_changes';
+
+export interface CodingTaskVerification {
+  passed?: boolean;
+  summary?: string;
+  testsRun?: number;
+  testsPassed?: number;
+  testsFailed?: number;
+  [key: string]: unknown;
+}
+
+export interface CodingTask {
+  id: string;
+  title: string;
+  instructions: string;
+  conflictKey: string | null;
+  lifecycleState: CodingTaskLifecycleState;
+  createdBy: string | null;
+  createdAt: string;
+  workerClaimedAt: string | null;
+  workerRunUrl: string | null;
+  branch: string | null;
+  baseSha: string | null;
+  commitSha: string | null;
+  verification: CodingTaskVerification | string | null;
+  reviewApprovedBy: string | null;
+  reviewApprovedAt: string | null;
+  deploymentActionId: string | null;
+  deploymentConfirmationPhrase: string | null;
+  deploymentApprovedBy: string | null;
+  deploymentApprovedAt: string | null;
+  finalDeploymentStatus: string | null;
+  healthUrl: string | null;
+  preApprovedForImplementation: boolean;
+  error: string | null;
+  finishedAt: string | null;
+}
+
+export interface OperationsNotification {
+  id: string;
+  taskId: string | null;
+  eventType: string;
+  title: string;
+  message: string;
+  severity: 'info' | 'success' | 'warning' | 'error' | string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export async function listCodingTasks(): Promise<CodingTask[]> {
+  const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load coding tasks: ${response.statusText}`));
+  }
+  const data = await response.json();
+  return Array.isArray(data) ? data : (data?.tasks ?? []);
+}
+
+export async function createCodingTask(input: {
+  title: string;
+  instructions: string;
+  acceptanceTest?: string;
+  conflictKey?: string;
+  preApprovedForImplementation?: boolean;
+}): Promise<{ status: string; task?: CodingTask }> {
+  const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to create coding task: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function proposeCodingTaskRelease(taskId: string): Promise<{ status: string; task?: CodingTask }> {
+  const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks/${encodeURIComponent(taskId)}/propose-release`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to propose release: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function approveCodingTaskDeployment(
+  taskId: string,
+  confirmation: string,
+): Promise<{ status: string; task?: CodingTask }> {
+  const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks/${encodeURIComponent(taskId)}/deploy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmation }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to approve deployment: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function requeueCodingTask(taskId: string): Promise<{ status: string; task?: CodingTask }> {
+  const response = await apiFetch(`${API_BASE}/api/settings/coding-tasks/${encodeURIComponent(taskId)}/requeue`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to requeue coding task: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function listOperationsNotifications(): Promise<{
+  notifications: OperationsNotification[];
+  unreadCount: number;
+}> {
+  const response = await apiFetch(`${API_BASE}/api/settings/operations-notifications`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load notifications: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function markOperationsNotificationRead(id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/api/settings/operations-notifications/${encodeURIComponent(id)}/read`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to mark notification read: ${response.statusText}`));
+  }
+}
+
+export async function markAllOperationsNotificationsRead(): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/api/settings/operations-notifications/read-all`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to mark all notifications read: ${response.statusText}`));
+  }
 }

@@ -139,6 +139,10 @@ def ensure_additive_schema(target_engine=None) -> None:
                     if col_name not in cal_cols:
                         conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
                 conn.commit()
+            chat_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(arrival_chat_messages)").fetchall()}
+            if chat_cols and "image_url" not in chat_cols:
+                conn.exec_driver_sql('ALTER TABLE arrival_chat_messages ADD COLUMN "image_url" VARCHAR')
+                conn.commit()
     except Exception:
         pass
 

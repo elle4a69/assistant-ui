@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -10,7 +11,8 @@ from urllib.parse import quote_plus
 import uuid
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, Path, Request, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -44,6 +46,7 @@ try:
         ArrivalMessageInput,
         ArrivalRescheduleInput,
         ArrivalTokenInput,
+        ProviderArrivalMessageInput,
         WebRtcIceInput,
         WebRtcSignalAnswerInput,
         WebRtcSignalOfferInput,
@@ -99,6 +102,18 @@ try:
         redact_phone_numbers,
         save_arrival_quick_replies,
     )
+    from backend.services.media_asset_service import (
+        MAX_IMAGE_ASSET_BYTES,
+        ImageTooLargeError,
+        UnsupportedImageError,
+        delete_quick_reply_image,
+        get_arrival_chat_image_state,
+        get_parking_image_state,
+        get_quick_reply_image_state,
+        read_quick_reply_image_bytes,
+        save_arrival_chat_image,
+        save_quick_reply_image,
+    )
 except ImportError:
     from core.config import AUTH_COOKIE_NAME, BOOKING_REMINDER_LOCK, DAY_NAMES
     from core.database import get_db
@@ -129,6 +144,7 @@ except ImportError:
         ArrivalMessageInput,
         ArrivalRescheduleInput,
         ArrivalTokenInput,
+        ProviderArrivalMessageInput,
         WebRtcIceInput,
         WebRtcSignalAnswerInput,
         WebRtcSignalOfferInput,
@@ -183,6 +199,18 @@ except ImportError:
         publish_employee_event,
         redact_phone_numbers,
         save_arrival_quick_replies,
+    )
+    from services.media_asset_service import (
+        MAX_IMAGE_ASSET_BYTES,
+        ImageTooLargeError,
+        UnsupportedImageError,
+        delete_quick_reply_image,
+        get_arrival_chat_image_state,
+        get_parking_image_state,
+        get_quick_reply_image_state,
+        read_quick_reply_image_bytes,
+        save_arrival_chat_image,
+        save_quick_reply_image,
     )
 
 router = APIRouter()
@@ -471,6 +499,7 @@ def _build_client_status_payload(
         "arrivalParkingInstructions": arrival_parking,
         "arrivalGoogleMapsUrl": arrival_maps_url,
         "arrivalWelcomeMessage": arrival_welcome,
+        "parkingImageUrl": get_parking_image_state()["url"],
         "webrtcIceServers": build_webrtc_ice_servers(cfg) if win["canVoiceCall"] else [],
         "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
         "sessionId": session.id if expose_session else None,
@@ -1026,23 +1055,7 @@ def send_client_arrival_message(
     return {"message": _arrival_messages(db, session.id, scrub_phones=True)[-1]}
 
 
-@router.put("/api/arrival/admin/quick-replies")
-def update_arrival_quick_replies(payload: Any = Body(...)):
-    """Validate and persist the 6 arrival quick-reply buttons (employee-safe endpoint)."""
-    if isinstance(payload, dict):
-        if "arrivalQuickReplies" not in payload:
-            raise HTTPException(status_code=422, detail="Missing 'arrivalQuickReplies' field.")
-        raw_items = payload["arrivalQuickReplies"]
-    elif isinstance(payload, list):
-        raw_items = payload
-    else:
-        raise HTTPException(status_code=422, detail="Payload must be a list or an object with 'arrivalQuickReplies'.")
-
-    try:
-        saved_items = save_arrival_quick_replies(raw_items)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
+def _publish_config_updated_event() -> Dict[str, Any]:
     cfg = load_employee_app_config()
     publish_employee_event(
         event_type="config_updated",
@@ -1060,23 +1073,155 @@ def update_arrival_quick_replies(payload: Any = Body(...)):
             "frontendBuildId": compute_frontend_build_id(),
         },
     )
+    return cfg
+
+
+@router.put("/api/arrival/admin/quick-replies")
+def update_arrival_quick_replies(payload: Any = Body(...)):
+    """Validate and persist the 6 arrival quick-reply buttons (employee-safe endpoint)."""
+    if isinstance(payload, dict):
+        if "arrivalQuickReplies" not in payload:
+            raise HTTPException(status_code=422, detail="Missing 'arrivalQuickReplies' field.")
+        raw_items = payload["arrivalQuickReplies"]
+    elif isinstance(payload, list):
+        raw_items = payload
+    else:
+        raise HTTPException(status_code=422, detail="Payload must be a list or an object with 'arrivalQuickReplies'.")
+
+    try:
+        saved_items = save_arrival_quick_replies(raw_items)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _publish_config_updated_event()
     return {"status": "ok", "arrivalQuickReplies": saved_items}
+
+
+@router.post("/api/arrival/admin/quick-replies/{slot}/image")
+async def upload_arrival_quick_reply_image(
+    slot: int = Path(..., ge=0, le=5),
+    file: UploadFile = File(...),
+):
+    """Upload or replace the image attached to a quick-reply slot (employee-safe endpoint)."""
+    data = await file.read(MAX_IMAGE_ASSET_BYTES + 1)
+    await file.close()
+    try:
+        state = save_quick_reply_image(slot, data)
+    except ImageTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except UnsupportedImageError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save quick-reply image metadata.") from exc
+
+    cfg = _publish_config_updated_event()
+    return {
+        "status": "ok",
+        "slot": slot,
+        "imageUrl": state["url"],
+        "arrivalQuickReplies": cfg["arrivalQuickReplies"],
+    }
+
+
+@router.delete("/api/arrival/admin/quick-replies/{slot}/image")
+def delete_arrival_quick_reply_image(slot: int = Path(..., ge=0, le=5)):
+    """Idempotently delete the image attached to a quick-reply slot (employee-safe endpoint)."""
+    delete_quick_reply_image(slot)
+    cfg = _publish_config_updated_event()
+    return {
+        "status": "ok",
+        "slot": slot,
+        "imageUrl": "",
+        "arrivalQuickReplies": cfg["arrivalQuickReplies"],
+    }
+
+
+@router.api_route("/api/public/arrival-quick-reply-image/{slot}", methods=["GET", "HEAD"])
+def get_public_arrival_quick_reply_image(slot: int = Path(..., ge=0, le=5)):
+    """Serve the image for a quick-reply slot publicly with Cache-Control: no-store."""
+    state = get_quick_reply_image_state(slot)
+    file_path = state.get("filePath")
+    if state.get("hasImage") and file_path:
+        return FileResponse(
+            file_path,
+            media_type=state.get("mediaType"),
+            headers={"Cache-Control": "no-store"},
+        )
+    raise HTTPException(status_code=404, detail="Quick-reply image not found")
+
+
+@router.api_route("/api/public/arrival-chat-image/{message_id}", methods=["GET", "HEAD"])
+def get_public_arrival_chat_image(message_id: str):
+    """Serve an immutable arrival chat message image snapshot publicly with Cache-Control: no-store."""
+    try:
+        state = get_arrival_chat_image_state(message_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Arrival chat image not found") from exc
+    file_path = state.get("filePath")
+    if state.get("hasImage") and file_path:
+        return FileResponse(
+            file_path,
+            media_type=state.get("mediaType"),
+            headers={"Cache-Control": "no-store"},
+        )
+    raise HTTPException(status_code=404, detail="Arrival chat image not found")
 
 
 @router.get("/api/arrival/admin/sessions")
 def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
     viewer = _viewer_role_from_request(request)
     now = datetime.utcnow()
-    db.query(ArrivalSession).filter(
+    expired_count = db.query(ArrivalSession).filter(
         ArrivalSession.expires_at <= now,
         ArrivalSession.status.in_(["invited", "active"]),
     ).update({
         ArrivalSession.status: "expired",
         ArrivalSession.next_alert_at: None,
     }, synchronize_session=False)
-    db.commit()
+    if expired_count > 0:
+        db.commit()
+    expire_stale_arrival_calls(db)
+    cfg = load_employee_app_config()
+    line_services_cache: Dict[str, List[Dict[str, Any]]] = {}
     sessions = db.query(ArrivalSession).order_by(ArrivalSession.last_activity_at.desc()).limit(100).all()
-    return [_arrival_payload(db, session, include_messages=False, viewer_role=viewer) for session in sessions]
+    if not sessions:
+        return []
+    booking_ids = [s.booking_id for s in sessions if s.booking_id]
+    bookings_by_id: Dict[str, CalendarEvent] = {}
+    if booking_ids:
+        bookings_by_id = {
+            b.id: b
+            for b in db.query(CalendarEvent).filter(CalendarEvent.id.in_(booking_ids)).all()
+        }
+    session_ids = [s.id for s in sessions]
+    calls_by_session_id: Dict[str, ArrivalCallSession] = {}
+    if session_ids:
+        active_calls = (
+            db.query(ArrivalCallSession)
+            .filter(
+                ArrivalCallSession.arrival_session_id.in_(session_ids),
+                ArrivalCallSession.status.in_(["ringing", "connected"]),
+            )
+            .order_by(ArrivalCallSession.created_at.desc())
+            .all()
+        )
+        for call in active_calls:
+            calls_by_session_id.setdefault(call.arrival_session_id, call)
+    return [
+        _arrival_payload(
+            db,
+            session,
+            include_messages=False,
+            viewer_role=viewer,
+            booking=bookings_by_id.get(session.booking_id),
+            active_call=calls_by_session_id.get(session.id),
+            cfg=cfg,
+            line_services_cache=line_services_cache,
+        )
+        for session in sessions
+    ]
 
 
 @router.get("/api/arrival/admin/sessions/{session_id}")
@@ -1136,11 +1281,11 @@ def acknowledge_admin_arrival_session(
 @router.post("/api/arrival/admin/sessions/{session_id}/messages")
 def send_admin_arrival_message(
     session_id: str,
-    payload: ArrivalMessageInput,
+    payload: ProviderArrivalMessageInput,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """Send provider arrival reply via fail-closed outbound SMS before persisting ArrivalChatMessage."""
+    """Send provider arrival reply via fail-closed outbound SMS/MMS before persisting ArrivalChatMessage."""
     viewer = _viewer_role_from_request(request)
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
@@ -1167,25 +1312,51 @@ def send_admin_arrival_message(
     chat_msg_id = str(uuid.uuid4())
     account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
     ms = _dyn("mobilemessage_service", mobilemessage_service)
+    image_payload = (
+        read_quick_reply_image_bytes(payload.quickReplySlot)
+        if payload.quickReplySlot is not None
+        else None
+    )
 
     with OUTBOUND_SMS_SEND_LOCK:
-        dispatch_result = ms.send_sms(
-            customer_phone,
-            payload.text,
-            idempotency_key=f"arrival-reply:{chat_msg_id}",
-            account_key=account_key,
-        )
+        if image_payload is not None:
+            raw_bytes, media_type, filename = image_payload
+            attachment = {
+                "contentType": media_type,
+                "name": filename,
+                "data": base64.b64encode(raw_bytes).decode("ascii"),
+            }
+            dispatch_result = ms.send_mms(
+                customer_phone,
+                payload.text,
+                [attachment],
+                idempotency_key=f"arrival-reply:{chat_msg_id}",
+                account_key=account_key,
+            )
+        else:
+            dispatch_result = ms.send_sms(
+                customer_phone,
+                payload.text,
+                idempotency_key=f"arrival-reply:{chat_msg_id}",
+                account_key=account_key,
+            )
         failure = ms.delivery_error(dispatch_result)
         if failure:
             db.rollback()
             safe_detail = redact_phone_numbers(failure)[:400]
             raise HTTPException(status_code=502, detail=f"SMS delivery failed: {safe_detail}")
 
+        image_url: Optional[str] = None
+        if image_payload is not None:
+            snapshot_state = save_arrival_chat_image(chat_msg_id, image_payload[0])
+            image_url = snapshot_state["url"]
+
         message = ArrivalChatMessage(
             id=chat_msg_id,
             session_id=session.id,
             sender="provider",
             text=payload.text,
+            image_url=image_url,
             created_at=now,
         )
         db.add(message)
@@ -1821,6 +1992,10 @@ __all__ = [
     "hangup_client_arrival_call",
     "list_arrival_sessions",
     "update_arrival_quick_replies",
+    "upload_arrival_quick_reply_image",
+    "delete_arrival_quick_reply_image",
+    "get_public_arrival_quick_reply_image",
+    "get_public_arrival_chat_image",
     "get_admin_arrival_session",
     "acknowledge_admin_arrival_session",
     "send_admin_arrival_message",

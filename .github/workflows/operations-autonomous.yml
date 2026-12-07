@@ -2,9 +2,7 @@ name: Operations Autonomous Promotion
 run-name: Operations autonomous promotion
 
 on:
-  push:
-    branches:
-      - 'ops/task-*'
+  # Autonomous promotion on ops/task-* push is disabled to enforce explicit owner release confirmation.
   workflow_dispatch:
 
 permissions:

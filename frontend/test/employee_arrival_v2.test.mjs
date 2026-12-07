@@ -3,13 +3,13 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
-async function loadApiModule() {
+async function loadApiModule(fetchImpl = async () => new Response('{}', { status: 200 })) {
   const raw = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8');
   const patched = raw.replaceAll('import.meta.env', '({})');
   const transpiled = ts.transpileModule(patched, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  globalThis.fetch = async () => new Response('{}', { status: 200 });
+  globalThis.fetch = fetchImpl;
   const dataUrl = `data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`;
   return import(`${dataUrl}#${Math.random()}`);
 }
@@ -221,4 +221,138 @@ test('WebRTC voice call watchdog constants, duration formatting, and role-scoped
   assert.match(settingsSrc, /Employee App, Arrival Window &amp; Voice Calling/);
   assert.match(settingsSrc, /webrtcForceRelay/);
   assert.match(settingsSrc, /mask peer IP addresses/);
+  assert.match(settingsSrc, /data-testid="parking-image-upload-btn"/);
+  assert.match(settingsSrc, /data-testid="parking-image-delete-btn"/);
+});
+
+test('parking image URL helpers, status normalization, and streamlined Stage 1 layout ordering', async () => {
+  const api = await loadApiModule();
+
+  assert.equal(api.getParkingImageUrl(''), '');
+  assert.equal(api.getParkingImageUrl('   '), '');
+  assert.equal(api.getParkingImageUrl(undefined), '');
+  assert.equal(api.getParkingImageUrl('/api/public/parking-image?v=1'), `${api.API_BASE}/api/public/parking-image?v=1`);
+  assert.equal(api.getParkingImageUrl('https://cdn.example.com/parking.webp'), 'https://cdn.example.com/parking.webp');
+
+  const emptyStatus = api.normalizeArrivalStatusResponse({ active: true });
+  assert.equal(emptyStatus.parkingImageUrl, '');
+
+  const populatedStatus = api.normalizeArrivalStatusResponse({
+    active: true,
+    parkingImageUrl: '/api/public/parking-image?v=42',
+  });
+  assert.equal(populatedStatus.parkingImageUrl, '/api/public/parking-image?v=42');
+
+  const clientSrc = await readFile(new URL('../src/ArrivalClientView.tsx', import.meta.url), 'utf8');
+  assert.match(clientSrc, /data-testid="arrival-parking-image"/);
+  assert.match(clientSrc, /bg-amber-400/);
+  assert.match(clientSrc, /whitespace-nowrap/);
+  assert.doesNotMatch(clientSrc, /Tap once when you arrive outside or downstairs/);
+
+  const stage1Start = clientSrc.indexOf('{showStage1PreArrival && (');
+  assert.ok(stage1Start > 0, 'Expected showStage1PreArrival block');
+  const stage1Slice = clientSrc.slice(stage1Start, clientSrc.indexOf('{showWindowClosedCard && ('));
+
+  const addressIdx = stage1Slice.indexOf('data-testid="arrival-address-card"');
+  const mapsIdx = stage1Slice.indexOf('data-testid="arrival-maps-button"');
+  const parkingTextIdx = stage1Slice.indexOf('data-testid="arrival-parking-card"');
+  const parkingImgIdx = stage1Slice.indexOf('data-testid="arrival-parking-image"');
+  const rescheduleIdx = stage1Slice.indexOf('data-testid="arrival-reschedule-toggle"');
+  const checkinIdx = stage1Slice.indexOf('data-testid="arrival-checkin-button"');
+
+  assert.ok(
+    addressIdx > 0
+      && mapsIdx > addressIdx
+      && parkingTextIdx > mapsIdx
+      && parkingImgIdx > parkingTextIdx
+      && rescheduleIdx > parkingImgIdx
+      && checkinIdx > rescheduleIdx,
+    'Expected Stage 1 order: Address -> Google Maps -> Parking Instructions -> Parking Image -> Reschedule/Cancel -> Bottom Arrival Button',
+  );
+});
+
+test('arrival quick-reply image upload helpers, asset URL resolution, and chat image rendering', async () => {
+  const calls = [];
+  const api = await loadApiModule(async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', body: init.body });
+    return new Response(JSON.stringify({ slot: 2, imageUrl: '/api/public/arrival-quick-replies/2/image?v=1' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+
+  assert.equal(api.getArrivalAssetUrl(''), '');
+  assert.equal(api.getArrivalAssetUrl('   '), '');
+  assert.equal(api.getArrivalAssetUrl(undefined), '');
+  assert.equal(api.getArrivalAssetUrl('/api/public/arrival-quick-replies/0/image?v=1'), `${api.API_BASE}/api/public/arrival-quick-replies/0/image?v=1`);
+  assert.equal(api.getArrivalAssetUrl('https://cdn.example.com/door.webp'), 'https://cdn.example.com/door.webp');
+
+  await api.sendAdminArrivalMessage('sess-1', 'Hello');
+  await api.sendAdminArrivalMessage('sess-1', 'Wait 5 mins', { quickReplySlot: 2 });
+  assert.deepEqual(JSON.parse(calls[0].body), { text: 'Hello' });
+  assert.deepEqual(JSON.parse(calls[1].body), { text: 'Wait 5 mins', quickReplySlot: 2 });
+
+  const file = new File(['abc'], 'door.png', { type: 'image/png' });
+  const uploaded = await api.uploadArrivalQuickReplyImage(2, file);
+  assert.equal(calls[2].method, 'POST');
+  assert.ok(calls[2].url.endsWith('/api/arrival/admin/quick-replies/2/image'));
+  assert.ok(calls[2].body instanceof FormData);
+  assert.equal(uploaded.imageUrl, '/api/public/arrival-quick-replies/2/image?v=1');
+
+  await api.deleteArrivalQuickReplyImage(2);
+  assert.equal(calls[3].method, 'DELETE');
+  assert.ok(calls[3].url.endsWith('/api/arrival/admin/quick-replies/2/image'));
+
+  const [providerSrc, clientSrc] = await Promise.all([
+    readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalClientView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(providerSrc, /data-testid="quick-reply-image-upload-btn"/);
+  assert.match(providerSrc, /data-testid="quick-reply-image-delete-btn"/);
+  assert.match(providerSrc, /quickReplySlot:\s*preset\.slot/);
+  assert.match(providerSrc, /getArrivalAssetUrl\(message\.imageUrl\)/);
+  assert.match(providerSrc, /const canSendQuickReply = Boolean\(selected && canMessageSelected && selected\.status === 'active'\);/);
+  assert.match(providerSrc, /data-testid="arrival-quick-replies-edit-hint"/);
+  assert.match(providerSrc, /if \(canSendQuickReply\) \{\s*void sendQuickReply\(preset\);\s*\} else \{\s*openQuickReplyEditor\(preset\.slot\);\s*\}/);
+  assert.match(clientSrc, /getArrivalAssetUrl\(message\.imageUrl\)/);
+});
+
+test('uploadArrivalQuickReplyImage formats FastAPI 422 array detail and sends a non-empty fallback filename', async () => {
+  const calls = [];
+  const api = await loadApiModule(async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', body: init.body });
+    return new Response(
+      JSON.stringify({
+        detail: [
+          {
+            type: 'value_error',
+            loc: ['body', 'file'],
+            msg: 'Expected UploadFile, received: <class \'str\'>',
+          },
+        ],
+      }),
+      {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    );
+  });
+
+  const namelessFile = new File(['abc'], '', { type: 'image/jpeg' });
+  await assert.rejects(
+    () => api.uploadArrivalQuickReplyImage(3, namelessFile),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!err.message.includes('[object Object]'));
+      assert.equal(err.message, "Expected UploadFile, received: <class 'str'>");
+      return true;
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].body instanceof FormData);
+  const appendedFile = calls[0].body.get('file');
+  assert.ok(appendedFile instanceof File);
+  assert.equal(appendedFile.name, 'upload.jpg');
 });

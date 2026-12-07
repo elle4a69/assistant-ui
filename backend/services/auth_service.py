@@ -47,6 +47,8 @@ except ImportError:
 
 _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
     ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
+    ("POST", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),
+    ("DELETE", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),
     ("GET", re.compile(r"^/api/arrival/admin/sessions$")),
     ("GET", re.compile(r"^/api/arrival/admin/sessions/[^/]+$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/for-booking/[^/]+$")),
@@ -59,6 +61,17 @@ _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/ice$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/hangup$")),
 )
+
+
+_PUBLIC_QUICK_REPLY_IMAGE_RE = re.compile(r"^/api/public/arrival-quick-reply-image/[0-5]$")
+_PUBLIC_ARRIVAL_CHAT_IMAGE_RE = re.compile(r"^/api/public/arrival-chat-image/[0-9a-fA-F-]{36}$")
+
+
+def _is_public_arrival_image_path(path: str) -> bool:
+    return bool(
+        _PUBLIC_QUICK_REPLY_IMAGE_RE.fullmatch(path)
+        or _PUBLIC_ARRIVAL_CHAT_IMAGE_RE.fullmatch(path)
+    )
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -297,7 +310,10 @@ def is_employee_allowed_request(request: Request) -> bool:
     if method == "OPTIONS":
         return True
 
-    if method in {"GET", "HEAD"} and path == "/api/public/provider-avatar":
+    if method in {"GET", "HEAD"} and (
+        path in {"/api/public/provider-avatar", "/api/public/parking-image"}
+        or _is_public_arrival_image_path(path)
+    ):
         return True
 
     if method == "GET" and path in {
@@ -360,7 +376,10 @@ def is_public_request(request: Request) -> bool:
     if path == "/api/v1/relay/telemetry" or path.startswith("/api/v1/relay/telemetry/"):
         return True
 
-    if method in {"GET", "HEAD"} and path == "/api/public/provider-avatar":
+    if method in {"GET", "HEAD"} and (
+        path in {"/api/public/provider-avatar", "/api/public/parking-image"}
+        or _is_public_arrival_image_path(path)
+    ):
         return True
 
     if method == "GET" and path in {"/api/anon/content", "/api/anon/image"}:
