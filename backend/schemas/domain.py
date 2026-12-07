@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 try:
     from backend.core.config import FIRST_CONTACT_ACCOUNT_KEYS
@@ -296,6 +297,15 @@ class ArrivalActivateInput(BaseModel):
     inviteToken: str = Field(min_length=16, max_length=200)
 
 
+class ArrivalTokenInput(BaseModel):
+    inviteToken: str = Field(min_length=16, max_length=200)
+
+
+class ArrivalRescheduleInput(BaseModel):
+    inviteToken: str = Field(min_length=16, max_length=200)
+    startTime: str = Field(min_length=10, max_length=100)
+
+
 class ArrivalMessageInput(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
@@ -304,6 +314,35 @@ class ArrivalMessageInput(BaseModel):
         self.text = self.text.strip()
         if not self.text:
             raise ValueError("Message is required.")
+        return self
+
+
+class WebRtcSignalOfferInput(BaseModel):
+    sdp: str = Field(min_length=1, max_length=65536)
+    type: Literal["offer"] = "offer"
+
+
+class WebRtcSignalAnswerInput(BaseModel):
+    sdp: str = Field(min_length=1, max_length=65536)
+    type: Literal["answer"] = "answer"
+
+
+class WebRtcIceInput(BaseModel):
+    candidate: Optional[Dict[str, Any]] = None
+    candidates: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def normalize_candidates(self):
+        merged: List[Dict[str, Any]] = []
+        if isinstance(self.candidate, dict) and self.candidate:
+            merged.append(self.candidate)
+        if isinstance(self.candidates, list):
+            merged.extend(item for item in self.candidates if isinstance(item, dict) and item)
+        if len(merged) > 64:
+            raise ValueError("At most 64 ICE candidates may be submitted per batch.")
+        if not merged:
+            raise ValueError("At least one ICE candidate is required.")
+        self.candidates = merged
         return self
 
 
@@ -518,10 +557,73 @@ class AvailabilityConfigInput(BaseModel):
 
 
 class MobileMessageConfigInput(BaseModel):
-    username: str
-    password: str
+    outboundProvider: Literal["android_gateway", "mobilemessage"] = "android_gateway"
+    androidGatewayEnabled: bool = True
+    androidGatewayUrl: Optional[str] = ""
+    androidGatewayUsername: Optional[str] = ""
+    androidGatewayPassword: Optional[str] = ""
+    androidGatewaySimNumber: Optional[int] = Field(default=None, ge=1, le=3)
+    androidGatewayWebhookSecret: Optional[str] = ""
+    clearAndroidGatewayWebhookSecret: bool = False
+    mobilemessageEnabled: Optional[bool] = None
+    username: Optional[str] = ""
+    password: Optional[str] = ""
     sender: Optional[str] = ""
     enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_empty_sim_number(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("androidGatewaySimNumber") == "":
+            copied = dict(data)
+            copied["androidGatewaySimNumber"] = None
+            return copied
+        return data
+
+
+class EmployeeAppSettingsInput(BaseModel):
+    employeeEnabled: bool = False
+    employeeUsername: str = Field(default="employee", min_length=1, max_length=100)
+    employeePassword: Optional[str] = Field(default="", max_length=200)
+    arrivalWindowBeforeMinutes: int = Field(default=30, ge=0, le=240)
+    arrivalWindowAfterMinutes: int = Field(default=30, ge=0, le=240)
+    clientManageCutoffMinutes: int = Field(default=0, ge=0, le=1440)
+    arrivalTriggerSmsNumbers: List[str] = Field(default_factory=list, max_length=50)
+    arrivalTriggerSmsKeywords: List[str] = Field(default_factory=list, max_length=50)
+    newBookingChimeCount: int = Field(default=2, ge=1, le=10)
+    voiceCallEnabled: bool = True
+    arrivalChatEnabled: Optional[bool] = None
+    allowCallBeforeCheckin: bool = False
+    requireCheckinForChatAndCall: Optional[bool] = None
+    webrtcStunUrls: List[str] = Field(
+        default_factory=lambda: [
+            "stun:stun.l.google.com:19302",
+            "stun:stun.cloudflare.com:3478",
+        ],
+        max_length=20,
+    )
+    webrtcTurnUrls: List[str] = Field(default_factory=list, max_length=20)
+    webrtcTurnUsername: Optional[str] = Field(default="", max_length=200)
+    webrtcTurnPassword: Optional[str] = Field(default="", max_length=500)
+    clearWebrtcTurnPassword: bool = False
+    webrtcForceRelay: bool = False
+    arrivalAddress: Optional[str] = Field(default=None, max_length=500)
+    arrivalParkingInstructions: Optional[str] = Field(default=None, max_length=2000)
+    arrivalGoogleMapsUrl: Optional[str] = Field(default=None, max_length=2000)
+    arrivalWelcomeMessage: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("arrivalGoogleMapsUrl")
+    @classmethod
+    def validate_arrival_google_maps_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            return ""
+        parsed = urlparse(trimmed)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("arrivalGoogleMapsUrl must be a valid http:// or https:// URL.")
+        return trimmed
 
 
 class LocantoMessagePayload(BaseModel):
@@ -584,9 +686,16 @@ __all__ = [
     "SmsLearningPreviewInput",
     "SmsLearningCandidateInput",
     "SmsLearningImportInput",
+    "BulkSmsSendInput",
     "ArrivalInviteInput",
     "ArrivalActivateInput",
+    "ArrivalTokenInput",
+    "ArrivalRescheduleInput",
     "ArrivalMessageInput",
+    "WebRtcSignalOfferInput",
+    "WebRtcSignalAnswerInput",
+    "WebRtcIceInput",
+    "EmployeeAppSettingsInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",

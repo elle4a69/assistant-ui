@@ -7,8 +7,10 @@ from __future__ import annotations
 
 try:
     from backend.models.domain import (
+        ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
+        EmployeeAppEvent,
         BlockedContact,
         CalendarEvent,
         InboundWebhookReceipt,
@@ -30,8 +32,10 @@ try:
     )
 except ImportError:
     from models.domain import (
+        ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
+        EmployeeAppEvent,
         BlockedContact,
         CalendarEvent,
         InboundWebhookReceipt,
@@ -62,6 +66,10 @@ __all__ = [
     "CalendarEvent",
     "ArrivalSession",
     "ArrivalChatMessage",
+    "ArrivalCallSession",
+    "EmployeeAppEvent",
+    "DeviceTelemetry",
+    "EmergencyEvent",
     "PushSubscription",
     "NotificationDelivery",
     "OperationsChatMessage",

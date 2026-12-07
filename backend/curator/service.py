@@ -543,10 +543,10 @@ def inspect_knowledge_integrity(records: Optional[List[Dict[str, Any]]] = None, 
             if dynamic_detail:
                 dynamic_kind = dynamic_detail["kind"]
                 instruction = {
-                    "price": "Use the current configured service price and duration from Settings.",
-                    "duration": "Use the current configured service price and duration from Settings.",
-                    "availability": "Check the live calendar before discussing available dates or times.",
-                    "booking_time": "Check the live calendar before discussing booking dates or times.",
+                    "price": "Use your current service pricing and durations directly.",
+                    "duration": "Use your current service pricing and durations directly.",
+                    "availability": "Check your availability before confirming times and answer directly.",
+                    "booking_time": "Check your availability before confirming times and answer directly.",
                 }[dynamic_kind]
                 draft = {"topic": str(item.get("canonical_key") or "Dynamic authority"), "instruction": instruction, "text": instruction}
                 findings.append(_curator_finding(
@@ -563,7 +563,7 @@ def inspect_knowledge_integrity(records: Optional[List[Dict[str, Any]]] = None, 
         review_source = str(raw.get("review_source") or "").casefold()
         if (
             item.get("review_status") != "approved"
-            and item.get("scope") in {"primary", "secondary"}
+            and item.get("scope") == "primary"
             and (source_type == "sms_pair_template" or review_source == "sms-pair-template")
         ):
             findings.append(_curator_finding(
@@ -724,7 +724,7 @@ def _curator_enrich_proposals(findings: List[Dict[str, Any]]) -> tuple[Dict[str,
         "fact is true. Conflicts must ask_owner. Never include prices, durations, dates, times, availability, "
         "customer data, URLs, secrets, source content, prompts or chain-of-thought. owner_questions must be a "
         "short array and confidence one of low, medium, high. Omit replacement text unless it only says to use "
-        "current Settings values or check the live calendar."
+        "your current service pricing and durations directly or check your availability before confirming times."
     )
     try:
         request_client = (

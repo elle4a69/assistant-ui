@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, and_
 from sqlalchemy.orm import Session
 
@@ -27,7 +27,7 @@ try:
         TAKEOVER_RELEASE_EVENT_TYPES,
     )
     from backend.models.domain import (
-        Thread, Message, ThreadEvent, Note, BlockedContact, ArrivalSession,
+        Thread, Message, ThreadEvent, Note, BlockedContact, ArrivalSession, CalendarEvent,
     )
     from backend.schemas.domain import (
         AutoresponderInput, ThreadPinnedInput, ThreadBlockedInput,
@@ -66,7 +66,7 @@ except ImportError:
         TAKEOVER_RELEASE_EVENT_TYPES,
     )
     from models.domain import (
-        Thread, Message, ThreadEvent, Note, BlockedContact, ArrivalSession,
+        Thread, Message, ThreadEvent, Note, BlockedContact, ArrivalSession, CalendarEvent,
     )
     from schemas.domain import (
         AutoresponderInput, ThreadPinnedInput, ThreadBlockedInput,
@@ -975,6 +975,39 @@ def resolve_thread(thread_id: str, payload: ResolveInput, db: Session = Depends(
     return {"status": "success", "state": thread.state}
 
 
+@router.delete("/api/threads/{thread_id}")
+def delete_thread(
+    thread_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    if getattr(getattr(request, "state", None), "auth_role", None) == "employee":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+    with OUTBOUND_SMS_SEND_LOCK:
+        thread = db.query(Thread).filter(Thread.id == thread_id).first()
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found.")
+
+        db.query(CalendarEvent).filter(CalendarEvent.thread_id == thread_id).update(
+            {CalendarEvent.thread_id: None},
+            synchronize_session=False,
+        )
+        db.query(ArrivalSession).filter(ArrivalSession.thread_id == thread_id).update(
+            {ArrivalSession.thread_id: None},
+            synchronize_session=False,
+        )
+        db.delete(thread)
+
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail="Failed to delete thread.") from exc
+
+    return {"status": "success", "deletedThreadId": thread_id}
+
+
 __all__ = [
     "router",
     "toggle_autoresponder",
@@ -991,4 +1024,5 @@ __all__ = [
     "add_thread_note",
     "escalate_thread",
     "resolve_thread",
+    "delete_thread",
 ]

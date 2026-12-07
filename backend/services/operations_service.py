@@ -2063,10 +2063,11 @@ def _operations_calendar_event_snapshot(event_item: Dict[str, Any]) -> Dict[str,
 
 
 def _operations_google_calendar_service() -> tuple[Any, str]:
-    service = getattr(_cal_service(), "service", None)
-    if service is None:
+    cal = _cal_service()
+    svc = cal._get_service() if hasattr(cal, "_get_service") else getattr(cal, "service", None)
+    if svc is None:
         raise RuntimeError("Google Calendar recovery is unavailable because the live calendar is not configured.")
-    return service, os.getenv("CALENDAR_ID", "primary")
+    return cal, os.getenv("CALENDAR_ID", "primary")
 
 
 def _operations_inspect_deleted_calendar_events(
@@ -2078,7 +2079,7 @@ def _operations_inspect_deleted_calendar_events(
 ) -> Dict[str, Any]:
     start, end = _operations_bounded_range(start_at, end_at)
     bounded_limit = max(1, min(50, int(limit)))
-    service, calendar_id = _operations_google_calendar_service()
+    cal, calendar_id = _operations_google_calendar_service()
     arguments: Dict[str, Any] = {
         "calendarId": calendar_id,
         "showDeleted": True,
@@ -2088,7 +2089,10 @@ def _operations_inspect_deleted_calendar_events(
     }
     if page_token:
         arguments["pageToken"] = str(page_token)
-    response = service.events().list(**arguments).execute() or {}
+    if hasattr(cal, "_execute_calendar_call"):
+        response = cal._execute_calendar_call(lambda svc: svc.events().list(**arguments).execute()) or {}
+    else:
+        response = cal.service.events().list(**arguments).execute() or {}
     deleted = []
     for event_item in response.get("items", []):
         if event_item.get("status") != "cancelled":
@@ -2132,8 +2136,10 @@ def _operations_get_google_event(calendar_event_id: str) -> Dict[str, Any]:
     event_id = str(calendar_event_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{5,1024}", event_id):
         raise ValueError("The Google Calendar event ID is invalid.")
-    service, calendar_id = _operations_google_calendar_service()
-    return service.events().get(calendarId=calendar_id, eventId=event_id).execute() or {}
+    cal, calendar_id = _operations_google_calendar_service()
+    if hasattr(cal, "get_booking_event"):
+        return cal.get_booking_event(event_id, calendar_id=calendar_id)
+    return cal.service.events().get(calendarId=calendar_id, eventId=event_id).execute() or {}
 
 
 def _operations_propose_booking_recovery(
@@ -2266,28 +2272,51 @@ def _operations_execute_booking_recovery(
     payload = _operations_action_payload(action)
     source_event_id = str(payload.get("calendar_event_id") or "")
     source_event = _operations_get_google_event(source_event_id)
-    service, calendar_id = _operations_google_calendar_service()
+    cal, calendar_id = _operations_google_calendar_service()
     recovered_event = source_event
     mode = str(payload.get("mode") or "")
     if mode == "restore_and_resync":
-        existing = service.events().list(
-            calendarId=calendar_id,
-            privateExtendedProperty=f"recovered_from_event_id={source_event_id}",
-            showDeleted=False,
-            maxResults=1,
-        ).execute() or {}
+        if hasattr(cal, "_execute_calendar_call"):
+            existing = cal._execute_calendar_call(
+                lambda svc: svc.events().list(
+                    calendarId=calendar_id,
+                    privateExtendedProperty=f"recovered_from_event_id={source_event_id}",
+                    showDeleted=False,
+                    maxResults=1,
+                ).execute()
+            ) or {}
+        else:
+            existing = cal.service.events().list(
+                calendarId=calendar_id,
+                privateExtendedProperty=f"recovered_from_event_id={source_event_id}",
+                showDeleted=False,
+                maxResults=1,
+            ).execute() or {}
         existing_items = existing.get("items", [])
         if existing_items:
             recovered_event = existing_items[0]
         else:
             body = _operations_recovery_event_body(source_event, source_event_id)
-            recovered_event = service.events().insert(
-                calendarId=calendar_id,
-                body=body,
-                sendUpdates="none",
-            ).execute() or {}
+            if hasattr(cal, "_execute_calendar_call"):
+                recovered_event = cal._execute_calendar_call(
+                    lambda svc: svc.events().insert(
+                        calendarId=calendar_id,
+                        body=body,
+                        sendUpdates="none",
+                    ).execute()
+                ) or {}
+            else:
+                recovered_event = cal.service.events().insert(
+                    calendarId=calendar_id,
+                    body=body,
+                    sendUpdates="none",
+                ).execute() or {}
     booking = _operations_mirror_google_booking(db, recovered_event)
-    if hasattr(calendar_service, "_cache"):
+    if hasattr(cal, "invalidate_bookings_cache"):
+        cal.invalidate_bookings_cache()
+    elif hasattr(calendar_service, "invalidate_bookings_cache"):
+        calendar_service.invalidate_bookings_cache()
+    elif hasattr(calendar_service, "_cache"):
         calendar_service._cache.clear()
     payload.update({
         "recovered_calendar_event_id": recovered_event.get("id"),

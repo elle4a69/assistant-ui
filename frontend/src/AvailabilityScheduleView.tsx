@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Check,
-  CheckCircle2,
   AlertCircle,
   X,
   Loader2,
@@ -95,9 +94,8 @@ interface AvailabilityScheduleViewProps {
 
 export default function AvailabilityScheduleView({ onBackToBookings }: AvailabilityScheduleViewProps) {
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Week anchor date (defaults to current week's Sunday)
   const [weekStart, setWeekStart] = useState<Date>(() => getSundayOfWeek(new Date()));
@@ -109,9 +107,123 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
 
   // Availability configuration
   const [maxDaysAhead, setMaxDaysAhead] = useState<number>(14);
+  const [maxDaysAheadInput, setMaxDaysAheadInput] = useState<string>('14');
   const [weeklyHours, setWeeklyHours] = useState<AvailabilitySlotDay[]>(DEFAULT_WEEKLY_HOURS);
 
-  // Load config on mount
+  const latestConfigRef = useRef<{ maxDaysAhead: number; weeklyHours: AvailabilitySlotDay[] }>({
+    maxDaysAhead: 14,
+    weeklyHours: DEFAULT_WEEKLY_HOURS,
+  });
+  const saveTimerRef = useRef<number | null>(null);
+  const isSavingRef = useRef(false);
+  const pendingFlushRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  const buildAvailabilityPayload = useCallback(
+    (cfg: { maxDaysAhead: number; weeklyHours: AvailabilitySlotDay[] }): AvailabilityConfig => {
+      const enrichedWeeklyHours: AvailabilitySlotDay[] = cfg.weeklyHours.map(day => {
+        if (!day.slots || day.slots.length === 0) {
+          return {
+            ...day,
+            open: day.open || '09:00',
+            close: day.close || '17:00',
+          };
+        }
+        const sorted = [...day.slots].sort();
+        const openTime = sorted[0];
+        const lastSlot = sorted[sorted.length - 1];
+        const [h, m] = lastSlot.split(':').map(Number);
+        const closeTotalMins = h * 60 + m + 30;
+        const closeH = Math.min(24, Math.floor(closeTotalMins / 60));
+        const closeM = closeTotalMins % 60;
+        const closeTime = `${String(closeH).padStart(2, '0')}:${String(closeM).padStart(2, '0')}`;
+
+        return {
+          ...day,
+          open: openTime,
+          close: closeTime,
+        };
+      });
+
+      const clampedDays = Math.max(
+        1,
+        Math.min(365, Number.isFinite(cfg.maxDaysAhead) ? cfg.maxDaysAhead : 14),
+      );
+      return {
+        maxDaysAhead: clampedDays,
+        weeklyHours: enrichedWeeklyHours,
+      };
+    },
+    [],
+  );
+
+  const flushAutoSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (isSavingRef.current) {
+      pendingFlushRef.current = true;
+      return;
+    }
+
+    isSavingRef.current = true;
+    pendingFlushRef.current = false;
+    if (isMountedRef.current) {
+      setSaveStatus('saving');
+      setError(null);
+    }
+
+    try {
+      do {
+        pendingFlushRef.current = false;
+        const payload = buildAvailabilityPayload(latestConfigRef.current);
+        await saveAvailabilityConfig(payload);
+      } while (pendingFlushRef.current);
+
+      if (isMountedRef.current) {
+        setSaveStatus('saved');
+      }
+    } catch (err) {
+      console.error('Failed to save availability schedule:', err);
+      if (isMountedRef.current) {
+        setSaveStatus('error');
+        setError(err instanceof Error ? err.message : 'Failed to save availability schedule.');
+      }
+    } finally {
+      isSavingRef.current = false;
+    }
+  }, [buildAvailabilityPayload]);
+
+  const scheduleAutoSave = useCallback(() => {
+    pendingFlushRef.current = true;
+    setSaveStatus('saving');
+    setError(null);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushAutoSave();
+    }, 300);
+  }, [flushAutoSave]);
+
+  // Flush any pending save on unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        void flushAutoSave();
+      } else if (pendingFlushRef.current && !isSavingRef.current) {
+        void flushAutoSave();
+      }
+    };
+  }, [flushAutoSave]);
+
+  // Load config on mount (never triggers auto-save)
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
@@ -121,7 +233,11 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
       .then(config => {
         if (!isMounted) return;
         if (config && Array.isArray(config.weeklyHours) && config.weeklyHours.length > 0) {
-          setMaxDaysAhead(typeof config.maxDaysAhead === 'number' ? config.maxDaysAhead : 14);
+          const loadedMaxDays = typeof config.maxDaysAhead === 'number'
+            ? Math.max(1, Math.min(365, config.maxDaysAhead))
+            : 14;
+          setMaxDaysAhead(loadedMaxDays);
+          setMaxDaysAheadInput(String(loadedMaxDays));
           // Normalize to ensure all 7 days exist in Sunday-Saturday order
           const normalized = DAYS_OF_WEEK.map(dayName => {
             const found = config.weeklyHours.find(h => h.day.toLowerCase() === dayName.toLowerCase());
@@ -142,14 +258,17 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
               slots: [],
             };
           });
+          latestConfigRef.current = { maxDaysAhead: loadedMaxDays, weeklyHours: normalized };
           setWeeklyHours(normalized);
         } else {
+          latestConfigRef.current = { maxDaysAhead: 14, weeklyHours: DEFAULT_WEEKLY_HOURS };
           setWeeklyHours(DEFAULT_WEEKLY_HOURS);
         }
       })
       .catch(err => {
         if (!isMounted) return;
         console.warn('Could not load availability config, using standard defaults:', err);
+        latestConfigRef.current = { maxDaysAhead: 14, weeklyHours: DEFAULT_WEEKLY_HOURS };
         setWeeklyHours(DEFAULT_WEEKLY_HOURS);
       })
       .finally(() => {
@@ -184,116 +303,77 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
 
   // Toggle Day enabled/disabled
   const handleToggleDay = (dayIndex: number) => {
-    setWeeklyHours(prev => {
-      const next = [...prev];
-      const target = next[dayIndex];
-      if (!target) return prev;
-      next[dayIndex] = {
-        ...target,
-        enabled: !target.enabled,
-      };
-      return next;
-    });
+    const prev = latestConfigRef.current.weeklyHours;
+    const target = prev[dayIndex];
+    if (!target) return;
+    const next = [...prev];
+    next[dayIndex] = {
+      ...target,
+      enabled: !target.enabled,
+    };
+    latestConfigRef.current = { ...latestConfigRef.current, weeklyHours: next };
+    setWeeklyHours(next);
+    scheduleAutoSave();
   };
 
   // Toggle Individual Time Slot
   const handleToggleSlot = (dayIndex: number, timeStr: string) => {
-    setWeeklyHours(prev => {
-      const next = [...prev];
-      const target = next[dayIndex];
-      if (!target || !target.enabled) return prev;
+    const prev = latestConfigRef.current.weeklyHours;
+    const target = prev[dayIndex];
+    if (!target || !target.enabled) return;
 
-      const currentSlots = new Set(target.slots);
-      if (currentSlots.has(timeStr)) {
-        currentSlots.delete(timeStr);
-      } else {
-        currentSlots.add(timeStr);
-      }
+    const currentSlots = new Set(target.slots);
+    if (currentSlots.has(timeStr)) {
+      currentSlots.delete(timeStr);
+    } else {
+      currentSlots.add(timeStr);
+    }
 
-      // Keep sorted by time
-      const sortedSlots = ALL_HALF_HOUR_SLOTS
-        .filter(s => currentSlots.has(s.timeStr))
-        .map(s => s.timeStr);
+    const sortedSlots = ALL_HALF_HOUR_SLOTS
+      .filter(s => currentSlots.has(s.timeStr))
+      .map(s => s.timeStr);
 
-      next[dayIndex] = {
-        ...target,
-        slots: sortedSlots,
-      };
-      return next;
-    });
+    const next = [...prev];
+    next[dayIndex] = {
+      ...target,
+      slots: sortedSlots,
+    };
+    latestConfigRef.current = { ...latestConfigRef.current, weeklyHours: next };
+    setWeeklyHours(next);
+    scheduleAutoSave();
   };
 
   // Preset Handlers
   const handleApplyPreset = (dayIndex: number, preset: 'standard' | 'all-day' | 'clear') => {
-    setWeeklyHours(prev => {
-      const next = [...prev];
-      const target = next[dayIndex];
-      if (!target) return prev;
+    const prev = latestConfigRef.current.weeklyHours;
+    const target = prev[dayIndex];
+    if (!target) return;
 
-      let newSlots: string[] = [];
-      if (preset === 'standard') {
-        newSlots = [...STANDARD_BUSINESS_SLOTS];
-      } else if (preset === 'all-day') {
-        newSlots = [...ALL_DAY_SLOTS];
-      } else if (preset === 'clear') {
-        newSlots = [];
-      }
+    let newSlots: string[] = [];
+    if (preset === 'standard') {
+      newSlots = [...STANDARD_BUSINESS_SLOTS];
+    } else if (preset === 'all-day') {
+      newSlots = [...ALL_DAY_SLOTS];
+    } else if (preset === 'clear') {
+      newSlots = [];
+    }
 
-      next[dayIndex] = {
-        ...target,
-        enabled: preset === 'clear' ? target.enabled : true,
-        slots: newSlots,
-      };
-      return next;
-    });
+    const next = [...prev];
+    next[dayIndex] = {
+      ...target,
+      enabled: preset === 'clear' ? target.enabled : true,
+      slots: newSlots,
+    };
+    latestConfigRef.current = { ...latestConfigRef.current, weeklyHours: next };
+    setWeeklyHours(next);
+    scheduleAutoSave();
   };
 
-  // Save Availability
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    setSuccessMsg(null);
-
-    try {
-      // Derive open and close boundaries per day for backward compatibility
-      const enrichedWeeklyHours: AvailabilitySlotDay[] = weeklyHours.map(day => {
-        if (!day.slots || day.slots.length === 0) {
-          return {
-            ...day,
-            open: day.open || '09:00',
-            close: day.close || '17:00',
-          };
-        }
-        const sorted = [...day.slots].sort();
-        const openTime = sorted[0];
-        const lastSlot = sorted[sorted.length - 1];
-        // Calculate close time as last slot + 30 mins
-        const [h, m] = lastSlot.split(':').map(Number);
-        const closeTotalMins = h * 60 + m + 30;
-        const closeH = Math.min(24, Math.floor(closeTotalMins / 60));
-        const closeM = closeTotalMins % 60;
-        const closeTime = `${String(closeH).padStart(2, '0')}:${String(closeM).padStart(2, '0')}`;
-
-        return {
-          ...day,
-          open: openTime,
-          close: closeTime,
-        };
-      });
-
-      const payload: AvailabilityConfig = {
-        maxDaysAhead: Math.max(1, Math.min(365, maxDaysAhead || 14)),
-        weeklyHours: enrichedWeeklyHours,
-      };
-
-      await saveAvailabilityConfig(payload);
-      setSuccessMsg('Availability schedule saved successfully.');
-    } catch (err) {
-      console.error('Failed to save availability schedule:', err);
-      setError(err instanceof Error ? err.message : 'Failed to save availability schedule.');
-    } finally {
-      setSaving(false);
+  const handleBack = () => {
+    if (saveTimerRef.current !== null || pendingFlushRef.current) {
+      void flushAutoSave();
     }
+    onBackToBookings?.();
   };
 
   return (
@@ -305,7 +385,7 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
             {onBackToBookings && (
               <button
                 type="button"
-                onClick={onBackToBookings}
+                onClick={handleBack}
                 className="p-2 -ml-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                 title="Back to Bookings"
               >
@@ -356,21 +436,7 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
           </div>
         )}
 
-        {successMsg && (
-          <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl font-bold flex items-center justify-between shadow-2xs">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSuccessMsg(null)}
-              className="text-emerald-400 hover:text-emerald-600 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+
 
         {/* ── Week Navigation & Maximum Days Ahead Controls ── */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col gap-5">
@@ -411,8 +477,21 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
                 type="number"
                 min="1"
                 max="365"
-                value={maxDaysAhead}
-                onChange={e => setMaxDaysAhead(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                value={maxDaysAheadInput}
+                onChange={e => {
+                  const rawVal = e.target.value;
+                  setMaxDaysAheadInput(rawVal);
+                  const parsed = Number.parseInt(rawVal, 10);
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.max(1, Math.min(365, parsed))
+                    : latestConfigRef.current.maxDaysAhead;
+                  setMaxDaysAhead(clamped);
+                  latestConfigRef.current = { ...latestConfigRef.current, maxDaysAhead: clamped };
+                  scheduleAutoSave();
+                }}
+                onBlur={() => {
+                  setMaxDaysAheadInput(String(maxDaysAhead));
+                }}
                 className="w-16 px-3 py-1.5 text-center font-bold text-slate-800 bg-slate-100 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-xs"
               />
               <span className="text-slate-500 font-medium">
@@ -584,27 +663,33 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
           </div>
         )}
 
-        {/* ── Save Availability Action (Sticky/Floating) ── */}
-        <div className="sticky bottom-4 right-0 flex justify-end pt-4 pb-2 z-20 pointer-events-auto">
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || loading}
-            className="flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#7a0b2e] hover:bg-[#5f0823] active:bg-[#4d061c] text-white font-extrabold text-sm shadow-xl hover:shadow-2xl transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed border border-rose-900/20"
-          >
-            {saving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Saving Availability...</span>
-              </>
-            ) : (
-              <>
-                <Check className="w-4 h-4 stroke-[3]" />
-                <span>Save Availability</span>
-              </>
+        {/* ── Auto-Save Status Pill (Sticky/Floating) ── */}
+        {saveStatus !== 'idle' && (
+          <div className="sticky bottom-4 right-0 flex justify-end pt-2 pb-2 z-20 pointer-events-none">
+            {saveStatus === 'saving' && (
+              <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3.5 py-1.5 text-xs font-bold text-slate-700 shadow-md backdrop-blur-xs">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#7a0b2e]" />
+                <span>Saving...</span>
+              </div>
             )}
-          </button>
-        </div>
+            {saveStatus === 'saved' && (
+              <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-3.5 py-1.5 text-xs font-bold text-emerald-700 shadow-md backdrop-blur-xs">
+                <Check className="h-3.5 w-3.5 stroke-[3]" />
+                <span>Saved</span>
+              </div>
+            )}
+            {saveStatus === 'error' && (
+              <button
+                type="button"
+                onClick={() => void flushAutoSave()}
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-md hover:bg-rose-700 cursor-pointer"
+              >
+                <AlertCircle className="h-3.5 w-3.5" />
+                <span>Save failed — Retry</span>
+              </button>
+            )}
+          </div>
+        )}
 
       </div>
     </div>

@@ -15,7 +15,8 @@ try:
 except ImportError:
     load_dotenv = None
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ try:
         FIRST_CONTACT_AUTORESPONDER_PATH, WORKING_HOURS_PATH, AVAILABILITY_CONFIG_PATH,
         FIRST_CONTACT_ACCOUNT_KEYS, BASE_DIR, DATA_DIR,
         PROMPTS_DIR, MESSAGE_UI_SETTINGS_PATH, DOTENV_AVAILABLE,
-        AUTO_REPLY_GLOBAL_ENABLED,
+        AUTO_REPLY_GLOBAL_ENABLED, AUTH_PASSWORD, AUTH_USERNAME,
     )
     from backend.core.constants import QUICK_REPLY_DEFAULT_LABELS
     from backend.core.database import get_db
@@ -43,7 +44,7 @@ try:
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
-        AvailabilityConfigInput, AvailabilitySlotDay,
+        AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
     )
     from backend.services.settings_service import (
         load_business_variables,
@@ -58,13 +59,28 @@ try:
         save_public_webpage_enabled,
     )
     from backend.services.booking_service import load_working_hours
+    from backend.services.employee_service import (
+        load_employee_app_config,
+        public_employee_settings_view,
+        save_employee_app_config,
+        publish_employee_event,
+    )
+    from backend.services.ai_photo_service import (
+        MAX_AI_PHOTO_BYTES,
+        delete_ai_photo,
+        detect_ai_photo_image,
+        get_ai_photo_file_path,
+        get_ai_photo_meta,
+        load_ai_photos,
+        save_ai_photo,
+    )
 except ImportError:
     from core.config import (
         BUSINESS_VARIABLES_PATH, LINE_PROFILES_PATH,
         FIRST_CONTACT_AUTORESPONDER_PATH, WORKING_HOURS_PATH, AVAILABILITY_CONFIG_PATH,
         FIRST_CONTACT_ACCOUNT_KEYS, BASE_DIR, DATA_DIR,
         PROMPTS_DIR, MESSAGE_UI_SETTINGS_PATH, DOTENV_AVAILABLE,
-        AUTO_REPLY_GLOBAL_ENABLED,
+        AUTO_REPLY_GLOBAL_ENABLED, AUTH_PASSWORD, AUTH_USERNAME,
     )
     from core.constants import QUICK_REPLY_DEFAULT_LABELS
     from core.database import get_db
@@ -81,7 +97,7 @@ except ImportError:
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
-        AvailabilityConfigInput, AvailabilitySlotDay,
+        AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
     )
     from services.settings_service import (
         load_business_variables,
@@ -96,6 +112,21 @@ except ImportError:
         save_public_webpage_enabled,
     )
     from services.booking_service import load_working_hours
+    from services.employee_service import (
+        load_employee_app_config,
+        public_employee_settings_view,
+        save_employee_app_config,
+        publish_employee_event,
+    )
+    from services.ai_photo_service import (
+        MAX_AI_PHOTO_BYTES,
+        delete_ai_photo,
+        detect_ai_photo_image,
+        get_ai_photo_file_path,
+        get_ai_photo_meta,
+        load_ai_photos,
+        save_ai_photo,
+    )
 
 import sys
 
@@ -116,6 +147,78 @@ def _set_dyn(name: str, value: Any) -> None:
 
 
 router = APIRouter()
+
+MAX_PROVIDER_AVATAR_BYTES = 5 * 1024 * 1024
+_PROVIDER_AVATAR_IMAGE_TYPES = {
+    b"\xff\xd8\xff": ("jpg", "image/jpeg"),
+    b"\x89PNG\r\n\x1a\n": ("png", "image/png"),
+}
+_PROVIDER_AVATAR_EXTENSIONS = ("jpg", "png", "webp")
+
+
+def _detect_provider_avatar_image(data: bytes) -> Optional[tuple[str, str]]:
+    for signature, image_type in _PROVIDER_AVATAR_IMAGE_TYPES.items():
+        if data.startswith(signature):
+            return image_type
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return None
+
+
+def _provider_avatar_paths() -> tuple[str, str]:
+    data_dir = _dyn("DATA_DIR", DATA_DIR)
+    static_dir = os.path.join(data_dir, "static")
+    meta_path = os.path.join(data_dir, "provider_avatar.json")
+    return static_dir, meta_path
+
+
+def _load_provider_avatar_meta() -> Optional[Dict[str, Any]]:
+    _, meta_path = _provider_avatar_paths()
+    if not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return None
+        return raw
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _provider_avatar_state() -> tuple[bool, str, Optional[str], Optional[str]]:
+    static_dir, _ = _provider_avatar_paths()
+    meta = _load_provider_avatar_meta()
+    if meta:
+        filename = str(meta.get("filename") or "")
+        if re.fullmatch(r"provider_avatar\.(jpg|png|webp)", filename):
+            file_path = os.path.join(static_dir, filename)
+            if os.path.isfile(file_path):
+                updated_at = str(meta.get("updatedAt") or "").strip()
+                media_type = str(meta.get("mediaType") or "").strip() or None
+                url = (
+                    f"/api/public/provider-avatar?v={updated_at}"
+                    if updated_at
+                    else "/api/public/provider-avatar"
+                )
+                return True, url, file_path, media_type
+    return False, "/api/public/provider-avatar", None, None
+
+
+def _write_bytes_atomic(dest_path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    tmp_path = f"{dest_path}.{uuid.uuid4().hex}.tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+    os.replace(tmp_path, dest_path)
+
+
+def _write_json_atomic(dest_path: str, payload: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    tmp_path = f"{dest_path}.{uuid.uuid4().hex}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp_path, dest_path)
 
 @router.get("/api/settings/blocked-contacts")
 def list_blocked_contacts(db: Session = Depends(get_db)):
@@ -425,6 +528,8 @@ def get_settings():
         os.path.exists(os.path.join(base_dir, "credentials.json"))
     )
     
+    has_custom_provider_avatar, provider_avatar_url, _, _ = _provider_avatar_state()
+
     return {
         "openaiApiKey": obfuscated_api_key,
         "systemPrompt": system_prompt_content,
@@ -435,6 +540,8 @@ def get_settings():
         "showMessageAvatars": load_message_ui_settings()["showMessageAvatars"],
         "catchUpLookbackDays": load_message_ui_settings()["catchUpLookbackDays"],
         "publicWebpageEnabled": _dyn("load_public_webpage_enabled", load_public_webpage_enabled)(),
+        "providerAvatarUrl": provider_avatar_url,
+        "hasCustomProviderAvatar": has_custom_provider_avatar,
     }
 
 
@@ -766,8 +873,22 @@ def save_working_hours(payload: WorkingHoursInput):
 
 @router.get("/api/settings/mobilemessage")
 def get_mobilemessage_settings():
-    config = mobilemessage_service.load_config()
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+    config = ms.load_config()
+    mm_enabled = config.get("mobilemessageEnabled")
+    if mm_enabled is None:
+        mm_enabled = config.get("enabled", False)
     return {
+        "outboundProvider": config.get("outboundProvider", "android_gateway"),
+        "androidGatewayEnabled": bool(config.get("androidGatewayEnabled", True)),
+        "androidGatewayUrl": config.get("androidGatewayUrl", ""),
+        "androidGatewayUsername": config.get("androidGatewayUsername", ""),
+        "androidGatewayPassword": "",
+        "hasAndroidGatewayPassword": bool(config.get("androidGatewayPassword")),
+        "androidGatewaySimNumber": config.get("androidGatewaySimNumber"),
+        "androidGatewayWebhookSecret": "",
+        "hasAndroidGatewayWebhookSecret": bool(config.get("androidGatewayWebhookSecret")),
+        "mobilemessageEnabled": bool(mm_enabled),
         "username": config.get("username", ""),
         "password": "",
         "hasPassword": bool(config.get("password")),
@@ -778,14 +899,190 @@ def get_mobilemessage_settings():
 
 @router.post("/api/settings/mobilemessage")
 def save_mobilemessage_settings(payload: MobileMessageConfigInput):
-    config = payload.model_dump()
-    if not config.get("password"):
-        config["password"] = mobilemessage_service.load_config().get("password", "")
-    config["enabled"] = bool(config.get("username") and config.get("password") and payload.enabled)
-    success = mobilemessage_service.save_config(config)
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+    existing = ms.load_config()
+    data = payload.model_dump()
+    mm_password = str(data.get("password") or "").strip() or str(existing.get("password") or "")
+    agw_password = str(data.get("androidGatewayPassword") or "").strip() or str(existing.get("androidGatewayPassword") or "")
+    if data.get("clearAndroidGatewayWebhookSecret"):
+        agw_secret = ""
+    else:
+        agw_secret = str(data.get("androidGatewayWebhookSecret") or "").strip() or str(existing.get("androidGatewayWebhookSecret") or "")
+    mm_enabled = payload.mobilemessageEnabled if payload.mobilemessageEnabled is not None else payload.enabled
+    to_save = {
+        "outboundProvider": payload.outboundProvider,
+        "androidGatewayEnabled": bool(payload.androidGatewayEnabled),
+        "androidGatewayUrl": str(payload.androidGatewayUrl or "").strip(),
+        "androidGatewayUsername": str(payload.androidGatewayUsername or "").strip(),
+        "androidGatewayPassword": agw_password,
+        "androidGatewaySimNumber": payload.androidGatewaySimNumber,
+        "androidGatewayWebhookSecret": agw_secret,
+        "mobilemessageEnabled": bool(mm_enabled),
+        "username": str(payload.username or "").strip(),
+        "password": mm_password,
+        "sender": str(payload.sender or "").strip(),
+        "enabled": bool(mm_enabled and str(payload.username or "").strip() and mm_password),
+    }
+    success = ms.save_config(to_save)
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to save MobileMessage configuration.")
+        raise HTTPException(status_code=500, detail="Failed to save SMS gateway configuration.")
     return {"status": "success"}
+
+
+@router.post("/api/settings/provider-avatar")
+async def upload_provider_avatar(file: UploadFile = File(...)):
+    data = await file.read(MAX_PROVIDER_AVATAR_BYTES + 1)
+    await file.close()
+    if len(data) > MAX_PROVIDER_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="Avatar image must be no larger than 5 MB.")
+    detected = _detect_provider_avatar_image(data)
+    if not detected:
+        raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP image.")
+
+    ext, media_type = detected
+    static_dir, meta_path = _provider_avatar_paths()
+    filename = f"provider_avatar.{ext}"
+    dest_path = os.path.join(static_dir, filename)
+    previous_meta = _load_provider_avatar_meta()
+    previous_filename = str(previous_meta.get("filename") or "") if previous_meta else ""
+    updated_at = str(int(datetime.now(timezone.utc).timestamp() * 1000))
+
+    _write_bytes_atomic(dest_path, data)
+    try:
+        _write_json_atomic(
+            meta_path,
+            {
+                "filename": filename,
+                "mediaType": media_type,
+                "updatedAt": updated_at,
+            },
+        )
+    except OSError as exc:
+        if previous_filename != filename and os.path.isfile(dest_path):
+            try:
+                os.unlink(dest_path)
+            except OSError:
+                pass
+        raise HTTPException(status_code=500, detail="Could not save provider avatar metadata.") from exc
+
+    for old_ext in _PROVIDER_AVATAR_EXTENSIONS:
+        if old_ext == ext:
+            continue
+        old_path = os.path.join(static_dir, f"provider_avatar.{old_ext}")
+        if os.path.isfile(old_path):
+            try:
+                os.unlink(old_path)
+            except OSError:
+                pass
+
+    return {
+        "status": "ok",
+        "providerAvatarUrl": f"/api/public/provider-avatar?v={updated_at}",
+        "hasCustomProviderAvatar": True,
+    }
+
+
+@router.delete("/api/settings/provider-avatar")
+def delete_provider_avatar():
+    static_dir, meta_path = _provider_avatar_paths()
+    meta = _load_provider_avatar_meta()
+    if meta:
+        filename = str(meta.get("filename") or "")
+        if re.fullmatch(r"provider_avatar\.(jpg|png|webp)", filename):
+            target_path = os.path.join(static_dir, filename)
+            if os.path.isfile(target_path):
+                os.unlink(target_path)
+    for ext in _PROVIDER_AVATAR_EXTENSIONS:
+        candidate = os.path.join(static_dir, f"provider_avatar.{ext}")
+        if os.path.isfile(candidate):
+            os.unlink(candidate)
+    if os.path.isfile(meta_path):
+        os.unlink(meta_path)
+    return {
+        "status": "ok",
+        "providerAvatarUrl": "/api/public/provider-avatar",
+        "hasCustomProviderAvatar": False,
+    }
+
+
+@router.api_route("/api/public/provider-avatar", methods=["GET", "HEAD"])
+def get_public_provider_avatar():
+    has_custom, _, custom_path, media_type = _provider_avatar_state()
+    if has_custom and custom_path:
+        return FileResponse(custom_path, media_type=media_type)
+
+    base_dir = _dyn("BASE_DIR", BASE_DIR)
+    repo_root = os.path.dirname(base_dir)
+    for candidate in (
+        os.path.join(repo_root, "frontend", "dist", "tori_avatar.jpg"),
+        os.path.join(repo_root, "frontend", "public", "tori_avatar.jpg"),
+    ):
+        if os.path.isfile(candidate):
+            return FileResponse(candidate, media_type="image/jpeg")
+
+    raise HTTPException(status_code=404, detail="Provider avatar not found")
+
+
+@router.get("/api/settings/employee-app")
+def get_employee_app_settings():
+    return public_employee_settings_view()
+
+
+@router.post("/api/settings/employee-app")
+def update_employee_app_settings(payload: EmployeeAppSettingsInput):
+    auth_pw = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    auth_user = _dyn("AUTH_USERNAME", AUTH_USERNAME)
+    try:
+        saved = save_employee_app_config(
+            payload.model_dump(),
+            auth_password=auth_pw,
+            auth_username=auth_user,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "success", **public_employee_settings_view(saved)}
+
+
+@router.get("/api/settings/ai-photos")
+def list_ai_photos():
+    return {"photos": load_ai_photos()}
+
+
+@router.post("/api/settings/ai-photos")
+async def upload_ai_photo(
+    file: UploadFile = File(...),
+    label: str = Form(""),
+):
+    data = await file.read(MAX_AI_PHOTO_BYTES + 1)
+    await file.close()
+    if len(data) > MAX_AI_PHOTO_BYTES:
+        raise HTTPException(status_code=413, detail="Photo must be no larger than 1.5 MB.")
+    if not detect_ai_photo_image(data):
+        raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP image.")
+    try:
+        photo = save_ai_photo(data, label=label)
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    return {"status": "ok", "photo": photo}
+
+
+@router.delete("/api/settings/ai-photos/{photo_id}")
+def remove_ai_photo(photo_id: str):
+    if not delete_ai_photo(photo_id):
+        raise HTTPException(status_code=404, detail="AI photo not found")
+    return {"status": "ok", "deletedPhotoId": photo_id}
+
+
+@router.get("/api/settings/ai-photos/{photo_id}/file")
+def get_ai_photo_file(photo_id: str):
+    file_path = get_ai_photo_file_path(photo_id)
+    if not file_path:
+        raise HTTPException(status_code=404, detail="AI photo not found")
+    meta = get_ai_photo_meta(photo_id)
+    media_type = str(meta.get("mediaType") or "").strip() if meta else None
+    return FileResponse(file_path, media_type=media_type or None)
 
 
 __all__ = [
@@ -813,4 +1110,13 @@ __all__ = [
     "update_webpage_setting",
     "get_mobilemessage_settings",
     "save_mobilemessage_settings",
+    "get_employee_app_settings",
+    "update_employee_app_settings",
+    "upload_provider_avatar",
+    "delete_provider_avatar",
+    "get_public_provider_avatar",
+    "list_ai_photos",
+    "upload_ai_photo",
+    "remove_ai_photo",
+    "get_ai_photo_file",
 ]

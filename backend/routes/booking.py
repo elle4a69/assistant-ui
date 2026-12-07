@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 try:
@@ -18,7 +18,13 @@ try:
     from backend.core.constants import DAY_NAMES
     from backend.core.database import get_db
     from backend.core.clients import calendar_service, mobilemessage_service
+    from backend.core.state import CALENDAR_MUTATION_LOCK
     from backend.core.utils import format_dt, _dyn
+    from backend.services.employee_service import (
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+    )
     from backend.models.domain import CalendarEvent, Thread, Message, ThreadEvent
     from backend.schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from backend.services.booking_service import (
@@ -47,7 +53,13 @@ except ImportError:
     from core.constants import DAY_NAMES
     from core.database import get_db
     from core.clients import calendar_service, mobilemessage_service
+    from core.state import CALENDAR_MUTATION_LOCK
     from core.utils import format_dt, _dyn
+    from services.employee_service import (
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+    )
     from models.domain import CalendarEvent, Thread, Message, ThreadEvent
     from schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from services.booking_service import (
@@ -76,6 +88,7 @@ router = APIRouter()
 
 @router.get("/api/calendar/bookings")
 def get_bookings(
+    request: Request = None,
     db: Session = Depends(get_db),
     include_past: bool = Query(False, alias="includePast"),
 ):
@@ -125,20 +138,9 @@ def get_bookings(
 
     results = []
     
-    if calendar_service.service:
+    if calendar_service._get_service():
         try:
-            calendar_id = os.getenv("CALENDAR_ID", "primary")
-            list_arguments: Dict[str, Any] = {
-                "calendarId": calendar_id,
-                "orderBy": "startTime",
-                "singleEvents": True,
-            }
-            if not include_past:
-                # The default feed drives the live booking alert poller. Do not
-                # send historical events to old or current PWA clients.
-                list_arguments["timeMin"] = now_utc.isoformat().replace("+00:00", "Z")
-            events_result = calendar_service.service.events().list(**list_arguments).execute()
-            events = events_result.get('items', [])
+            events = calendar_service.list_bookings_events(include_past=include_past)
             for e in events:
                 start_raw = e["start"].get("dateTime", e["start"].get("date"))
                 end_raw = e["end"].get("dateTime", e["end"].get("date"))
@@ -212,6 +214,21 @@ def get_bookings(
                 "amount": amount,
             })
             
+    is_employee = getattr(getattr(request, "state", None), "auth_role", None) == "employee"
+    for item in results:
+        raw_summary = str(item.get("summary") or "Appointment")
+        raw_name, raw_service, _, _ = _booking_reminder_parts(raw_summary, item.get("smsAccountKey"))
+        client_name = "Client" if raw_name == "there" else raw_name
+        item["clientName"] = client_name
+        item["serviceName"] = raw_service
+        if is_employee:
+            item["summary"] = redact_phone_numbers(raw_summary)
+            item["clientName"] = redact_phone_numbers(client_name)
+            item["serviceName"] = redact_phone_numbers(raw_service)
+            item["customerPhone"] = None
+            item["notes"] = ""
+            item["threadId"] = None
+            item["smsAccountKey"] = None
     return results
 
 
@@ -292,9 +309,9 @@ def update_booking_endpoint(
                 priority=3,
             )
 
-    if calendar_service.service:
+    calendar_service.invalidate_bookings_cache()
+    if calendar_service._get_service():
         try:
-            calendar_id = os.getenv("CALENDAR_ID", "primary")
             body = {}
             if payload.summary is not None:
                 body["summary"] = payload.summary
@@ -305,12 +322,24 @@ def update_booking_endpoint(
             if payload.endTime is not None:
                 body["end"] = {"dateTime": format_booking_dt(booking.end_time)}
             if body:
-                calendar_service.service.events().patch(
-                    calendarId=calendar_id, eventId=booking_id, body=body
-                ).execute()
+                calendar_service.patch_booking_event(booking_id, body)
         except Exception as e:
             print(f"Google Calendar patch failed/skipped: {e}")
 
+    publish_employee_event(
+        event_type="calendar_refresh",
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Booking Updated",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": str(booking.id),
+        },
+    )
     return {
         "id": booking.id,
         "customerPhone": booking.customer_phone,
@@ -340,6 +369,7 @@ def delete_booking_endpoint(
         if booking:
             db.delete(booking)
             db.commit()
+            calendar_service.invalidate_bookings_cache()
             _queue_booking_notification(
                 background_tasks, booking_snapshot, notification_type="booking_cancelled",
                 title="Booking Cancelled", priority=3,
@@ -351,6 +381,20 @@ def delete_booking_endpoint(
             background_tasks, booking_snapshot, notification_type="booking_cancelled",
             title="Booking Cancelled", priority=3,
         )
+    publish_employee_event(
+        event_type="calendar_refresh",
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Booking Deleted",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": str(booking_id),
+        },
+    )
     return {"status": "success"}
 
 
@@ -503,20 +547,21 @@ def create_manual_booking(
             
         duration = service.get("duration", 60)
         end_dt = start_dt + timedelta(minutes=duration)
-        avail_err_fn = _dyn("booking_availability_error", booking_availability_error)
-        availability_error = avail_err_fn(start_dt, duration, sms_account_key)
-        if availability_error:
-            raise HTTPException(status_code=409, detail=availability_error)
-
         summary = f"{payload.name} - {service['name']} ({provider['name']})"
-        cal_service = _dyn("calendar_service", calendar_service)
-        booking_id = cal_service.create_booking(
-            summary=summary,
-            start=start_dt,
-            end=end_dt,
-            customer_phone=customer_phone,
-            sms_account_key=sms_account_key,
-        )
+        cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
+        with cal_lock:
+            avail_err_fn = _dyn("booking_availability_error", booking_availability_error)
+            availability_error = avail_err_fn(start_dt, duration, sms_account_key)
+            if availability_error:
+                raise HTTPException(status_code=409, detail=availability_error)
+            cal_service = _dyn("calendar_service", calendar_service)
+            booking_id = cal_service.create_booking(
+                summary=summary,
+                start=start_dt,
+                end=end_dt,
+                customer_phone=customer_phone,
+                sms_account_key=sms_account_key,
+            )
         if not booking_id:
             raise HTTPException(status_code=500, detail="Failed to create booking in calendar service.")
 
@@ -536,8 +581,8 @@ def create_manual_booking(
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")
         template = (
-            "Hi {name}, your booking for {service} on {time} is confirmed!\n\n"
-            "When you arrive, tap: {arrival_link}"
+            "Hey {name}, your booking for {service} at {time} is confirmed. "
+            "Please tap here for address & arrival instructions: {arrival_link}"
         )
         if os.path.exists(template_path):
             with open(template_path, "r", encoding="utf-8") as f:
@@ -554,7 +599,7 @@ def create_manual_booking(
         }
         sms_text = render_template_variables(template, confirmation_variables)
         if "{arrival_link}" not in template:
-            sms_text = f"{sms_text.rstrip()}\n\nWhen you arrive, tap: {arrival_link}"
+            sms_text = f"{sms_text.rstrip()}\n\nPlease tap here for address & arrival instructions: {arrival_link}"
         
         # Load website-only display confirmation screen template
         screen_template_path = os.path.join(PROMPTS_DIR, "website_confirmation_template.txt")
@@ -596,15 +641,13 @@ def create_manual_booking(
             text=sms_text,
             at=datetime.utcnow()
         )
-        dispatch_result = mobilemessage_service.send_sms(
+        dispatch_result = mm_service.send_sms(
             customer_phone,
             sms_text,
             idempotency_key=confirmation_msg.id,
             account_key=sms_account_key,
         )
-        delivery_failure = mobilemessage_service.delivery_error(dispatch_result)
-        if dispatch_result.get("status") == "skipped" or (delivery_failure and ("skipped" in str(delivery_failure).lower() or "not configured" in str(delivery_failure).lower())):
-            delivery_failure = None
+        delivery_failure = mm_service.delivery_error(dispatch_result)
         if delivery_failure:
             confirmation_msg.role = "draft"
             thread.state = "needs-review"
@@ -631,6 +674,28 @@ def create_manual_booking(
                 background_tasks, saved_booking, notification_type="new_booking",
                 title="New Booking", priority=4,
             )
+        try:
+            emp_cfg = load_employee_app_config()
+            publish_employee_event(
+                event_type="new_booking",
+                alert_id=f"booking:{booking_id}",
+                payload={
+                    "category": "new_booking",
+                    "behavior": "burst",
+                    "burstCount": int(emp_cfg.get("newBookingChimeCount", 2)),
+                    "forceMaxAlarmVolume": True,
+                    "title": "New Booking Confirmed",
+                    "bodyLines": [
+                        redact_phone_numbers(f"{payload.name} · {service['name']}"),
+                        formatted_time,
+                    ],
+                    "ackEndpoint": None,
+                    "deepLinkPath": "/bookings",
+                    "bookingId": str(booking_id),
+                },
+            )
+        except Exception:
+            pass
         
         return {
             "status": "partial" if delivery_failure else "success",

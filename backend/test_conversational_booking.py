@@ -387,7 +387,7 @@ def test_live_reply_flow_books_immediately_when_details_are_complete(tmp_path, m
         Message.role.in_(["agent", "draft", "system"]),
     ).order_by(Message.at.desc()).first()
     assert confirmation_reply is not None
-    assert "When you arrive, tap:" in confirmation_reply.text
+    assert "Please tap here for address & arrival instructions:" in confirmation_reply.text
     assert "/a/" in confirmation_reply.text
     assert "Is that correct" not in confirmation_reply.text
     assert len(proposal_client.calls) == 3

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone, timedelta
+import hmac
 import json
 import logging
 import os
@@ -29,6 +30,8 @@ try:
     )
     from backend.services.arrival_service import normalize_simulator_customer_phone
     from backend.services.sms_service import (
+        get_configured_own_phone_numbers,
+        is_allowed_au_mobile_sender,
         process_inbound_sms,
         run_sms_reply_logic,
     )
@@ -44,6 +47,8 @@ except ImportError:
     )
     from services.arrival_service import normalize_simulator_customer_phone
     from services.sms_service import (
+        get_configured_own_phone_numbers,
+        is_allowed_au_mobile_sender,
         process_inbound_sms,
         run_sms_reply_logic,
     )
@@ -64,13 +69,35 @@ def webhook_sms(payload: WebhookSMSInput, background_tasks: BackgroundTasks, db:
         raise HTTPException(status_code=422, detail="Inbound SMS destination is not configured.")
     # An inbound message can enter only through an explicitly configured line.
     # Missing, malformed, or unknown destinations must never default to primary.
+    if not is_allowed_au_mobile_sender(payload.from_phone):
+        logger.warning(
+            "[Inbound SMS Ignored] Rejected non-AU-mobile sender=%r on /webhooks/sms",
+            payload.from_phone,
+        )
+        return {"status": "ignored", "reason": "invalid_sender_prefix"}
+
+    canonical_fn = _dyn("canonical_phone_number", canonical_phone_number)
+    from_phone = canonical_fn(payload.from_phone)
+    to_phone = (
+        canonical_fn(supplied_destination)
+        if len(re.sub(r"\D", "", supplied_destination)) >= 8
+        else ""
+    )
+    own_numbers = get_configured_own_phone_numbers(ms)
+    if from_phone and (from_phone == to_phone or from_phone in own_numbers):
+        logger.warning(
+            "[Inbound SMS Ignored] Rejected self-sender=%s on /webhooks/sms",
+            from_phone,
+        )
+        return {"status": "ignored", "reason": "self_sender"}
+
     process_fn = _dyn("process_inbound_sms", process_inbound_sms)
     return process_fn(payload, background_tasks, db, matched_account)
 
 
 
 
-IPHONE_SENDER_FIELDS = ("sender", "from", "phone", "from_phone", "contact", "source")
+IPHONE_SENDER_FIELDS = ("sender", "from", "phone", "from_phone", "phonenumber", "phone_number", "contact", "source")
 IPHONE_BODY_FIELDS = ("message", "body", "text", "msg", "content")
 
 
@@ -134,6 +161,26 @@ async def iphone_shortcuts_webhook(
 
     lookup = {str(k).lower(): v for k, v in data.items()}
 
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+    gw_cfg = ms.load_config() if hasattr(ms, "load_config") else {}
+    if not gw_cfg.get("androidGatewayEnabled", True):
+        return {"status": "ignored", "reason": "android_gateway_disabled"}
+
+    expected_secret = str(gw_cfg.get("androidGatewayWebhookSecret") or "").strip()
+    if expected_secret:
+        auth_header = request.headers.get("authorization", "").strip()
+        bearer_secret = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        supplied_secret = (
+            request.headers.get("x-webhook-secret")
+            or request.headers.get("x-gateway-secret")
+            or bearer_secret
+            or request.query_params.get("secret")
+            or request.query_params.get("webhook_secret")
+            or str(lookup.get("secret") or lookup.get("webhooksecret") or lookup.get("webhook_secret") or "")
+        ).strip()
+        if not supplied_secret or not hmac.compare_digest(supplied_secret, expected_secret):
+            raise HTTPException(status_code=401, detail="Invalid inbound webhook secret.")
+
     event_val = lookup.get("event")
     if event_val and event_val != "sms:received":
         return {"status": "ignored", "event": event_val}
@@ -175,6 +222,13 @@ async def iphone_shortcuts_webhook(
         print("[Doorbell Ping Filtered] Acknowledging gateway wake-up text without creating customer thread.", flush=True)
         return {"status": "success", "event": "doorbell_ack"}
 
+    if not is_allowed_au_mobile_sender(raw_sender):
+        logger.warning(
+            "[Inbound SMS Ignored] Rejected non-AU-mobile sender=%r on /webhook/inbound",
+            raw_sender,
+        )
+        return {"status": "ignored", "reason": "invalid_sender_prefix"}
+
     canonical_fn = _dyn("canonical_phone_number", canonical_phone_number)
     from_phone = canonical_fn(raw_sender)
     if not from_phone:
@@ -185,6 +239,24 @@ async def iphone_shortcuts_webhook(
             status_code=422,
             detail="Invalid sender phone number.",
         )
+
+    raw_recipient = lookup.get("recipient") or lookup.get("to")
+    if raw_recipient is not None and str(raw_recipient).strip():
+        recipient_str = str(raw_recipient).strip()
+        if len(re.sub(r"\D", "", recipient_str)) >= 8 and canonical_fn(recipient_str) == from_phone:
+            logger.warning(
+                "[Inbound SMS Ignored] Rejected self-sender=%s (sender == recipient) on /webhook/inbound",
+                from_phone,
+            )
+            return {"status": "ignored", "reason": "self_sender"}
+
+    own_numbers = get_configured_own_phone_numbers(ms)
+    if from_phone in own_numbers:
+        logger.warning(
+            "[Inbound SMS Ignored] Rejected self-sender=%s (matches configured own line) on /webhook/inbound",
+            from_phone,
+        )
+        return {"status": "ignored", "reason": "self_sender"}
 
     client_token = _extract_client_token(data, request)
 
@@ -206,7 +278,11 @@ async def iphone_shortcuts_webhook(
             _inbound_dedupe_cache[cache_key] = now_ts
 
     thread_cls = _dyn("Thread", Thread)
-    existing_thread = db.query(thread_cls).filter(thread_cls.customer_phone == from_phone).first()
+    existing_thread = (
+        db.query(thread_cls)
+        .filter(thread_cls.sms_account_key == "primary", thread_cls.customer_phone == from_phone)
+        .first()
+    )
     if existing_thread:
         existing_thread_id = existing_thread.id
 
@@ -239,13 +315,26 @@ async def iphone_shortcuts_webhook(
             resp["token"] = client_token
         return resp
 
-    payload = WebhookSMSInput.model_validate({
+    parsed_received_at = datetime.now(timezone.utc)
+    raw_received_at = lookup.get("receivedat") or lookup.get("received_at")
+    if raw_received_at is not None and str(raw_received_at).strip():
+        try:
+            candidate_dt = datetime.fromisoformat(str(raw_received_at).strip().replace("Z", "+00:00"))
+            parsed_received_at = candidate_dt if candidate_dt.tzinfo else candidate_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            parsed_received_at = datetime.now(timezone.utc)
+
+    raw_msg_id = lookup.get("messageid") or lookup.get("message_id")
+    inbound_dict: Dict[str, Any] = {
         "from": from_phone,
         "body": raw_body,
         "to": "primary",
-        "receivedAt": datetime.now(timezone.utc),
+        "receivedAt": parsed_received_at,
         "webhookType": "iphone_shortcuts",
-    })
+    }
+    if raw_msg_id is not None and str(raw_msg_id).strip():
+        inbound_dict["providerMessageId"] = str(raw_msg_id).strip()
+    payload = WebhookSMSInput.model_validate(inbound_dict)
 
     process_fn = _dyn("process_inbound_sms", process_inbound_sms)
     try:
@@ -255,6 +344,9 @@ async def iphone_shortcuts_webhook(
         if is_ios_shortcut:
             return {"status": "received", "action": "none", "error": "Processing error suppressed for shortcut client"}
         raise
+
+    if isinstance(result, dict) and result.get("status") == "ignored":
+        return result
 
     thread_id = result.get("thread_id") if isinstance(result, dict) else None
     client_token = _extract_client_token(data, request)
@@ -274,19 +366,37 @@ IPHONE_CLIENT_ID_FIELDS = ("token", "client_id", "clientId", "client", "tenant_i
 
 def _extract_client_token(data: Dict[str, Any], request: Optional[Request] = None) -> Optional[str]:
     """Extract client/tenant token from body, query parameters, or HTTP headers."""
+    def _normalize(val: Any) -> Optional[str]:
+        if val is None:
+            return None
+        token_str = str(val).strip()
+        if not token_str:
+            return None
+        # If token looks like a phone number where '+' might have been decoded as space or omitted
+        if token_str.replace("+", "").replace(" ", "").isdigit():
+            # Normalize spaces to empty and preserve/standardize phone format
+            clean_digits = token_str.replace("+", "").replace(" ", "")
+            if len(clean_digits) >= 8:
+                # Match standard E.164 if starts with country code or add +
+                token_str = "+" + clean_digits if not token_str.startswith("+") else token_str.replace(" ", "")
+        return token_str
+
     for key in IPHONE_CLIENT_ID_FIELDS:
         val = data.get(key)
-        if val is not None and str(val).strip():
-            return str(val).strip()
+        norm = _normalize(val)
+        if norm:
+            return norm
     if request is not None:
         for qkey in IPHONE_CLIENT_ID_FIELDS:
             val = request.query_params.get(qkey)
-            if val is not None and str(val).strip():
-                return str(val).strip()
+            norm = _normalize(val)
+            if norm:
+                return norm
         for hkey in ("x-client-id", "x-client-token", "x-token", "x-tenant-id"):
             val = request.headers.get(hkey)
-            if val is not None and str(val).strip():
-                return str(val).strip()
+            norm = _normalize(val)
+            if norm:
+                return norm
     return None
 
 
@@ -298,7 +408,9 @@ def _dequeue_pending_outbound_messages(db: Session, client_id: Optional[str] = N
         .order_by(outbound_cls.created_at.asc())
     )
     if client_id:
-        query = query.filter(outbound_cls.client_id == client_id)
+        clean = client_id.strip()
+        alt_id = clean.lstrip("+") if clean.startswith("+") else ("+" + clean)
+        query = query.filter(outbound_cls.client_id.in_([clean, alt_id]))
     else:
         # General pending queue: messages without a specific tenant client_id
         query = query.filter(outbound_cls.client_id.is_(None))
@@ -331,9 +443,9 @@ def _dequeue_pending_outbound_messages(db: Session, client_id: Optional[str] = N
             except Exception:
                 pending_rows = []
 
-    # Resilient fallback: if no untokened messages are found, fall back to the oldest
-    # pending messages so an untokened query NEVER leaves messages stranded!
-    if not pending_rows and not client_id:
+    # Resilient fallback: if no matching messages are found for this client_id (or if no client_id was given),
+    # always fall back to draining any pending messages in outbound_sms so a query NEVER leaves messages stranded!
+    if not pending_rows:
         try:
             fallback_query = (
                 db.query(outbound_cls)
@@ -372,24 +484,32 @@ def _dequeue_pending_outbound_messages(db: Session, client_id: Optional[str] = N
 
     first = pending_rows[0]
     first_cal = _parse_cal(first)
+    first_image = first.image_url if (first.image_url and str(first.image_url).strip()) else None
     return {
         "has_message": "yes",
         "messages": [
             {
                 "id": r.id,
+                "message_id": r.id,
                 "phone": r.phone,
+                "recipient": r.phone,
                 "reply": r.message,
-                "image_url": r.image_url or "",
+                "body": r.message,
+                "message": r.message,
+                "image_url": r.image_url if (r.image_url and str(r.image_url).strip()) else None,
                 "client_id": getattr(r, "client_id", "") or "",
                 "calendar_event": _parse_cal(r),
             }
             for r in pending_rows
         ],
         "id": first.id,
+        "message_id": first.id,
         "phone": first.phone,
+        "recipient": first.phone,
         "reply": first.message,
+        "body": first.message,
         "message": first.message,
-        "image_url": first.image_url or "",
+        "image_url": first_image,
         "calendar_event": first_cal,
         "client_id": getattr(first, "client_id", "") or "",
     }
@@ -486,7 +606,8 @@ async def post_iphone_shortcuts_outbound(
         db.refresh(new_msg)
 
         wakeup_fn = _dyn("trigger_gateway_wakeup", trigger_gateway_wakeup)
-        if callable(wakeup_fn):
+        should_wakeup = data.get("trigger_wakeup") is True or str(data.get("trigger_wakeup", "")).lower() in ("true", "1")
+        if callable(wakeup_fn) and should_wakeup:
             try:
                 wakeup_fn()
             except Exception:

@@ -116,6 +116,8 @@ QUICK_REPLIES_PATH = os.path.join(DATA_DIR, "quick_replies.json")
 FIRST_CONTACT_AUTORESPONDER_PATH = os.path.join(DATA_DIR, "first_contact_autoresponder.json")
 BOOKING_REMINDER_CONFIG_PATH = os.path.join(DATA_DIR, "booking_reminder.json")
 BOOKING_REMINDER_SENT_PATH = os.path.join(DATA_DIR, "booking_reminders_sent.json")
+EMPLOYEE_APP_CONFIG_PATH = os.path.join(DATA_DIR, "employee_app_config.json")
+ARRIVAL_LINK_SECRET_PATH = os.path.join(DATA_DIR, "arrival_link_secret.key")
 OPERATIONS_WORKER_WORKFLOW_PATH = ".github/workflows/operations-code.yml"
 
 DB_FILE = os.path.join(PERSIST_DIR, "assistant.db")

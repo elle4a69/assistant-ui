@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Trash2,
   Wifi,
   X,
 } from 'lucide-react'
@@ -33,6 +34,8 @@ import {
   dismissInformationRequest,
   respondToInformationRequest,
   acknowledgeThreadArrival,
+  deleteMessage,
+  deleteThread,
   Message,
   ThreadDetail,
   ThreadListItem,
@@ -102,6 +105,10 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
   const [suggestedReply, setSuggestedReply] = useState('')
   const [savingCorrection, setSavingCorrection] = useState(false)
   const [error, setError] = useState('')
+  const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null)
+  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null)
+  const [confirmDeleteThreadOpen, setConfirmDeleteThreadOpen] = useState(false)
+  const [deletingThread, setDeletingThread] = useState(false)
   const touchStartX = useRef<number | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const sendingRef = useRef(false)
@@ -332,6 +339,39 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
     setInformationRequestOpen(false)
     setRequestedInformation('')
   }, [pendingInformationRequest?.id])
+
+  const handleDeleteMessage = async (messageId: string) => {
+    if (!selectedId || deletingMessageId) return
+    setDeletingMessageId(messageId)
+    setError('')
+    try {
+      await deleteMessage(messageId)
+      await Promise.all([loadThreads(), loadThread()])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete message')
+    } finally {
+      setDeletingMessageId(null)
+      setConfirmDeleteMessageId(prev => (prev === messageId ? null : prev))
+    }
+  }
+
+  const handleConfirmDeleteThread = async () => {
+    if (!thread || deletingThread) return
+    setDeletingThread(true)
+    setError('')
+    try {
+      await deleteThread(thread.id)
+      setConfirmDeleteThreadOpen(false)
+      setThread(null)
+      setSelectedId(null)
+      await loadThreads()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete conversation')
+      setConfirmDeleteThreadOpen(false)
+    } finally {
+      setDeletingThread(false)
+    }
+  }
 
   const toggleAi = async () => {
     const nextValue = !aiEnabled
@@ -879,12 +919,60 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                       ) : (
                         <p className="whitespace-pre-wrap break-words text-[15px] leading-snug">{message.text}</p>
                       )}
-                      <div className={`mt-1 flex items-center justify-end gap-1 text-[9px] ${
+                      <div className={`mt-1 flex items-center justify-end gap-1.5 text-[9px] ${
                         incoming ? 'text-slate-400' : isDraft ? 'text-blue-700' : isAiMessage ? 'text-blue-100' : 'text-slate-200'
                       }`}>
                         <time dateTime={message.at}>{formatMessageTimestamp(message.at)}</time>
                         {!incoming && !isDraft && <CheckCheck className="h-3 w-3" />}
+                        <button
+                          type="button"
+                          data-testid={`delete-message-${message.id}`}
+                          onClick={event => {
+                            event.stopPropagation()
+                            setConfirmDeleteMessageId(prev => (prev === message.id ? null : message.id))
+                          }}
+                          disabled={deletingMessageId === message.id}
+                          aria-label="Delete message"
+                          title="Delete message"
+                          className={`rounded p-0.5 transition-colors disabled:opacity-50 ${
+                            incoming
+                              ? 'text-slate-400 hover:bg-rose-50 hover:text-rose-600'
+                              : isDraft
+                                ? 'text-blue-600 hover:bg-rose-100 hover:text-rose-700'
+                                : 'text-white/75 hover:bg-white/15 hover:text-white'
+                          }`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </div>
+                      {confirmDeleteMessageId === message.id && (
+                        <div className={`mt-1.5 flex items-center justify-end gap-1.5 border-t pt-1.5 ${
+                          incoming ? 'border-slate-200' : isDraft ? 'border-blue-200' : 'border-white/20'
+                        }`}>
+                          <span className={`mr-auto text-[10px] font-bold ${
+                            incoming || isDraft ? 'text-rose-700' : 'text-white/95'
+                          }`}>
+                            Delete message?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={deletingMessageId === message.id}
+                            onClick={() => setConfirmDeleteMessageId(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`confirm-delete-message-${message.id}`}
+                            disabled={deletingMessageId === message.id}
+                            onClick={() => void handleDeleteMessage(message.id)}
+                            className="rounded bg-rose-600 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                          >
+                            {deletingMessageId === message.id ? 'Deleting…' : 'Delete'}
+                          </button>
+                        </div>
+                      )}
                       {isDraft && (
                         <div className="mt-2 flex gap-2 border-t border-blue-200 pt-2">
                           {editingDraftId === message.id ? (
@@ -1008,7 +1096,7 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                   {sending ? <Wifi className="h-4 w-4 animate-pulse" /> : <Send className="h-5 w-5" />}
                 </button>
               </div>
-              <div className="mt-1 grid grid-cols-5 gap-1" aria-label="Conversation controls">
+              <div className="mt-1 grid grid-cols-6 gap-1" aria-label="Conversation controls">
                 <button
                   type="button"
                   aria-pressed={thread?.autoReplyEnabled ?? false}
@@ -1054,8 +1142,65 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                 >
                   {changingBlocked ? '…' : thread?.blocked ? 'Unblock' : 'Block'}
                 </button>
+                <button
+                  type="button"
+                  data-testid="delete-thread-button"
+                  onClick={() => setConfirmDeleteThreadOpen(true)}
+                  disabled={!thread || deletingThread}
+                  aria-label="Delete Thread"
+                  className="inline-flex h-7 items-center justify-center gap-0.5 rounded-md border border-rose-200 bg-rose-50 px-1 text-[9px] font-extrabold text-rose-700 transition active:scale-95 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3 shrink-0" />
+                  <span>Delete</span>
+                </button>
               </div>
             </form>
+
+            {confirmDeleteThreadOpen && thread && (
+              <div
+                className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-3 sm:items-center sm:justify-center"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="mobile-delete-thread-title"
+                onClick={() => { if (!deletingThread) setConfirmDeleteThreadOpen(false) }}
+              >
+                <div
+                  className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl"
+                  onClick={event => event.stopPropagation()}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                      <Trash2 className="h-5 w-5" />
+                    </div>
+                    <h2 id="mobile-delete-thread-title" className="text-base font-bold text-slate-900">
+                      Delete this entire conversation?
+                    </h2>
+                  </div>
+                  <p className="mt-2 text-xs text-slate-600">
+                    This will permanently delete the conversation with {contactLabel(thread.customerPhone)} and all of its messages. This cannot be undone.
+                  </p>
+                  <div className="mt-4 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingThread}
+                      onClick={() => setConfirmDeleteThreadOpen(false)}
+                      className="min-h-11 flex-1 rounded-xl border border-slate-300 text-sm font-bold text-slate-700 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="confirm-delete-thread-button"
+                      disabled={deletingThread}
+                      onClick={() => void handleConfirmDeleteThread()}
+                      className="min-h-11 flex-1 rounded-xl bg-rose-600 text-sm font-bold text-white disabled:opacity-50"
+                    >
+                      {deletingThread ? 'Deleting…' : 'Delete Thread'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {correctionMessage && (
               <div className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-3 sm:items-center sm:justify-center" role="dialog" aria-modal="true" aria-labelledby="message-correction-title">
@@ -1087,6 +1232,7 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
             accountKey={thread.smsAccountKey}
             onClose={() => setQuickToolsOpen(false)}
             onInsert={insertQuickText}
+            onRequestDeleteThread={() => setConfirmDeleteThreadOpen(true)}
           />
         )}
       </div>

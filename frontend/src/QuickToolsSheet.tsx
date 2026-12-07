@@ -5,6 +5,7 @@ import {
   Clock3,
   Save,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
@@ -35,6 +36,7 @@ interface QuickToolsSheetProps {
   accountKey: AccountKey
   onClose: () => void
   onInsert: (content: string) => void
+  onRequestDeleteThread?: () => void
 }
 
 interface SlotGroup {
@@ -72,7 +74,7 @@ function groupAvailability(slots: FreeBusySlot[]): SlotGroup[] {
   return [...groups.values()].sort((left, right) => left.key.localeCompare(right.key)).slice(0, 8)
 }
 
-export default function QuickToolsSheet({ open, accountKey, onClose, onInsert }: QuickToolsSheetProps) {
+export default function QuickToolsSheet({ open, accountKey, onClose, onInsert, onRequestDeleteThread }: QuickToolsSheetProps) {
   const [view, setView] = useState<SheetView>('tools')
   const [replies, setReplies] = useState<QuickReply[]>(DEFAULT_REPLIES)
   const [repliesLoading, setRepliesLoading] = useState(false)
@@ -289,18 +291,35 @@ export default function QuickToolsSheet({ open, accountKey, onClose, onInsert }:
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={openCalendar}
-                className="flex min-h-16 w-full items-center gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-600 to-teal-600 px-4 text-left text-white shadow-lg shadow-emerald-900/15 active:scale-[0.99]"
-              >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15"><CalendarDays className="h-5 w-5" /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-black">Check calendar</span>
-                  <span className="block text-[10px] font-semibold text-emerald-100">See live availability without leaving this chat</span>
-                </span>
-                <ChevronLeft className="h-5 w-5 rotate-180" />
-              </button>
+              <div className="flex items-stretch gap-2">
+                <button
+                  type="button"
+                  onClick={openCalendar}
+                  className="flex min-h-16 flex-1 min-w-0 items-center gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-600 to-teal-600 px-4 text-left text-white shadow-lg shadow-emerald-900/15 active:scale-[0.99]"
+                >
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15"><CalendarDays className="h-5 w-5" /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-black">Check calendar</span>
+                    <span className="block text-[10px] font-semibold text-emerald-100">See live availability without leaving this chat</span>
+                  </span>
+                  <ChevronLeft className="h-5 w-5 rotate-180" />
+                </button>
+                {onRequestDeleteThread && (
+                  <button
+                    type="button"
+                    data-testid="tools-delete-thread-button"
+                    aria-label="Delete Thread"
+                    onClick={() => {
+                      onClose()
+                      onRequestDeleteThread()
+                    }}
+                    className="w-16 shrink-0 flex flex-col items-center justify-center gap-0.5 rounded-2xl border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 active:scale-[0.98]"
+                  >
+                    <Trash2 className="h-5 w-5" />
+                    <span className="text-[10px] font-black">Delete</span>
+                  </button>
+                )}
+              </div>
 
               <p className="text-center text-[10px] font-medium text-slate-400">More conversation tools can be added here without crowding the message screen.</p>
             </div>

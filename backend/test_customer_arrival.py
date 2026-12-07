@@ -20,9 +20,14 @@ from main import (
 
 @pytest.mark.parametrize("message", [
     "I'm here",
+    "Here.",
+    "Arrived!",
+    "Outside",
+    "Downstairs",
     "We have arrived",
     "Just got here",
     "I'm at the front door",
+    "I'm in the car park",
     "Waiting outside",
     "I've pulled up out front",
 ])
@@ -38,6 +43,11 @@ def test_clear_arrival_phrases_are_detected(message):
     "When I arrive, where should I park?",
     "Have you arrived?",
     "Can you send the address?",
+    "Is there a car park downstairs?",
+    "Is there parking outside",
+    "Where is the carpark",
+    "Can I park out front",
+    "Do you have a car park downstairs",
 ])
 def test_future_negative_and_question_phrases_do_not_trigger(message):
     assert is_clear_customer_arrival(message) is False

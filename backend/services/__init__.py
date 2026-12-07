@@ -6,6 +6,7 @@ Re-exports all symbols from domain service modules.
 from __future__ import annotations
 
 from .auth_service import *
+from .employee_service import *
 from .arrival_service import *
 from .booking_service import *
 from .sms_service import *
@@ -19,6 +20,7 @@ from .bootcamp_service import *
 from .relay_service import *
 from . import (
     auth_service,
+    employee_service,
     arrival_service,
     booking_service,
     sms_service,
@@ -34,6 +36,7 @@ from . import (
 
 __all__ = [
     *auth_service.__all__,
+    *employee_service.__all__,
     *arrival_service.__all__,
     *booking_service.__all__,
     *sms_service.__all__,

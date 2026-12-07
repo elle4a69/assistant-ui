@@ -1,28 +1,23 @@
-"""Arrival and check-in domain service module.
-
-Handles:
-- Customer arrival token generation and validation
-- Arrival sessions lifecycle and database bindings
-- Web Push notifications and repeated reminder alerts
-- Fast-path customer arrival intent detection
-- Simulator phone normalization
-"""
+"""Arrival, check-in, SMS arrival tunnel, and WebRTC call signaling service module."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
 import string
+import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
 from sqlalchemy import or_
@@ -33,44 +28,57 @@ try:
 except ImportError:
     from backend import mobilemessage_service
 
-# Defensive dual-import fallbacks
 try:
     from backend.core.config import (
+        ARRIVAL_LINK_SECRET_PATH,
         DATA_DIR,
         FIRST_CONTACT_ACCOUNT_KEYS,
         TMP_DIR,
     )
-    from backend.core.clients import (
-        canonical_phone_number,
-    )
+    from backend.core.clients import canonical_phone_number
     from backend.core.database import SessionLocal
-    from backend.core.state import _vapid_key_lock
+    from backend.core.state import WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from backend.models import (
+        ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
         CalendarEvent,
         PushSubscription,
         Thread,
         ThreadEvent,
+    )
+    from backend.services.employee_service import (
+        CALL_RING_TIMEOUT_SECONDS,
+        build_webrtc_ice_servers,
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
     )
 except ImportError:
     from core.config import (
+        ARRIVAL_LINK_SECRET_PATH,
         DATA_DIR,
         FIRST_CONTACT_ACCOUNT_KEYS,
         TMP_DIR,
     )
-    from core.clients import (
-        canonical_phone_number,
-    )
+    from core.clients import canonical_phone_number
     from core.database import SessionLocal
-    from core.state import _vapid_key_lock
+    from core.state import WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from models import (
+        ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
         CalendarEvent,
         PushSubscription,
         Thread,
         ThreadEvent,
+    )
+    from services.employee_service import (
+        CALL_RING_TIMEOUT_SECONDS,
+        build_webrtc_ice_servers,
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
     )
 
 try:
@@ -83,9 +91,41 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+_link_secret_lock = threading.Lock()
+
+ARRIVAL_INTERROGATIVE_LEAD_RE = re.compile(
+    r"^(?:where|how|what|which|who|when|why|is|are|do|does|did|can|could|should|would|will|have\s+you|did\s+you|is\s+there|are\s+there)\b"
+)
+
+ARRIVAL_NEGATIVE_PATTERNS = (
+    r"\bnot (?:there|here|outside|downstairs) yet\b",
+    r"\b(?:have not|haven't|has not|hasn't|not) arrived\b",
+    r"\b(?:when|once|before|after|if) (?:i|we) (?:arrive|get there|get here|park)\b",
+    r"\b(?:i|we)(?:'m| are| am)? (?:on (?:my|our|the) way|almost there|nearly there|running late|still driving)\b",
+    r"\b(?:minutes?|mins?|hours?) away\b",
+    r"\b(?:will|should|might|may|gonna|going to) (?:be there|be here|arrive)\b",
+)
+
+ARRIVAL_POSITIVE_PATTERNS = (
+    r"^(?:here|arrived|outside|downstairs|out front)(?:\s+now)?$",
+    r"^(?:just )?arrived\b",
+    r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:here|outside|downstairs|out front|parked)\b",
+    r"\b(?:i|we)(?:'ve| have)? (?:just )?arrived\b",
+    r"\bjust (?:got|made it|pulled up|parked) (?:here|outside|out front|downstairs)\b",
+    r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:at|outside) (?:the )?(?:front )?(?:door|gate|entrance|buzzer|intercom|lobby|building)\b",
+    r"\b(?:i(?:'m| am)|we(?:'re| are)) in (?:the )?(?:waiting room|reception|lobby|car\s*park|carpark|driveway)\b",
+    r"\bwaiting (?:outside|out front|downstairs|in (?:the )?(?:lobby|car\s*park|carpark)|at (?:the )?(?:front )?(?:door|gate|entrance))\b",
+    r"\b(?:parked|pulled up) (?:outside|out front|downstairs|in (?:the )?(?:car\s*park|carpark|driveway))\b",
+    r"\b(?:i(?:'m| am)|we(?:'re| are)|just|waiting|parked|pulled up)\b.*\b(?:car\s*park|carpark|downstairs|out front|outside)\b",
+)
+
+ARRIVAL_ALERT_INTERVAL_SECONDS = 60
+ARRIVAL_ALERT_LEASE_SECONDS = 300
+ARRIVAL_AUTO_REPLY_BLOCK_WINDOW = timedelta(hours=2)
+CLIENT_ONLINE_THRESHOLD_SECONDS = 15
+
 
 def _dyn(name: str, fallback: Any = None) -> Any:
-    """Resolve a symbol dynamically from sys.modules to support test monkeypatching."""
     import sys
     for mod_name in ("backend.main", "main"):
         mod = sys.modules.get(mod_name)
@@ -94,119 +134,63 @@ def _dyn(name: str, fallback: Any = None) -> Any:
     return fallback
 
 
-ARRIVAL_NEGATIVE_PATTERNS = (
-    r"\bnot (?:there|here) yet\b",
-    r"\b(?:have not|haven't|has not|hasn't) arrived\b",
-    r"\b(?:when|once|before|after) (?:i|we) (?:arrive|get there)\b",
-    r"\b(?:i|we)(?:'m| are| am)? (?:on (?:my|our|the) way|almost there)\b",
-    r"\b(?:minutes?|mins?|hours?) away\b",
-    r"\b(?:will|should|might|may) (?:be there|arrive)\b",
-)
-ARRIVAL_POSITIVE_PATTERNS = (
-    r"\b(?:i(?:'m| am)|we(?:'re| are)) here\b",
-    r"\b(?:i|we)(?:'ve| have)? (?:just )?arrived\b",
-    r"\bjust (?:got|made it) here\b",
-    r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:at|outside) (?:the )?(?:front )?door\b",
-    r"\b(?:i(?:'m| am)|we(?:'re| are)) in (?:the )?(?:waiting room|reception)\b",
-    r"\bwaiting (?:outside|out front|downstairs|at (?:the )?(?:front )?door)\b",
-    r"\b(?:parked|pulled up) (?:outside|out front)\b",
-)
+def to_hobart_naive(dt: datetime) -> datetime:
+    """Convert aware UTC/offset datetime to naive Australia/Hobart local time (leave naive Hobart as-is)."""
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone(tz_hobart).replace(tzinfo=None)
 
-ARRIVAL_ALERT_INTERVAL_SECONDS = 60
-ARRIVAL_ALERT_LEASE_SECONDS = 300
+
+def hobart_naive_to_utc_naive(dt: datetime) -> datetime:
+    """Convert naive Australia/Hobart local time (or aware datetime) to naive UTC."""
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    aware = dt.replace(tzinfo=tz_hobart) if dt.tzinfo is None else dt.astimezone(tz_hobart)
+    return aware.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def format_hobart_iso(dt: Optional[datetime]) -> Optional[str]:
+    """Serialize a naive Hobart local (or aware) datetime with explicit Australia/Hobart ISO offset."""
+    if dt is None:
+        return None
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    aware = dt.replace(tzinfo=tz_hobart) if dt.tzinfo is None else dt.astimezone(tz_hobart)
+    return aware.isoformat()
 
 
 def _hash_arrival_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _arrival_booking(db: Session, booking_id: str) -> Optional[CalendarEvent]:
-    return db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
+def _resolve_link_secret_path() -> str:
+    data_dir = _dyn("DATA_DIR", DATA_DIR)
+    if str(data_dir) != str(DATA_DIR):
+        return os.path.join(str(data_dir), "arrival_link_secret.key")
+    return ARRIVAL_LINK_SECRET_PATH
 
 
-def _arrival_messages(db: Session, session_id: str) -> List[Dict[str, Any]]:
-    messages = (
-        db.query(ArrivalChatMessage)
-        .filter(ArrivalChatMessage.session_id == session_id)
-        .order_by(ArrivalChatMessage.created_at.asc(), ArrivalChatMessage.id.asc())
-        .all()
-    )
-    return [
-        {
-            "id": message.id,
-            "sender": message.sender,
-            "text": message.text,
-            "createdAt": message.created_at.isoformat() + "Z",
-        }
-        for message in messages
-    ]
-
-
-def _arrival_payload(db: Session, session: ArrivalSession, include_messages: bool = True) -> Dict[str, Any]:
-    booking = _arrival_booking(db, session.booking_id)
-    payload: Dict[str, Any] = {
-        "id": session.id,
-        "bookingId": session.booking_id,
-        "threadId": session.thread_id,
-        "smsAccountKey": session.sms_account_key,
-        "arrivalEventId": session.arrival_event_id,
-        "status": session.status,
-        "expiresAt": session.expires_at.isoformat() + "Z",
-        "activatedAt": session.activated_at.isoformat() + "Z" if session.activated_at else None,
-        "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
-        "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
-        "nextAlertAt": session.next_alert_at.isoformat() + "Z" if session.next_alert_at else None,
-        "alertCount": session.alert_count or 0,
-        "closedAt": session.closed_at.isoformat() + "Z" if session.closed_at else None,
-        "lastActivityAt": session.last_activity_at.isoformat() + "Z",
-        "booking": {
-            "summary": booking.summary if booking else "Appointment",
-            "customerPhone": booking.customer_phone if booking else None,
-            "startTime": booking.start_time.isoformat() + "Z" if booking else None,
-            "endTime": booking.end_time.isoformat() + "Z" if booking else None,
-        },
-    }
-    if include_messages:
-        payload["messages"] = _arrival_messages(db, session.id)
-    return payload
-
-
-def _require_arrival_client(request: Request, db: Session, session_id: str) -> ArrivalSession:
-    authorization = request.headers.get("Authorization", "")
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "arrival" or not token:
-        raise HTTPException(status_code=401, detail="Arrival session token required.")
-    session = db.query(ArrivalSession).filter(
-        ArrivalSession.id == session_id,
-        or_(
-            ArrivalSession.client_token_hash == _hash_arrival_token(token),
-            ArrivalSession.invite_token_hash == _hash_arrival_token(token),
-        ),
-    ).first()
-    if not session:
-        raise HTTPException(status_code=401, detail="This arrival session is not valid.")
-    if session.expires_at <= datetime.utcnow():
-        if session.status not in {"closed", "expired"}:
-            session.status = "expired"
-            db.commit()
-        raise HTTPException(status_code=410, detail="This arrival session has expired.")
-    if session.status != "active":
-        raise HTTPException(status_code=410, detail="This arrival session is closed.")
-    return session
-
-
-def _arrival_public_link(invite_token: str, base_url: Optional[str] = None) -> str:
-    if base_url:
-        origin = base_url.rstrip("/")
-    else:
-        configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
-        fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
-        origin = configured or (f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190")
-    return f"{origin}/a/{invite_token}"
+def _arrival_link_secret() -> bytes:
+    """Load or create the persistent 32-byte HMAC secret used for deterministic 16-17 char codes."""
+    secret_path = _resolve_link_secret_path()
+    with _link_secret_lock:
+        if os.path.isfile(secret_path):
+            raw = Path(secret_path).read_bytes()
+            if len(raw) >= 32:
+                return raw[:32]
+        os.makedirs(os.path.dirname(secret_path), exist_ok=True)
+        generated = secrets.token_bytes(32)
+        tmp_path = f"{secret_path}.{secrets.token_hex(6)}.tmp"
+        Path(tmp_path).write_bytes(generated)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, secret_path)
+        return generated
 
 
 def _base62_encode(value: int) -> str:
-    """Base-62 encoding adapted from the existing fastapi_bookings shortener."""
+    """Base-62 encoding adapted from the existing shortener."""
     if value <= 0:
         raise ValueError("Short-link value must be positive.")
     alphabet = string.digits + string.ascii_letters
@@ -217,13 +201,486 @@ def _base62_encode(value: int) -> str:
     return "".join(reversed(encoded))
 
 
+def _derive_arrival_short_code(session_id: str, link_nonce: str) -> str:
+    """Deterministically derive an exact 16-17 character base-62 short code."""
+    secret = _arrival_link_secret()
+    digest = hmac.new(
+        secret,
+        f"arrival:{session_id}:{link_nonce}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    low = 62 ** 15
+    span = (62 ** 17) - low
+    numeric = low + (int.from_bytes(digest[:16], "big") % span)
+    return _base62_encode(numeric)
+
+
 def _new_arrival_short_code() -> str:
-    # 96 random bits keeps the private booking credential unguessable while
-    # producing a substantially shorter, SMS-friendly base-62 code.
-    while True:
-        code = _base62_encode(secrets.randbits(96) or 1)
-        if len(code) >= 16:
-            return code
+    return _derive_arrival_short_code(str(uuid.uuid4()), secrets.token_urlsafe(24))
+
+
+def ensure_arrival_invite_token(db: Session, session: ArrivalSession) -> str:
+    """Recover or safely mint a 16-17 char invite token while preserving legacy SMS links."""
+    if session.link_nonce:
+        return _derive_arrival_short_code(session.id, session.link_nonce)
+    if not session.client_token_hash and session.invite_token_hash:
+        session.client_token_hash = session.invite_token_hash
+    nonce = secrets.token_urlsafe(24)
+    token = _derive_arrival_short_code(session.id, nonce)
+    session.link_nonce = nonce
+    session.invite_token_hash = _hash_arrival_token(token)
+    db.flush()
+    return token
+
+
+def is_session_superseded(db: Session, session: ArrivalSession) -> bool:
+    """Return True if session was closed because a newer ArrivalSession was issued for booking_id."""
+    if session.status != "closed":
+        return False
+    newer = (
+        db.query(ArrivalSession.id)
+        .filter(
+            ArrivalSession.booking_id == session.booking_id,
+            ArrivalSession.id != session.id,
+            ArrivalSession.created_at >= session.created_at,
+            ArrivalSession.status.in_(["invited", "active"]),
+        )
+        .first()
+    )
+    return newer is not None
+
+
+def _arrival_booking(db: Session, booking_id: str) -> Optional[CalendarEvent]:
+    return db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
+
+
+def _parse_summary_parts(summary: Optional[str]) -> tuple[str, str, str]:
+    raw = str(summary or "Appointment").strip()
+    provider = "Tori"
+    cleaned = re.sub(r"\s*\((?:Tori|Anonymous)\)\s*$", "", raw, flags=re.IGNORECASE).strip()
+    if " - " in cleaned:
+        client_part, service_part = cleaned.split(" - ", 1)
+        return client_part.strip() or "Client", service_part.strip() or "Appointment", provider
+    return "Client", cleaned or "Appointment", provider
+
+
+def _resolve_booking_amount(
+    booking: Optional[CalendarEvent],
+    service_name: str,
+    fallback_account_key: Optional[str] = None,
+) -> Optional[int]:
+    if not booking:
+        return None
+    saved_amount = getattr(booking, "amount", None)
+    if saved_amount is not None:
+        return int(saved_amount)
+    normalized_service_name = " ".join((service_name or "").casefold().split())
+    for provider_suffix in (" (anonymous)", " (tori)"):
+        if normalized_service_name.endswith(provider_suffix):
+            normalized_service_name = normalized_service_name[:-len(provider_suffix)].strip()
+            break
+    verified_legacy_prices = {
+        "my friend is offerring this anonymously": 200,
+        "deepthroat bbbj cim": 200,
+        "full service": 250,
+        "girlfriend experience (gfe)": 300,
+    }
+    if normalized_service_name in verified_legacy_prices:
+        return verified_legacy_prices[normalized_service_name]
+    account_key = getattr(booking, "sms_account_key", None) or fallback_account_key or "primary"
+    if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
+        account_key = "primary"
+    try:
+        from backend.services.settings_service import load_line_services as _default_loader
+    except ImportError:
+        from services.settings_service import load_line_services as _default_loader
+    loader = _dyn("load_line_services", _default_loader)
+    for service in loader(account_key):
+        candidate_name = " ".join(str(service.get("name") or "").strip().casefold().split())
+        if candidate_name and candidate_name in {normalized_service_name, (service_name or "").strip().casefold()}:
+            try:
+                return int(service.get("price"))
+            except (TypeError, ValueError):
+                break
+    return None
+
+
+def sanitized_client_booking_view(
+    booking: Optional[CalendarEvent],
+    fallback_account_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return customer-safe booking metadata (never exposes customerPhone, notes, or threadId)."""
+    if not booking:
+        return {
+            "id": None,
+            "summary": "Appointment",
+            "serviceName": "Appointment",
+            "providerName": "Tori",
+            "startTime": None,
+            "endTime": None,
+            "status": "scheduled",
+            "durationMinutes": 60,
+            "amount": None,
+            "rescheduleCount": 0,
+            "alreadyRescheduled": False,
+        }
+    _, service_name, provider_name = _parse_summary_parts(booking.summary)
+    duration_min = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+    resolved_amount = _resolve_booking_amount(booking, service_name, fallback_account_key=fallback_account_key)
+    reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0)
+    return {
+        "id": booking.id,
+        "summary": redact_phone_numbers(service_name),
+        "serviceName": redact_phone_numbers(service_name),
+        "providerName": provider_name,
+        "startTime": format_hobart_iso(booking.start_time),
+        "endTime": format_hobart_iso(booking.end_time),
+        "status": getattr(booking, "status", "scheduled") or "scheduled",
+        "durationMinutes": duration_min,
+        "amount": resolved_amount,
+        "rescheduleCount": reschedule_count,
+        "alreadyRescheduled": bool(reschedule_count >= 1),
+    }
+
+
+def compute_arrival_window_info(
+    booking: Optional[CalendarEvent],
+    session: ArrivalSession,
+    now_utc: Optional[datetime] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluate arrival check-in, chat, voice call, and self-service modification windows."""
+    now = now_utc or datetime.utcnow()
+    emp_cfg = cfg if cfg is not None else load_employee_app_config()
+    before_min = int(emp_cfg.get("arrivalWindowBeforeMinutes", 30))
+    after_min = int(emp_cfg.get("arrivalWindowAfterMinutes", 30))
+    cutoff_min = int(emp_cfg.get("clientManageCutoffMinutes", 0))
+    voice_enabled = bool(emp_cfg.get("voiceCallEnabled", True))
+    chat_enabled = bool(emp_cfg.get("arrivalChatEnabled", True))
+
+    booking_cancelled = bool(
+        booking and str(getattr(booking, "status", "") or "").casefold() in {"cancelled", "canceled"}
+    )
+    window_opens_utc: Optional[datetime] = None
+    window_closes_utc: Optional[datetime] = None
+    start_utc: Optional[datetime] = None
+
+    if booking:
+        start_utc = hobart_naive_to_utc_naive(booking.start_time)
+        window_opens_utc = start_utc - timedelta(minutes=before_min)
+        window_closes_utc = start_utc + timedelta(minutes=after_min)
+
+    if session.status == "closed" or booking_cancelled:
+        window_state = "closed"
+    elif session.expires_at <= now or session.status == "expired":
+        window_state = "expired"
+    elif session.status == "active":
+        window_state = "open"
+    elif window_closes_utc is not None:
+        window_state = "open" if now <= window_closes_utc else "expired"
+    else:
+        window_state = "open"
+
+    can_check_in = window_state == "open" and session.status in {"invited", "active"} and not booking_cancelled
+    can_modify = bool(
+        booking
+        and not booking_cancelled
+        and session.status == "invited"
+        and start_utc is not None
+        and now < (start_utc - timedelta(minutes=cutoff_min))
+    )
+    can_message = bool(
+        window_state == "open"
+        and chat_enabled
+        and not booking_cancelled
+        and session.status == "active"
+    )
+    can_voice_call = bool(
+        window_state == "open"
+        and voice_enabled
+        and not booking_cancelled
+        and session.status == "active"
+    )
+
+    return {
+        "windowState": window_state,
+        "windowOpensAt": window_opens_utc.isoformat() + "Z" if window_opens_utc else None,
+        "windowClosesAt": window_closes_utc.isoformat() + "Z" if window_closes_utc else None,
+        "canCheckIn": can_check_in,
+        "canModifyBooking": can_modify,
+        "canMessage": can_message,
+        "canVoiceCall": can_voice_call,
+        "arrivalChatEnabled": chat_enabled,
+        "requireCheckinForChatAndCall": True,
+        "beforeMinutes": before_min,
+        "afterMinutes": after_min,
+        "cutoffMinutes": cutoff_min,
+    }
+
+
+def _arrival_messages(db: Session, session_id: str, *, scrub_phones: bool = False) -> List[Dict[str, Any]]:
+    messages = (
+        db.query(ArrivalChatMessage)
+        .filter(ArrivalChatMessage.session_id == session_id)
+        .order_by(ArrivalChatMessage.created_at.asc(), ArrivalChatMessage.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": message.id,
+            "sender": message.sender,
+            "text": redact_phone_numbers(message.text) if scrub_phones else message.text,
+            "createdAt": message.created_at.isoformat() + "Z",
+        }
+        for message in messages
+    ]
+
+
+def serialize_arrival_call(call: Optional[ArrivalCallSession]) -> Optional[Dict[str, Any]]:
+    if not call:
+        return None
+    try:
+        client_cands = json.loads(call.client_candidates_json or "[]")
+    except ValueError:
+        client_cands = []
+    try:
+        provider_cands = json.loads(call.provider_candidates_json or "[]")
+    except ValueError:
+        provider_cands = []
+    return {
+        "id": call.id,
+        "sessionId": call.arrival_session_id,
+        "caller": call.caller,
+        "status": call.status,
+        "offerSdp": call.offer_sdp,
+        "answerSdp": call.answer_sdp,
+        "clientCandidates": client_cands,
+        "providerCandidates": provider_cands,
+        "smsWakeSent": bool(call.sms_wake_sent),
+        "createdAt": call.created_at.isoformat() + "Z",
+        "answeredAt": call.answered_at.isoformat() + "Z" if call.answered_at else None,
+        "endedAt": call.ended_at.isoformat() + "Z" if call.ended_at else None,
+        "updatedAt": call.updated_at.isoformat() + "Z",
+    }
+
+
+def expire_stale_arrival_calls(db: Optional[Session] = None, session_id: Optional[str] = None) -> int:
+    """Transition ringing calls older than 45s to missed and silence active call alarms."""
+    owns_db = db is None
+    local_db = db or _dyn("SessionLocal", SessionLocal)()
+    expired_calls: List[Tuple[str, str]] = []
+    try:
+        now = datetime.utcnow()
+        cutoff = now - timedelta(seconds=CALL_RING_TIMEOUT_SECONDS)
+        with WEBRTC_SIGNAL_LOCK:
+            query = local_db.query(ArrivalCallSession).filter(
+                ArrivalCallSession.status == "ringing",
+                ArrivalCallSession.created_at <= cutoff,
+            )
+            if session_id:
+                query = query.filter(ArrivalCallSession.arrival_session_id == session_id)
+            stale = query.all()
+            for row in stale:
+                row.status = "missed"
+                row.ended_at = now
+                row.updated_at = now
+                expired_calls.append((row.id, row.arrival_session_id))
+            if expired_calls:
+                local_db.commit()
+    except Exception:
+        if owns_db:
+            local_db.rollback()
+    finally:
+        if owns_db:
+            local_db.close()
+
+    for call_id, arr_sess_id in expired_calls:
+        publish_employee_event(
+            event_type="call_ended",
+            alert_id=f"call:{call_id}",
+            payload={
+                "category": "call_state",
+                "behavior": "silence",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": False,
+                "title": "Missed Voice Call",
+                "bodyLines": [],
+                "ackEndpoint": None,
+                "deepLinkPath": f"/arrivals?session={arr_sess_id}",
+                "sessionId": arr_sess_id,
+                "callId": call_id,
+                "callStatus": "missed",
+            },
+        )
+    return len(expired_calls)
+
+
+def get_active_arrival_call(db: Session, session_id: str) -> Optional[ArrivalCallSession]:
+    expire_stale_arrival_calls(db, session_id=session_id)
+    return (
+        db.query(ArrivalCallSession)
+        .filter(
+            ArrivalCallSession.arrival_session_id == session_id,
+            ArrivalCallSession.status.in_(["ringing", "connected"]),
+        )
+        .order_by(ArrivalCallSession.created_at.desc())
+        .first()
+    )
+
+
+def close_open_calls_for_session(db: Session, session_id: str, now_utc: Optional[datetime] = None) -> List[str]:
+    """End any ringing or connected calls on session_id and return their call IDs."""
+    now = now_utc or datetime.utcnow()
+    closed_ids: List[str] = []
+    with WEBRTC_SIGNAL_LOCK:
+        open_calls = (
+            db.query(ArrivalCallSession)
+            .filter(
+                ArrivalCallSession.arrival_session_id == session_id,
+                ArrivalCallSession.status.in_(["ringing", "connected"]),
+            )
+            .all()
+        )
+        for call in open_calls:
+            call.status = "ended"
+            call.ended_at = now
+            call.updated_at = now
+            closed_ids.append(call.id)
+    return closed_ids
+
+
+def _arrival_payload(
+    db: Session,
+    session: ArrivalSession,
+    include_messages: bool = True,
+    viewer_role: str = "admin",
+) -> Dict[str, Any]:
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session)
+    active_call = get_active_arrival_call(db, session.id)
+    client_name, service_name, provider_name = _parse_summary_parts(booking.summary if booking else "Appointment")
+
+    is_restricted = viewer_role in {"client", "employee"}
+
+    resolved_amount = _resolve_booking_amount(booking, service_name, fallback_account_key=session.sms_account_key)
+    reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0) if booking else 0
+    if viewer_role == "client":
+        booking_dict = sanitized_client_booking_view(booking, fallback_account_key=session.sms_account_key)
+    elif viewer_role == "employee":
+        booking_dict = {
+            "id": booking.id if booking else session.booking_id,
+            "summary": redact_phone_numbers(booking.summary if booking else "Appointment"),
+            "clientName": redact_phone_numbers(client_name),
+            "serviceName": redact_phone_numbers(service_name),
+            "providerName": provider_name,
+            "startTime": format_hobart_iso(booking.start_time) if booking else None,
+            "endTime": format_hobart_iso(booking.end_time) if booking else None,
+            "status": (getattr(booking, "status", "scheduled") or "scheduled") if booking else "scheduled",
+            "amount": resolved_amount,
+            "rescheduleCount": reschedule_count,
+            "alreadyRescheduled": bool(reschedule_count >= 1),
+        }
+    else:
+        booking_dict = {
+            "id": booking.id if booking else session.booking_id,
+            "summary": booking.summary if booking else "Appointment",
+            "clientName": client_name,
+            "serviceName": service_name,
+            "providerName": provider_name,
+            "customerPhone": booking.customer_phone if booking else None,
+            "startTime": format_hobart_iso(booking.start_time) if booking else None,
+            "endTime": format_hobart_iso(booking.end_time) if booking else None,
+            "status": (getattr(booking, "status", "scheduled") or "scheduled") if booking else "scheduled",
+            "amount": resolved_amount,
+            "rescheduleCount": reschedule_count,
+            "alreadyRescheduled": bool(reschedule_count >= 1),
+        }
+
+    client_online = bool(
+        session.client_last_seen_at
+        and (datetime.utcnow() - session.client_last_seen_at).total_seconds() <= CLIENT_ONLINE_THRESHOLD_SECONDS
+    )
+
+    payload: Dict[str, Any] = {
+        "id": session.id,
+        "bookingId": session.booking_id,
+        "arrivalEventId": session.arrival_event_id,
+        "status": session.status,
+        "windowState": win["windowState"],
+        "windowOpensAt": win["windowOpensAt"],
+        "windowClosesAt": win["windowClosesAt"],
+        "canMessage": win["canMessage"],
+        "canVoiceCall": win["canVoiceCall"],
+        "arrivalChatEnabled": win["arrivalChatEnabled"],
+        "requireCheckinForChatAndCall": True,
+        "clientOnline": client_online,
+        "expiresAt": session.expires_at.isoformat() + "Z",
+        "activatedAt": session.activated_at.isoformat() + "Z" if session.activated_at else None,
+        "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
+        "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
+        "nextAlertAt": session.next_alert_at.isoformat() + "Z" if session.next_alert_at else None,
+        "alertCount": session.alert_count or 0,
+        "closedAt": session.closed_at.isoformat() + "Z" if session.closed_at else None,
+        "lastActivityAt": session.last_activity_at.isoformat() + "Z",
+        "booking": booking_dict,
+        "activeCall": serialize_arrival_call(active_call),
+    }
+    if not is_restricted:
+        payload["threadId"] = session.thread_id
+        payload["smsAccountKey"] = session.sms_account_key
+    if include_messages:
+        payload["messages"] = _arrival_messages(db, session.id, scrub_phones=is_restricted)
+    return payload
+
+
+def _require_arrival_client(
+    request: Request,
+    db: Session,
+    session_id: str,
+    *,
+    allow_invited_in_window: bool = True,
+) -> ArrivalSession:
+    authorization = request.headers.get("Authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "arrival" or not token:
+        raise HTTPException(status_code=401, detail="Arrival session token required.")
+    token_hash = _hash_arrival_token(token)
+    session = db.query(ArrivalSession).filter(
+        ArrivalSession.id == session_id,
+        or_(
+            ArrivalSession.client_token_hash == token_hash,
+            ArrivalSession.invite_token_hash == token_hash,
+        ),
+    ).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="This arrival session is not valid.")
+    now = datetime.utcnow()
+    if session.expires_at <= now:
+        if session.status not in {"closed", "expired"}:
+            session.status = "expired"
+            db.commit()
+        raise HTTPException(status_code=410, detail="This arrival session has expired.")
+    if session.status == "closed":
+        raise HTTPException(status_code=410, detail="This arrival session is closed.")
+    if session.status == "active":
+        return session
+    if session.status == "invited" and allow_invited_in_window:
+        booking = _arrival_booking(db, session.booking_id)
+        win = compute_arrival_window_info(booking, session, now_utc=now)
+        if win["windowState"] == "open":
+            return session
+        raise HTTPException(status_code=409, detail="Arrival window is not currently open.")
+    raise HTTPException(status_code=410, detail="This arrival session is closed.")
+
+
+def _arrival_public_link(invite_token: str, base_url: Optional[str] = None) -> str:
+    if base_url:
+        origin = base_url.rstrip("/")
+    else:
+        configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
+        fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
+        origin = configured or (f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190")
+    return f"{origin}/a/{invite_token}"
 
 
 def _arrival_thread_for_invite(
@@ -262,13 +719,14 @@ def _arrival_thread_for_invite(
         return thread
 
     now = datetime.utcnow()
+    sla_base = hobart_naive_to_utc_naive(start_time)
     thread = Thread(
         id=str(uuid.uuid4()),
         customer_phone=canonical_phone,
         sms_account_key=sms_account_key,
         state="resolved",
         priority="medium",
-        sla_due_at=start_time.replace(tzinfo=None) + timedelta(hours=24),
+        sla_due_at=sla_base + timedelta(hours=24),
         unread_count=0,
         created_at=now,
         updated_at=now,
@@ -291,8 +749,8 @@ def _issue_arrival_invite(
 ) -> tuple[ArrivalSession, str]:
     """Create one account-bound invitation while revoking older booking links."""
     now = datetime.utcnow()
-    local_start = start_time.replace(tzinfo=None)
-    local_end = end_time.replace(tzinfo=None)
+    local_start = to_hobart_naive(start_time)
+    local_end = to_hobart_naive(end_time)
     if local_end <= local_start:
         raise ValueError("Booking end time must be after its start time.")
 
@@ -306,9 +764,15 @@ def _issue_arrival_invite(
     booking = _arrival_booking(db, booking_id)
     if not booking:
         booking = CalendarEvent(
-            id=booking_id, summary=summary, customer_phone=customer_phone,
-            sms_account_key=sms_account_key, thread_id=thread.id,
-            start_time=local_start, end_time=local_end, status="scheduled", notes="",
+            id=booking_id,
+            summary=summary,
+            customer_phone=customer_phone,
+            sms_account_key=sms_account_key,
+            thread_id=thread.id,
+            start_time=local_start,
+            end_time=local_end,
+            status="scheduled",
+            notes="",
         )
         db.add(booking)
     else:
@@ -331,18 +795,27 @@ def _issue_arrival_invite(
         old_session.closed_at = now
         old_session.next_alert_at = None
         old_session.last_activity_at = now
+        close_open_calls_for_session(db, old_session.id, now_utc=now)
 
-    invite_token = _new_arrival_short_code()
+    session_id = str(uuid.uuid4())
+    link_nonce = secrets.token_urlsafe(24)
+    invite_token = _derive_arrival_short_code(session_id, link_nonce)
+    end_utc = hobart_naive_to_utc_naive(local_end)
     expires_at = min(
-        max(local_end + timedelta(hours=6), now + timedelta(hours=1)),
+        max(end_utc + timedelta(hours=6), now + timedelta(hours=1)),
         now + timedelta(days=30),
     )
     session = ArrivalSession(
-        id=str(uuid.uuid4()), booking_id=booking_id,
+        id=session_id,
+        booking_id=booking_id,
         thread_id=thread.id,
         sms_account_key=sms_account_key,
-        invite_token_hash=_hash_arrival_token(invite_token), status="invited",
-        expires_at=expires_at, created_at=now, last_activity_at=now,
+        link_nonce=link_nonce,
+        invite_token_hash=_hash_arrival_token(invite_token),
+        status="invited",
+        expires_at=expires_at,
+        created_at=now,
+        last_activity_at=now,
     )
     db.add(session)
     db.flush()
@@ -435,6 +908,72 @@ def _prepare_active_arrival_session(db: Session, session: ArrivalSession, now: d
     return True
 
 
+def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
+    booking = _arrival_booking(db, session.booking_id)
+    client_name, service_name, _ = _parse_summary_parts(booking.summary if booking else "Appointment")
+    label = redact_phone_numbers(f"{client_name} · {service_name}")
+    publish_employee_event(
+        event_type="customer_arrival",
+        alert_id=f"arrival:{session.id}",
+        payload={
+            "category": "customer_arrival",
+            "behavior": "continuous_until_ack",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": True,
+            "title": "Customer Has Arrived",
+            "bodyLines": [label, "Customer is waiting outside."],
+            "ackEndpoint": f"/api/arrival/admin/sessions/{session.id}/acknowledge",
+            "deepLinkPath": f"/arrivals?session={session.id}",
+            "sessionId": session.id,
+            "bookingId": session.booking_id,
+        },
+    )
+
+
+def emit_arrival_silence_event(session_id: str, booking_id: Optional[str] = None) -> None:
+    publish_employee_event(
+        event_type="alert_silenced",
+        alert_id=f"arrival:{session_id}",
+        payload={
+            "category": "customer_arrival",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Arrival Alert Acknowledged",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session_id}",
+            "sessionId": session_id,
+            "bookingId": booking_id,
+        },
+    )
+
+
+def emit_arrival_message_burst_event(
+    session_id: str,
+    booking_summary: Optional[str],
+    message_id: str,
+    message_text: str,
+) -> None:
+    client_name, _, _ = _parse_summary_parts(booking_summary)
+    snippet = redact_phone_numbers(f"{client_name}: {(message_text or '')[:140]}")
+    publish_employee_event(
+        event_type="arrival_message",
+        alert_id=f"msg:{message_id}",
+        payload={
+            "category": "arrival_message",
+            "behavior": "burst",
+            "burstCount": 1,
+            "forceMaxAlarmVolume": True,
+            "title": "Customer Arrival Message",
+            "bodyLines": [snippet],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session_id}",
+            "sessionId": session_id,
+        },
+    )
+
+
 def _ensure_persistent_vapid_keypair() -> tuple[Optional[str], str]:
     """Generate the app's signing identity once and retain it on the existing data volume."""
     data_dir = _dyn("DATA_DIR", DATA_DIR)
@@ -477,7 +1016,6 @@ def _ensure_persistent_vapid_keypair() -> tuple[Optional[str], str]:
 
 
 def _vapid_private_key() -> Optional[str]:
-    """Return a pywebpush-compatible PEM path without persisting a secret in source."""
     configured_path = os.getenv("VAPID_PRIVATE_KEY", "").strip()
     if configured_path:
         return configured_path
@@ -516,7 +1054,7 @@ def _push_configured() -> bool:
 
 
 def send_arrival_push_notifications(session_id: str, clear: bool = False) -> None:
-    """Best-effort delivery: an alert failure must never undo an arrival."""
+    """Best-effort delivery: emits SSE alarm/silence and dispatches ntfy + Web Push."""
     wp = _dyn("webpush", webpush)
     session_factory = _dyn("SessionLocal", SessionLocal)
     db = session_factory()
@@ -525,6 +1063,7 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
         if not session:
             return
         if clear:
+            emit_arrival_silence_event(session.id, session.booking_id)
             remaining_count = db.query(ArrivalSession).filter(
                 ArrivalSession.status == "active",
                 ArrivalSession.acknowledged_at.is_(None),
@@ -543,6 +1082,7 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 or session.expires_at <= datetime.utcnow()
             ):
                 return
+            emit_arrival_alarm_event(db, session)
             destination = (
                 f"/chat?thread={session.thread_id}&arrival={session.id}"
                 if session.thread_id
@@ -557,10 +1097,6 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 "sessionId": session.id,
                 "threadId": session.thread_id,
             })
-            # This is called for the initial activation and later reminder
-            # checks.  The durable per-session key means ntfy sees one
-            # meaningful arrival alert while Web Push retains its existing
-            # repeating-alarm behaviour.
             notify_fn = _dyn("send_notification", None)
             if notify_fn is None:
                 try:
@@ -595,8 +1131,6 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                     metadata={"arrival_session_id": session.id},
                 )
 
-        # ntfy is independent of browser Web Push. A missing VAPID key must
-        # not suppress the owner notification channel.
         if not _push_configured() or wp is None:
             return
         vapid_key_fn = _dyn("_vapid_private_key", _vapid_private_key)
@@ -645,6 +1179,7 @@ def send_arrival_clear_notifications(session_id: str) -> None:
 
 def process_due_arrival_alerts() -> int:
     """Claim and dispatch each due reminder once across concurrent workers."""
+    expire_stale_arrival_calls()
     now = datetime.utcnow()
     session_factory = _dyn("SessionLocal", SessionLocal)
     db = session_factory()
@@ -737,21 +1272,23 @@ async def arrival_alert_worker() -> None:
 
 
 def is_clear_customer_arrival(message: str) -> bool:
-    normalized = " ".join((message or "").casefold().replace("’", "'").split())
-    if not normalized or any(re.search(pattern, normalized) for pattern in ARRIVAL_NEGATIVE_PATTERNS):
+    """Detect unambiguous customer arrival SMS while rejecting questions and future/negative statements."""
+    raw = str(message or "").strip()
+    if not raw or "?" in raw:
         return False
-    return any(re.search(pattern, normalized) for pattern in ARRIVAL_POSITIVE_PATTERNS)
-
-
-ARRIVAL_AUTO_REPLY_BLOCK_WINDOW = timedelta(hours=2)
+    lowered = raw.casefold().replace("’", "'")
+    words_only = " ".join(re.sub(r"[^a-z0-9' ]+", " ", lowered).split())
+    if not words_only:
+        return False
+    if ARRIVAL_INTERROGATIVE_LEAD_RE.match(words_only):
+        return False
+    if any(re.search(pattern, words_only) for pattern in ARRIVAL_NEGATIVE_PATTERNS):
+        return False
+    return any(re.search(pattern, words_only) for pattern in ARRIVAL_POSITIVE_PATTERNS)
 
 
 def customer_arrival_has_been_recorded(db: Session, thread_id: str) -> bool:
-    """Return whether an arrival blocks automated replies for the next two hours.
-
-    The window protects the active arrival and appointment conversation without
-    permanently preventing a returning customer from booking again later.
-    """
+    """Return whether an arrival blocks automated replies for the next two hours."""
     cutoff = datetime.utcnow() - ARRIVAL_AUTO_REPLY_BLOCK_WINDOW
     return db.query(ThreadEvent.id).filter(
         ThreadEvent.thread_id == thread_id,
@@ -793,6 +1330,191 @@ def record_customer_arrival_event(
     return True
 
 
+def ensure_session_for_booking(db: Session, booking: CalendarEvent) -> ArrivalSession:
+    """Idempotently fetch or create an ArrivalSession for a scheduled CalendarEvent."""
+    now = datetime.utcnow()
+    existing = (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.booking_id == booking.id,
+            ArrivalSession.status.in_(["invited", "active"]),
+            ArrivalSession.expires_at > now,
+        )
+        .order_by(ArrivalSession.created_at.desc())
+        .first()
+    )
+    if existing:
+        return existing
+
+    session_id = str(uuid.uuid4())
+    nonce = secrets.token_urlsafe(24)
+    token = _derive_arrival_short_code(session_id, nonce)
+    end_utc = hobart_naive_to_utc_naive(booking.end_time)
+    expires_at = min(max(end_utc + timedelta(hours=6), now + timedelta(hours=1)), now + timedelta(days=30))
+    account_key = booking.sms_account_key or "primary"
+    thread_id = booking.thread_id
+    if not thread_id and booking.customer_phone:
+        c_phone = canonical_phone_number(booking.customer_phone)
+        matched_thread = (
+            db.query(Thread)
+            .filter(Thread.sms_account_key == account_key, Thread.customer_phone == c_phone)
+            .first()
+        )
+        if matched_thread:
+            thread_id = matched_thread.id
+            booking.thread_id = thread_id
+
+    created = ArrivalSession(
+        id=session_id,
+        booking_id=booking.id,
+        thread_id=thread_id,
+        sms_account_key=account_key,
+        link_nonce=nonce,
+        invite_token_hash=_hash_arrival_token(token),
+        status="invited",
+        expires_at=expires_at,
+        created_at=now,
+        last_activity_at=now,
+    )
+    db.add(created)
+    db.flush()
+    return created
+
+
+def handle_inbound_sms_arrival_tunnel(
+    db: Session,
+    thread: Thread,
+    customer_message_id: str,
+    body: Optional[str],
+    received_at_naive: datetime,
+) -> Dict[str, Any]:
+    """Evaluate inbound SMS against booking arrival windows, activating or mirroring into ArrivalSession."""
+    text = str(body or "").strip()
+    now = received_at_naive or datetime.utcnow()
+    emp_cfg = load_employee_app_config()
+    arrival_check_fn = _dyn("is_clear_customer_arrival", is_clear_customer_arrival)
+    arrival_record_fn = _dyn("record_customer_arrival_event", record_customer_arrival_event)
+    clear_phrase = bool(callable(arrival_check_fn) and arrival_check_fn(text))
+
+    c_phone = canonical_phone_number(thread.customer_phone)
+    candidate_bookings = (
+        db.query(CalendarEvent)
+        .filter(
+            or_(
+                CalendarEvent.thread_id == thread.id,
+                CalendarEvent.customer_phone == c_phone,
+                CalendarEvent.customer_phone == thread.customer_phone,
+            ),
+            or_(
+                CalendarEvent.status.is_(None),
+                ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+            ),
+        )
+        .order_by(CalendarEvent.start_time.asc())
+        .all()
+    )
+
+    active_session = (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.thread_id == thread.id,
+            ArrivalSession.sms_account_key == thread.sms_account_key,
+            ArrivalSession.status == "active",
+            ArrivalSession.expires_at > now,
+        )
+        .order_by(ArrivalSession.activated_at.desc())
+        .first()
+    )
+
+    in_window_booking: Optional[CalendarEvent] = None
+    in_window_session: Optional[ArrivalSession] = active_session
+    if not in_window_session:
+        before_min = int(emp_cfg.get("arrivalWindowBeforeMinutes", 30))
+        after_min = int(emp_cfg.get("arrivalWindowAfterMinutes", 30))
+        for b in candidate_bookings:
+            s_utc = hobart_naive_to_utc_naive(b.start_time)
+            if (s_utc - timedelta(minutes=before_min)) <= now <= (s_utc + timedelta(minutes=after_min)):
+                in_window_booking = b
+                in_window_session = ensure_session_for_booking(db, b)
+                break
+    elif in_window_session:
+        in_window_booking = _arrival_booking(db, in_window_session.booking_id)
+
+    result: Dict[str, Any] = {
+        "customer_arrived": False,
+        "activated_session_id": None,
+        "mirrored_session_id": None,
+        "mirrored_message_id": None,
+        "mirrored_booking_summary": in_window_booking.summary if in_window_booking else None,
+        "arrival_notification_key": "",
+    }
+
+    if clear_phrase:
+        if in_window_session is not None:
+            arrival_record_fn(db, thread, customer_message_id, "clear-phrase")
+            if in_window_session.status != "active":
+                in_window_session.status = "active"
+                in_window_session.activated_at = now
+                in_window_session.acknowledged_at = None
+                in_window_session.last_alert_at = now
+                in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
+                in_window_session.alert_count = (in_window_session.alert_count or 0) + 1
+                _record_arrival_link_thread_event(db, in_window_session, now)
+                db.add(ArrivalChatMessage(
+                    id=str(uuid.uuid4()),
+                    session_id=in_window_session.id,
+                    sender="system",
+                    text="Customer has arrived via SMS.",
+                    created_at=now,
+                ))
+            elif in_window_session.acknowledged_at is not None:
+                in_window_session.acknowledged_at = None
+                in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
+
+            chat_msg = ArrivalChatMessage(
+                id=str(uuid.uuid4()),
+                session_id=in_window_session.id,
+                sender="client",
+                text=redact_phone_numbers(text),
+                created_at=now,
+            )
+            db.add(chat_msg)
+            in_window_session.last_activity_at = now
+            result["customer_arrived"] = True
+            result["activated_session_id"] = in_window_session.id
+            result["mirrored_session_id"] = in_window_session.id
+            result["mirrored_message_id"] = chat_msg.id
+            result["arrival_notification_key"] = in_window_session.id
+            return result
+
+        if not candidate_bookings:
+            recorded = arrival_record_fn(db, thread, customer_message_id, "clear-phrase")
+            result["customer_arrived"] = True
+            if recorded:
+                result["arrival_notification_key"] = customer_message_id
+            return result
+
+        # Customer has scheduled booking(s), all outside the arrival window -> do not false-trigger arrival
+        return result
+
+    if in_window_session is not None and text:
+        chat_msg = ArrivalChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=in_window_session.id,
+            sender="client",
+            text=redact_phone_numbers(text),
+            created_at=now,
+        )
+        db.add(chat_msg)
+        in_window_session.last_activity_at = now
+        result["mirrored_session_id"] = in_window_session.id
+        result["mirrored_message_id"] = chat_msg.id
+        if in_window_session.status == "active":
+            result["customer_arrived"] = True
+
+    return result
+
+
 def normalize_simulator_customer_phone(phone: str) -> str:
     """Apply the SMS transport's phone rules and return the app's canonical form."""
     normalized = mobilemessage_service.normalize_sms_destination(phone)
@@ -805,19 +1527,36 @@ def normalize_simulator_customer_phone(phone: str) -> str:
 
 
 __all__ = [
+    "to_hobart_naive",
+    "hobart_naive_to_utc_naive",
+    "format_hobart_iso",
     "_hash_arrival_token",
     "_arrival_booking",
     "_arrival_messages",
     "_arrival_payload",
     "_arrival_public_link",
     "_base62_encode",
+    "_derive_arrival_short_code",
     "_new_arrival_short_code",
+    "ensure_arrival_invite_token",
+    "is_session_superseded",
+    "sanitized_client_booking_view",
+    "compute_arrival_window_info",
     "_arrival_thread_for_invite",
     "_issue_arrival_invite",
     "_prepare_active_arrival_session",
     "_bind_legacy_arrival_session",
     "_record_arrival_link_thread_event",
     "_require_arrival_client",
+    "emit_arrival_alarm_event",
+    "emit_arrival_silence_event",
+    "emit_arrival_message_burst_event",
+    "ensure_session_for_booking",
+    "handle_inbound_sms_arrival_tunnel",
+    "expire_stale_arrival_calls",
+    "serialize_arrival_call",
+    "get_active_arrival_call",
+    "close_open_calls_for_session",
     "is_clear_customer_arrival",
     "customer_arrival_has_been_recorded",
     "record_customer_arrival_event",
@@ -826,11 +1565,13 @@ __all__ = [
     "send_arrival_push_notifications",
     "send_arrival_clear_notifications",
     "normalize_simulator_customer_phone",
+    "ARRIVAL_INTERROGATIVE_LEAD_RE",
     "ARRIVAL_NEGATIVE_PATTERNS",
     "ARRIVAL_POSITIVE_PATTERNS",
     "ARRIVAL_ALERT_INTERVAL_SECONDS",
     "ARRIVAL_ALERT_LEASE_SECONDS",
     "ARRIVAL_AUTO_REPLY_BLOCK_WINDOW",
+    "CLIENT_ONLINE_THRESHOLD_SECONDS",
     "_ensure_persistent_vapid_keypair",
     "_vapid_private_key",
     "_vapid_public_key",

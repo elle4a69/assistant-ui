@@ -102,13 +102,54 @@ def _dyn_session_local():
     return SessionLocal
 
 
+def ensure_additive_schema(target_engine=None) -> None:
+    """Idempotently create missing tables and additive SQLite columns without seeding sample rows."""
+    try:
+        import backend.models.domain  # noqa: F401
+    except ImportError:
+        try:
+            import models.domain  # noqa: F401
+        except ImportError:
+            pass
+    eff_engine = target_engine or _dyn_engine()
+    Base.metadata.create_all(bind=eff_engine)
+    try:
+        with eff_engine.connect() as conn:
+            arr_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(arrival_sessions)").fetchall()}
+            if arr_cols:
+                for col_name, col_type in (
+                    ("thread_id", "VARCHAR"),
+                    ("sms_account_key", "VARCHAR"),
+                    ("link_nonce", "VARCHAR"),
+                    ("arrival_event_id", "VARCHAR"),
+                    ("acknowledged_at", "DATETIME"),
+                    ("last_alert_at", "DATETIME"),
+                    ("next_alert_at", "DATETIME"),
+                    ("alert_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("client_last_seen_at", "DATETIME"),
+                ):
+                    if col_name not in arr_cols:
+                        conn.exec_driver_sql(f'ALTER TABLE arrival_sessions ADD COLUMN "{col_name}" {col_type}')
+                conn.commit()
+            cal_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(calendar_events)").fetchall()}
+            if cal_cols:
+                for col_name, col_type in (
+                    ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
+                ):
+                    if col_name not in cal_cols:
+                        conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
+                conn.commit()
+    except Exception:
+        pass
+
+
 def init_db():
     """Create database tables, run additive SQLite column migrations, and seed initial records if empty."""
     import uuid
     from datetime import datetime, timedelta
 
     eff_engine = _dyn_engine()
-    Base.metadata.create_all(bind=eff_engine)
+    ensure_additive_schema(eff_engine)
 
     # Auto-migration for SQLite columns on calendar_events
     try:
@@ -124,6 +165,11 @@ def init_db():
                     conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN sms_account_key VARCHAR")
                 if "thread_id" not in col_names:
                     conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN thread_id VARCHAR")
+                for col_name, col_type in (
+                    ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
+                ):
+                    if col_name not in col_names:
+                        conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
                 conn.exec_driver_sql(
                     "CREATE INDEX IF NOT EXISTS ix_calendar_events_sms_account_key "
                     "ON calendar_events (sms_account_key)"
@@ -221,11 +267,13 @@ def init_db():
                     additive_columns = {
                         "thread_id": "VARCHAR",
                         "sms_account_key": "VARCHAR",
+                        "link_nonce": "VARCHAR",
                         "arrival_event_id": "VARCHAR",
                         "acknowledged_at": "DATETIME",
                         "last_alert_at": "DATETIME",
                         "next_alert_at": "DATETIME",
                         "alert_count": "INTEGER NOT NULL DEFAULT 0",
+                        "client_last_seen_at": "DATETIME",
                     }
                     for column_name, column_type in additive_columns.items():
                         if column_name not in arrival_columns:
@@ -251,6 +299,41 @@ def init_db():
                         "ON arrival_sessions (next_alert_at)"
                     )
                     conn.commit()
+                conn.exec_driver_sql("""
+                    CREATE TABLE IF NOT EXISTS employee_app_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type VARCHAR NOT NULL,
+                        alert_id VARCHAR,
+                        payload_json TEXT NOT NULL DEFAULT '{}',
+                        created_at DATETIME NOT NULL
+                    )
+                """)
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_employee_app_events_created_at "
+                    "ON employee_app_events (created_at)"
+                )
+                conn.exec_driver_sql("""
+                    CREATE TABLE IF NOT EXISTS arrival_call_sessions (
+                        id VARCHAR NOT NULL PRIMARY KEY,
+                        arrival_session_id VARCHAR NOT NULL REFERENCES arrival_sessions(id) ON DELETE CASCADE,
+                        caller VARCHAR NOT NULL,
+                        status VARCHAR NOT NULL DEFAULT 'ringing',
+                        offer_sdp TEXT NOT NULL,
+                        answer_sdp TEXT,
+                        client_candidates_json TEXT NOT NULL DEFAULT '[]',
+                        provider_candidates_json TEXT NOT NULL DEFAULT '[]',
+                        sms_wake_sent BOOLEAN NOT NULL DEFAULT 0,
+                        created_at DATETIME NOT NULL,
+                        answered_at DATETIME,
+                        ended_at DATETIME,
+                        updated_at DATETIME NOT NULL
+                    )
+                """)
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_call_sessions_arrival_session_id "
+                    "ON arrival_call_sessions (arrival_session_id)"
+                )
+                conn.commit()
             except Exception:
                 pass
 
@@ -382,6 +465,7 @@ __all__ = [
     "SessionLocal",
     "get_db",
     "db_session",
+    "ensure_additive_schema",
     "init_db",
     "sqlite_connect_args",
     "set_sqlite_pragma",

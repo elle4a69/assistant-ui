@@ -6,9 +6,10 @@ This module MUST NOT import anything from `backend.main`, `main`, or any route m
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections import defaultdict
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
 
 try:
     from backend.core.config import BOOKING_REMINDER_LOCK
@@ -49,6 +50,14 @@ _operations_code_deployment_lock: threading.Lock = threading.Lock()
 _quick_replies_lock: threading.Lock = threading.Lock()
 _vapid_key_lock: threading.Lock = threading.Lock()
 
+# Calendar mutation, WebRTC signaling, and Employee SSE synchronization
+CALENDAR_MUTATION_LOCK: threading.RLock = threading.RLock()
+WEBRTC_SIGNAL_LOCK: threading.RLock = threading.RLock()
+EMPLOYEE_EVENT_WAKEUP: asyncio.Event = asyncio.Event()
+_employee_config_lock: threading.RLock = threading.RLock()
+_employee_sse_lock: threading.Lock = threading.Lock()
+_employee_sse_waiters: Set[Tuple[Any, Any]] = set()
+
 # Operations code security boundaries
 OPERATIONS_CODE_BLOCKED_PARTS: Set[str] = {
     ".codex-secrets",
@@ -88,6 +97,12 @@ __all__ = [
     "_quick_replies_lock",
     "_vapid_key_lock",
     "BOOKING_REMINDER_LOCK",
+    "CALENDAR_MUTATION_LOCK",
+    "WEBRTC_SIGNAL_LOCK",
+    "EMPLOYEE_EVENT_WAKEUP",
+    "_employee_config_lock",
+    "_employee_sse_lock",
+    "_employee_sse_waiters",
     "OPERATIONS_CODE_BLOCKED_PARTS",
     "OPERATIONS_CODE_BLOCKED_NAMES",
     "KNOWLEDGE_CHUNKS",

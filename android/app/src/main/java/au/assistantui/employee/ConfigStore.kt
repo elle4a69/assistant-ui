@@ -1,0 +1,232 @@
+package au.assistantui.employee
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class AppConfigSyncResult(
+    val frontendBuildChanged: Boolean,
+    val previousBuildId: String,
+    val currentBuildId: String
+)
+
+class ConfigStore(context: Context) : VolumePersistence {
+
+    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    var serverOrigin: String
+        get() = prefs.getString(KEY_SERVER_ORIGIN, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_SERVER_ORIGIN, value.trim()).commit()
+        }
+
+    var employeeUsername: String
+        get() = prefs.getString(KEY_EMPLOYEE_USERNAME, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_EMPLOYEE_USERNAME, value.trim()).apply()
+        }
+
+    var sessionCookieValue: String
+        get() = prefs.getString(KEY_SESSION_COOKIE, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_SESSION_COOKIE, value.trim()).commit()
+        }
+
+    var lastEventId: Long
+        get() = prefs.getLong(KEY_LAST_EVENT_ID, -1L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_EVENT_ID, value).apply()
+        }
+
+    var frontendBuildId: String
+        get() = prefs.getString(KEY_FRONTEND_BUILD_ID, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_FRONTEND_BUILD_ID, value.trim()).commit()
+        }
+
+    var arrivalTriggerSmsNumbers: Set<String>
+        get() {
+            val raw = prefs.getString(KEY_SMS_NUMBERS_JSON, "[]").orEmpty()
+            return try {
+                val arr = JSONArray(raw)
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }
+            } catch (_: Exception) {
+                emptySet()
+            }
+        }
+        set(value) {
+            val arr = JSONArray()
+            value.map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+            prefs.edit().putString(KEY_SMS_NUMBERS_JSON, arr.toString()).commit()
+        }
+
+    var arrivalTriggerSmsKeywords: List<String>
+        get() {
+            val raw = prefs.getString(KEY_SMS_KEYWORDS_JSON, "[]").orEmpty()
+            return try {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        set(value) {
+            val arr = JSONArray()
+            value.map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+            prefs.edit().putString(KEY_SMS_KEYWORDS_JSON, arr.toString()).commit()
+        }
+
+    var newBookingChimeCount: Int
+        get() = prefs.getInt(KEY_NEW_BOOKING_CHIME_COUNT, 2).coerceIn(1, 10)
+        set(value) {
+            prefs.edit().putInt(KEY_NEW_BOOKING_CHIME_COUNT, value.coerceIn(1, 10)).apply()
+        }
+
+    var voiceCallEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_CALL_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOICE_CALL_ENABLED, value).apply()
+        }
+
+    var sseConnected: Boolean
+        get() = prefs.getBoolean(KEY_SSE_CONNECTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SSE_CONNECTED, value).apply()
+        }
+
+    var firstReadinessPromptShown: Boolean
+        get() = prefs.getBoolean(KEY_FIRST_READINESS_SHOWN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_FIRST_READINESS_SHOWN, value).apply()
+        }
+
+    var activeAlertEnvelope: DeclarativeAlertEnvelope?
+        get() {
+            val raw = prefs.getString(KEY_ACTIVE_ALERT_JSON, null) ?: return null
+            return try {
+                DeclarativeAlertEnvelope.fromJsonString(raw)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_ACTIVE_ALERT_JSON).commit()
+            } else {
+                prefs.edit().putString(KEY_ACTIVE_ALERT_JSON, value.toJsonString()).commit()
+            }
+        }
+
+    fun hasAuthenticatedSession(): Boolean {
+        return serverOrigin.isNotEmpty() && sessionCookieValue.isNotEmpty()
+    }
+
+    fun clearSession() {
+        prefs.edit()
+            .remove(KEY_SESSION_COOKIE)
+            .putLong(KEY_LAST_EVENT_ID, -1L)
+            .putBoolean(KEY_SSE_CONNECTED, false)
+            .remove(KEY_ACTIVE_ALERT_JSON)
+            .commit()
+    }
+
+    override fun getPreOverrideAlarmVolume(): Int {
+        return prefs.getInt(
+            KEY_PRE_OVERRIDE_ALARM_VOLUME,
+            VolumeOverrideTracker.NO_OVERRIDE_SENTINEL
+        )
+    }
+
+    override fun commitPreOverrideAlarmVolume(volume: Int): Boolean {
+        return prefs.edit()
+            .putInt(KEY_PRE_OVERRIDE_ALARM_VOLUME, volume)
+            .commit()
+    }
+
+    /**
+     * Synchronizes local preferences from `/api/employee/app-config`.
+     */
+    fun syncFromAppConfigJson(json: JSONObject): AppConfigSyncResult {
+        val previousBuild = frontendBuildId
+        val nextBuild = json.optString("frontendBuildId").trim()
+
+        if (json.has("arrivalTriggerSmsNumbers")) {
+            val numsArr = json.optJSONArray("arrivalTriggerSmsNumbers")
+            val nextNumbers = mutableSetOf<String>()
+            if (numsArr != null) {
+                for (i in 0 until numsArr.length()) {
+                    val v = numsArr.optString(i).trim()
+                    if (v.isNotEmpty()) nextNumbers.add(v)
+                }
+            }
+            arrivalTriggerSmsNumbers = nextNumbers
+        }
+
+        if (json.has("arrivalTriggerSmsKeywords")) {
+            val kwArr = json.optJSONArray("arrivalTriggerSmsKeywords")
+            val nextKeywords = mutableListOf<String>()
+            if (kwArr != null) {
+                for (i in 0 until kwArr.length()) {
+                    val v = kwArr.optString(i).trim()
+                    if (v.isNotEmpty()) nextKeywords.add(v)
+                }
+            }
+            arrivalTriggerSmsKeywords = nextKeywords
+        }
+
+        if (json.has("newBookingChimeCount")) {
+            newBookingChimeCount = json.optInt("newBookingChimeCount", 2).coerceIn(1, 10)
+        }
+
+        if (json.has("voiceCallEnabled")) {
+            voiceCallEnabled = json.optBoolean("voiceCallEnabled", true)
+        }
+
+        if (nextBuild.isNotEmpty()) {
+            frontendBuildId = nextBuild
+        }
+
+        val buildChanged = previousBuild.isNotEmpty() &&
+            nextBuild.isNotEmpty() &&
+            previousBuild != nextBuild
+
+        return AppConfigSyncResult(
+            frontendBuildChanged = buildChanged,
+            previousBuildId = previousBuild,
+            currentBuildId = nextBuild
+        )
+    }
+
+    companion object {
+        const val AUTH_COOKIE_NAME = "assistant_ui_admin_session"
+        private const val PREFS_NAME = "assistant_employee_shell_prefs"
+
+        private const val KEY_SERVER_ORIGIN = "server_origin"
+        private const val KEY_EMPLOYEE_USERNAME = "employee_username"
+        private const val KEY_SESSION_COOKIE = "session_cookie"
+        private const val KEY_LAST_EVENT_ID = "last_event_id"
+        private const val KEY_FRONTEND_BUILD_ID = "frontend_build_id"
+        private const val KEY_SMS_NUMBERS_JSON = "arrival_trigger_sms_numbers"
+        private const val KEY_SMS_KEYWORDS_JSON = "arrival_trigger_sms_keywords"
+        private const val KEY_NEW_BOOKING_CHIME_COUNT = "new_booking_chime_count"
+        private const val KEY_VOICE_CALL_ENABLED = "voice_call_enabled"
+        private const val KEY_SSE_CONNECTED = "sse_connected"
+        private const val KEY_FIRST_READINESS_SHOWN = "first_readiness_shown"
+        private const val KEY_ACTIVE_ALERT_JSON = "active_alert_json"
+        private const val KEY_PRE_OVERRIDE_ALARM_VOLUME = "pre_override_alarm_volume"
+    }
+}

@@ -106,7 +106,7 @@ def test_services_and_manual_bookings(monkeypatch, tmp_path):
         assert res_data["arrivalLink"].startswith("http")
         assert "/a/" in res_data["arrivalLink"]
         assert res_data["arrivalLink"] in sent_messages[0][1]
-        assert "When you arrive, tap:" in sent_messages[0][1]
+        assert "Please tap here for address & arrival instructions:" in sent_messages[0][1]
         assert sent_messages[0][2] == "primary"
 
         # The selected sender must own both the SMS dispatch and conversation.

@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import Mock
 
 import pytest
@@ -7,17 +8,109 @@ import mobilemessage_service
 import main
 
 
-def configured(monkeypatch):
+def configured_mobilemessage(monkeypatch):
     monkeypatch.setattr(
         mobilemessage_service,
         "load_config",
-        lambda: {"username": "user", "password": "pass", "sender": "", "enabled": True},
+        lambda: {
+            "outboundProvider": "mobilemessage",
+            "mobilemessageEnabled": True,
+            "username": "user",
+            "password": "pass",
+            "sender": "",
+            "enabled": True,
+        },
     )
     monkeypatch.setattr(mobilemessage_service, "_resolved_sender", None)
 
 
-def test_send_uses_default_registered_sender_and_idempotency_key(monkeypatch):
-    configured(monkeypatch)
+def configured_android_gateway(monkeypatch, *, sim_number=None, enabled=True):
+    monkeypatch.setattr(
+        mobilemessage_service,
+        "load_config",
+        lambda: {
+            "outboundProvider": "android_gateway",
+            "androidGatewayEnabled": enabled,
+            "androidGatewayUrl": "https://sms-gateway-hub.fly.dev",
+            "androidGatewayUsername": "agw_user",
+            "androidGatewayPassword": "agw_secret",
+            "androidGatewaySimNumber": sim_number,
+            "androidGatewayWebhookSecret": "",
+            "mobilemessageEnabled": True,
+            "username": "mm_user",
+            "password": "mm_pass",
+            "sender": "61400000010",
+            "enabled": True,
+        },
+    )
+
+
+def test_default_outbound_uses_android_gateway_with_uuid_id_and_optional_sim(monkeypatch):
+    configured_android_gateway(monkeypatch, sim_number=2)
+    send_response = Mock(ok=True, status_code=202)
+    send_response.json.return_value = {
+        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "reply-very-long-idempotency-key-exceeding-36-chars")),
+        "state": "Pending",
+        "recipients": [{"phoneNumber": "+61411111111", "state": "Pending"}],
+    }
+    post = Mock(return_value=send_response)
+    monkeypatch.setattr(mobilemessage_service.requests, "post", post)
+
+    result = mobilemessage_service.send_sms(
+        "0411 111 111",
+        "Hello via Android Gateway",
+        idempotency_key="reply-very-long-idempotency-key-exceeding-36-chars",
+    )
+
+    assert result["status"] == "success"
+    assert result["provider"] == "android_gateway"
+    assert post.call_args.args[0] == "https://sms-gateway-hub.fly.dev/api/3rdparty/v1/message"
+    sent_json = post.call_args.kwargs["json"]
+    assert sent_json["phoneNumbers"] == ["+61411111111"]
+    assert sent_json["message"] == "Hello via Android Gateway"
+    assert sent_json["simNumber"] == 2
+    assert len(sent_json["id"]) == 36
+    uuid.UUID(sent_json["id"])
+
+
+def test_android_gateway_omits_sim_number_when_none_and_fails_closed_on_failed_state(monkeypatch):
+    configured_android_gateway(monkeypatch, sim_number=None)
+    failed_response = Mock(ok=True, status_code=200)
+    failed_response.json.return_value = {
+        "state": "Processed",
+        "recipients": [{"phoneNumber": "+61411111111", "state": "Failed", "error": "Radio off for +61411111111"}],
+    }
+    post = Mock(return_value=failed_response)
+    monkeypatch.setattr(mobilemessage_service.requests, "post", post)
+
+    result = mobilemessage_service.send_sms("+61411111111", "Hello")
+
+    assert "simNumber" not in post.call_args.kwargs["json"]
+    assert result["status"] == "error"
+    err = mobilemessage_service.delivery_error(result)
+    assert err is not None
+    assert "+61411111111" not in err
+    assert "[redacted-phone]" in err
+
+
+def test_android_gateway_fails_closed_when_disabled_or_unconfigured(monkeypatch):
+    configured_android_gateway(monkeypatch, enabled=False)
+    res_disabled = mobilemessage_service.send_sms("+61411111111", "Hello")
+    assert res_disabled["status"] == "error"
+    assert "disabled" in mobilemessage_service.delivery_error(res_disabled).lower()
+
+    monkeypatch.setattr(
+        mobilemessage_service,
+        "load_config",
+        lambda: {"outboundProvider": "android_gateway", "androidGatewayEnabled": True, "androidGatewayUrl": ""},
+    )
+    res_unconf = mobilemessage_service.send_sms("+61411111111", "Hello")
+    assert res_unconf["status"] == "error"
+    assert "not configured" in mobilemessage_service.delivery_error(res_unconf).lower()
+
+
+def test_mobilemessage_send_uses_default_registered_sender_and_idempotency_key(monkeypatch):
+    configured_mobilemessage(monkeypatch)
     sender_response = Mock(ok=True)
     sender_response.json.return_value = {
         "results": [{"sender": "61400000000", "is_default": True}]
@@ -39,7 +132,7 @@ def test_send_uses_default_registered_sender_and_idempotency_key(monkeypatch):
 
 
 def test_http_200_with_rejected_message_is_an_error(monkeypatch):
-    configured(monkeypatch)
+    configured_mobilemessage(monkeypatch)
     monkeypatch.setattr(mobilemessage_service, "_resolved_sender", "61400000000")
     send_response = Mock(ok=True, status_code=200)
     send_response.json.return_value = {
@@ -55,7 +148,7 @@ def test_http_200_with_rejected_message_is_an_error(monkeypatch):
 
 
 def test_invalid_australian_mobile_is_blocked_before_gateway_call(monkeypatch):
-    configured(monkeypatch)
+    configured_android_gateway(monkeypatch)
     get = Mock()
     post = Mock()
     monkeypatch.setattr(mobilemessage_service.requests, "get", get)
@@ -74,8 +167,8 @@ def test_invalid_australian_mobile_is_blocked_before_gateway_call(monkeypatch):
     post.assert_not_called()
 
 
-def test_local_australian_mobile_is_normalized_for_gateway(monkeypatch):
-    configured(monkeypatch)
+def test_local_australian_mobile_is_normalized_for_mobilemessage_gateway(monkeypatch):
+    configured_mobilemessage(monkeypatch)
     monkeypatch.setattr(mobilemessage_service, "_resolved_sender", "61400000000")
     send_response = Mock(ok=True, status_code=200)
     send_response.json.return_value = {
@@ -119,7 +212,7 @@ def test_booking_preserves_availability_conflict_status(monkeypatch):
     monkeypatch.setattr(
         main,
         "booking_availability_error",
-        lambda *_args: "The requested time is unavailable.",
+        lambda *_args, **_kwargs: "The requested time is unavailable.",
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -130,111 +223,70 @@ def test_booking_preserves_availability_conflict_status(monkeypatch):
     db.rollback.assert_called_once_with()
 
 
-def test_secondary_account_uses_its_own_credentials_and_sender(monkeypatch):
-    configs = {
-        "primary": {"username": "one", "password": "p1", "sender": "61400000010", "enabled": True},
-        "secondary": {"username": "two", "password": "p2", "sender": "61420136756", "enabled": True},
-    }
-    monkeypatch.setattr(mobilemessage_service, "load_config", lambda key="primary": configs[key])
-    send_response = Mock(ok=True, status_code=200)
-    send_response.json.return_value = {"results": [{"status": "success", "message_id": "two"}]}
-    post = Mock(return_value=send_response)
-    monkeypatch.setattr(mobilemessage_service.requests, "post", post)
-
-    result = mobilemessage_service.send_sms(
-        "0411111111",
-        "Hello from line two",
-        account_key="secondary",
+def test_unknown_account_key_and_mismatched_custom_sender_are_rejected(monkeypatch):
+    monkeypatch.setattr(
+        mobilemessage_service,
+        "load_config",
+        lambda: {
+            "outboundProvider": "mobilemessage",
+            "mobilemessageEnabled": True,
+            "username": "one",
+            "password": "p1",
+            "sender": "61400000010",
+            "enabled": True,
+        },
     )
-
-    assert result["status"] == "success"
-    assert post.call_args.kwargs["auth"].username == "two"
-    assert post.call_args.kwargs["json"]["messages"][0]["sender"] == "61420136756"
-
-
-def test_account_rejects_sender_from_the_other_line(monkeypatch):
-    configs = {
-        "primary": {"username": "one", "password": "p1", "sender": "61400000010", "enabled": True},
-        "secondary": {"username": "two", "password": "p2", "sender": "61420136756", "enabled": True},
-    }
-    monkeypatch.setattr(mobilemessage_service, "load_config", lambda key="primary": configs[key])
     post = Mock()
     monkeypatch.setattr(mobilemessage_service.requests, "post", post)
 
-    result = mobilemessage_service.send_sms(
+    unknown_res = mobilemessage_service.send_sms("0411111111", "Hi", account_key="secondary")
+    assert unknown_res == {"status": "error", "reason": "Unknown SMS account"}
+
+    wrong_sender = mobilemessage_service.send_sms(
         "0411111111",
         "Wrong identity",
-        custom_sender="61400000010",
-        account_key="secondary",
+        custom_sender="61420136756",
+        account_key="primary",
     )
-
-    assert result["status"] == "error"
-    assert "does not belong" in result["reason"]
+    assert wrong_sender["status"] == "error"
+    assert "does not belong" in wrong_sender["reason"]
     post.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "accounts,destination,expected",
-    [
-        (
-            {
-                "primary": {"sender": "04 0000 0010", "enabled": True},
-                "secondary": {"sender": "+61 400 000 010", "enabled": True},
-            },
-            "61400000010",
-            None,
-        ),
-        (
-            {
-                "primary": {"sender": "61400000010", "enabled": True},
-                "secondary": {"sender": "61400000010", "enabled": True},
-            },
-            "61400000010",
-            None,
-        ),
-        (
-            {
-                "primary": {"sender": "61400000010", "enabled": True},
-                "secondary": {"sender": "61400000010", "enabled": False},
-            },
-            "04 0000 0010",
-            "primary",
-        ),
-    ],
-)
-def test_inbound_account_matching_requires_exactly_one_enabled_sender(monkeypatch, accounts, destination, expected):
-    monkeypatch.setattr(mobilemessage_service, "load_accounts_config", lambda: accounts)
+def test_inbound_mobilemessage_matching_works_independently_of_outbound_provider(monkeypatch):
+    configured_android_gateway(monkeypatch)
+    assert mobilemessage_service.matched_account_key_for_inbound_number("04 0000 0010") == "primary"
+    assert mobilemessage_service.matched_account_key_for_inbound_number("+61 400 000 010") == "primary"
 
-    assert mobilemessage_service.matched_account_key_for_inbound_number(destination) == expected
+    for bad_dest in (None, "", "   ", "61499999999"):
+        assert mobilemessage_service.matched_account_key_for_inbound_number(bad_dest) is None
 
-
-@pytest.mark.parametrize("destination", [None, "", "   ", "61499999999"])
-def test_inbound_account_matching_rejects_missing_blank_and_unknown_destinations(monkeypatch, destination):
     monkeypatch.setattr(
         mobilemessage_service,
-        "load_accounts_config",
-        lambda: {"primary": {"sender": "61400000010", "enabled": True}},
+        "load_config",
+        lambda: {
+            "outboundProvider": "android_gateway",
+            "mobilemessageEnabled": False,
+            "sender": "61400000010",
+            "enabled": False,
+        },
     )
-
-    assert mobilemessage_service.matched_account_key_for_inbound_number(destination) is None
-
-
-def test_save_accounts_config_rejects_duplicate_enabled_normalized_senders(monkeypatch, tmp_path):
-    config_path = tmp_path / "mobilemessage.json"
-    monkeypatch.setattr(mobilemessage_service, "CONFIG_PATH", str(config_path))
-
-    assert mobilemessage_service.save_accounts_config({
-        "primary": {"sender": "04 0000 0010", "enabled": True},
-        "secondary": {"sender": "+61 400 000 010", "enabled": True},
-    }) is False
-    assert not config_path.exists()
+    assert mobilemessage_service.matched_account_key_for_inbound_number("61400000010") is None
 
 
-def test_gateway_settings_do_not_expose_saved_password(monkeypatch):
+def test_gateway_settings_do_not_expose_saved_passwords_or_webhook_secret(monkeypatch):
     monkeypatch.setattr(
         main.mobilemessage_service,
         "load_config",
         lambda: {
+            "outboundProvider": "android_gateway",
+            "androidGatewayEnabled": True,
+            "androidGatewayUrl": "https://sms-gateway-hub.fly.dev",
+            "androidGatewayUsername": "agw_user",
+            "androidGatewayPassword": "agw_secret_value",
+            "androidGatewaySimNumber": 1,
+            "androidGatewayWebhookSecret": "wh_secret_value",
+            "mobilemessageEnabled": True,
             "username": "user",
             "password": "secret",
             "sender": "61400000000",
@@ -244,5 +296,10 @@ def test_gateway_settings_do_not_expose_saved_password(monkeypatch):
 
     result = main.get_mobilemessage_settings()
 
+    assert result["outboundProvider"] == "android_gateway"
     assert result["password"] == ""
     assert result["hasPassword"] is True
+    assert result["androidGatewayPassword"] == ""
+    assert result["hasAndroidGatewayPassword"] is True
+    assert result["androidGatewayWebhookSecret"] == ""
+    assert result["hasAndroidGatewayWebhookSecret"] is True

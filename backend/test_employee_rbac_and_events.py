@@ -1,0 +1,404 @@
+"""Comprehensive RBAC, cryptographic session isolation, PII scrubbing, and pool-safe SSE tests."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import backend.core.database as core_db
+import backend.main as main
+from backend.core.database import Base, get_db
+from backend.models.domain import (
+    ArrivalCallSession,
+    ArrivalSession,
+    CalendarEvent,
+    EmployeeAppEvent,
+    Thread,
+)
+from backend.services.employee_service import (
+    publish_employee_event,
+    redact_phone_numbers,
+)
+
+
+@pytest.fixture
+def isolated_env(monkeypatch, tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    main.app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setattr(core_db, "engine", engine)
+    monkeypatch.setattr(core_db, "SessionLocal", TestingSession)
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(main, "SessionLocal", TestingSession)
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "AVAILABILITY_CONFIG_PATH", str(tmp_path / "availability_config.json"))
+    monkeypatch.setattr(main, "WORKING_HOURS_PATH", str(tmp_path / "working_hours.json"))
+    monkeypatch.setattr(main.calendar_service, "service", None)
+    monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "super-secret-admin")
+
+    yield TestingSession, tmp_path
+    main.app.dependency_overrides.clear()
+
+
+def test_redact_phone_numbers_scrubs_au_and_intl_while_preserving_dates_uuids_and_links():
+    sample = (
+        "Client +61 412 345 678 / 0412-345-678 / 61498765432 / +1 (555) 234-5678 "
+        "booked 2026-11-26T14:30:00+11:00 id 123e4567-e89b-12d3-a456-426614174000 "
+        "link https://example.com/a/1234567890AbCdEf for $250"
+    )
+    scrubbed = redact_phone_numbers(sample)
+    assert "+61 412" not in scrubbed
+    assert "0412-345-678" not in scrubbed
+    assert "61498765432" not in scrubbed
+    assert "555" not in scrubbed
+    assert scrubbed.count("[redacted-phone]") == 4
+    assert "2026-11-26T14:30:00+11:00" in scrubbed
+    assert "123e4567-e89b-12d3-a456-426614174000" in scrubbed
+    assert "/a/1234567890AbCdEf" in scrubbed
+    assert "$250" in scrubbed
+
+
+def test_employee_enable_rejected_with_409_when_admin_password_unset(isolated_env, monkeypatch):
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "")
+    client = TestClient(main.app)
+    res = client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff1",
+            "employeePassword": "staff-password-123",
+        },
+    )
+    assert res.status_code == 409
+    assert "APP_PASSWORD" in res.json()["detail"]
+
+
+def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env):
+    TestingSession, _ = isolated_env
+    admin_client = TestClient(main.app)
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).json() == {"authenticated": True, "role": "admin"}
+
+    # Configure employee account via admin
+    save_res = admin_client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff",
+            "employeePassword": "staff-password-999",
+            "newBookingChimeCount": 3,
+            "webrtcTurnUrls": [
+                "turn:turn.example.com:3478?transport=udp",
+                "turns:turn.example.com:443?transport=tcp",
+            ],
+            "webrtcTurnUsername": "turnuser",
+            "webrtcTurnPassword": "turnsecret",
+            "webrtcForceRelay": True,
+        },
+    )
+    assert save_res.status_code == 200
+    settings_body = save_res.json()
+    assert settings_body["employeeEnabled"] is True
+    assert settings_body["hasEmployeePassword"] is True
+    assert "employeePassword" not in settings_body
+    assert "employeePasswordHash" not in settings_body
+    assert "webrtcTurnPassword" not in settings_body
+    assert settings_body["hasWebrtcTurnPassword"] is True
+
+    # Seed a booking containing raw phone in summary and notes
+    now_hobart = datetime.now(ZoneInfo("Australia/Hobart")).replace(tzinfo=None)
+    with TestingSession() as db:
+        t = Thread(
+            id="t-rbac-1",
+            customer_phone="+61412345678",
+            sms_account_key="primary",
+            state="resolved",
+            priority="medium",
+            sla_due_at=datetime.utcnow() + timedelta(hours=2),
+            unread_count=0,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        b = CalendarEvent(
+            id="b-rbac-1",
+            summary="Sam 0412 345 678 - Relaxation 60m (Tori)",
+            customer_phone="+61412345678",
+            sms_account_key="primary",
+            thread_id="t-rbac-1",
+            start_time=now_hobart + timedelta(minutes=20),
+            end_time=now_hobart + timedelta(minutes=80),
+            status="scheduled",
+            notes="Private note with phone +61412345678",
+            amount=220,
+        )
+        db.add_all([t, b])
+        db.commit()
+
+    # Log in as employee
+    emp_client = TestClient(main.app)
+    emp_login = emp_client.post(
+        "/api/auth/login",
+        json={"username": "staff", "password": "staff-password-999"},
+    )
+    assert emp_login.status_code == 200
+    assert emp_login.json() == {"authenticated": True, "role": "employee"}
+    assert emp_client.get("/api/auth/status").json() == {"authenticated": True, "role": "employee"}
+
+    # Allowlisted GET /api/calendar/bookings succeeds and scrubs PII
+    emp_bookings = emp_client.get("/api/calendar/bookings")
+    assert emp_bookings.status_code == 200
+    item = next(x for x in emp_bookings.json() if x["id"] == "b-rbac-1")
+    assert "[redacted-phone]" in item["summary"]
+    assert "0412" not in item["summary"]
+    assert "0412" not in item["clientName"]
+    assert item["customerPhone"] is None
+    assert item["notes"] == ""
+    assert item["threadId"] is None
+    assert item["amount"] == 220
+
+    # Allowlisted availability & app-config succeed
+    assert emp_client.get("/api/settings/availability").status_code == 200
+    assert emp_client.get("/api/settings/working-hours").status_code == 200
+    app_cfg = emp_client.get("/api/employee/app-config")
+    assert app_cfg.status_code == 200
+    assert app_cfg.json()["newBookingChimeCount"] == 3
+    assert app_cfg.json()["webrtcForceRelay"] is True
+    assert len(app_cfg.json()["webrtcIceServers"]) == 2
+
+    # Public POST /api/calendar/bookings MUST return 403 Forbidden for employee (L2-B1)!
+    create_attempt = emp_client.post(
+        "/api/calendar/bookings",
+        json={
+            "serviceId": "srv-1",
+            "name": "Blocked Attempt",
+            "phone": "0412345678",
+            "startTime": (now_hobart + timedelta(hours=3)).isoformat(),
+        },
+    )
+    assert create_attempt.status_code == 403
+
+    # Non-allowlisted admin endpoints MUST return 403 (NEVER 401)
+    for method, forbidden_path in (
+        ("GET", "/api/threads"),
+        ("GET", "/api/settings"),
+        ("GET", "/api/settings/employee-app"),
+        ("GET", "/api/settings/mobilemessage"),
+        ("GET", "/api/push/config"),
+        ("DELETE", "/api/calendar/bookings/b-rbac-1"),
+        ("PUT", "/api/calendar/bookings/b-rbac-1"),
+        ("POST", "/api/arrival/admin/bookings/b-rbac-1/invite"),
+    ):
+        resp = emp_client.request(method, forbidden_path, json={})
+        assert resp.status_code == 403, f"Expected 403 for {method} {forbidden_path}, got {resp.status_code}"
+
+    # Rotating employee password increments authEpoch and immediately revokes old cookie (401)
+    rotate_res = admin_client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff",
+            "employeePassword": "rotated-password-888",
+        },
+    )
+    assert rotate_res.status_code == 200
+    revoked_check = emp_client.get("/api/calendar/bookings")
+    assert revoked_check.status_code == 401
+
+
+def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolated_env):
+    TestingSession, _ = isolated_env
+    admin_client = TestClient(main.app)
+    admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
+    admin_client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff",
+            "employeePassword": "staff-password-999",
+        },
+    )
+    emp_client = TestClient(main.app)
+    emp_client.post("/api/auth/login", json={"username": "staff", "password": "staff-password-999"})
+
+    now_utc = datetime.utcnow()
+    now_hobart = datetime.now(ZoneInfo("Australia/Hobart")).replace(tzinfo=None)
+    with TestingSession() as db:
+        # Insert an 8-day-old event that should be pruned
+        old_ev = EmployeeAppEvent(
+            event_type="new_booking",
+            alert_id="booking:old",
+            payload_json='{"title":"Old"}',
+            created_at=now_utc - timedelta(days=8),
+        )
+        b = CalendarEvent(
+            id="b-sse-1",
+            summary="Jordan +61499888777 - Deep Tissue (Tori)",
+            customer_phone="+61499888777",
+            start_time=now_hobart,
+            end_time=now_hobart + timedelta(hours=1),
+            status="scheduled",
+        )
+        s = ArrivalSession(
+            id="s-sse-1",
+            booking_id="b-sse-1",
+            invite_token_hash="hash-sse-1",
+            status="active",
+            expires_at=now_utc + timedelta(hours=2),
+            activated_at=now_utc - timedelta(minutes=1),
+            acknowledged_at=None,
+            created_at=now_utc - timedelta(minutes=5),
+            last_activity_at=now_utc - timedelta(minutes=1),
+        )
+        c = ArrivalCallSession(
+            id="c-sse-1",
+            arrival_session_id="s-sse-1",
+            caller="client",
+            status="ringing",
+            offer_sdp="v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
+            created_at=now_utc - timedelta(seconds=5),
+            updated_at=now_utc - timedelta(seconds=5),
+        )
+        db.add_all([old_ev, b, s, c])
+        db.commit()
+
+    # Publish a live event containing forbidden keys and raw phone numbers
+    ev_id = publish_employee_event(
+        event_type="arrival_message",
+        alert_id="msg:test-1",
+        payload={
+            "category": "arrival_message",
+            "behavior": "burst",
+            "burstCount": 1,
+            "forceMaxAlarmVolume": True,
+            "title": "Msg from 0499 888 777",
+            "bodyLines": ["Call me on +61499888777"],
+            "customerPhone": "+61499888777",
+            "notes": "secret note",
+            "threadId": "secret-thread",
+            "deepLinkPath": "/arrivals?session=s-sse-1",
+        },
+    )
+    assert ev_id is not None
+
+    # Stream initial snapshot + replay from Last-Event-ID: 1
+    sse_res = emp_client.get(
+        "/api/employee/events?streamTimeoutSeconds=0.05",
+        headers={"Last-Event-ID": str(ev_id - 1)},
+    )
+    assert sse_res.status_code == 200
+    assert sse_res.headers["x-accel-buffering"] == "no"
+    assert "no-cache" in sse_res.headers["cache-control"]
+    body_text = sse_res.text
+    assert "event: snapshot" in body_text
+    assert "event: arrival_message" in body_text
+    assert "arrival:s-sse-1" in body_text
+    assert "call:c-sse-1" in body_text
+    assert "0499" not in body_text
+    assert "+61499888777" not in body_text
+    assert "customerPhone" not in body_text
+    assert "secret-thread" not in body_text
+
+    # Verify >7-day-old event was pruned
+    with TestingSession() as db:
+        assert db.query(EmployeeAppEvent).filter(EmployeeAppEvent.alert_id == "booking:old").count() == 0
+
+
+def test_arrival_quick_replies_defaults_employee_update_persistence_and_validation(isolated_env):
+    admin_client = TestClient(main.app)
+    admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
+    admin_client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff",
+            "employeePassword": "staff-password-999",
+            "newBookingChimeCount": 4,
+        },
+    )
+
+    emp_client = TestClient(main.app)
+    assert emp_client.post("/api/auth/login", json={"username": "staff", "password": "staff-password-999"}).status_code == 200
+
+    # 1. GET /api/employee/app-config includes 6 arrivalQuickReplies defaults
+    cfg_res = emp_client.get("/api/employee/app-config")
+    assert cfg_res.status_code == 200
+    cfg_data = cfg_res.json()
+    assert len(cfg_data["arrivalQuickReplies"]) == 6
+    assert cfg_data["arrivalQuickReplies"][0] == {
+        "slot": 0,
+        "label": "5min",
+        "message": "Give me 5 mins, won't be long!",
+    }
+    assert cfg_data["arrivalQuickReplies"][5] == {
+        "slot": 5,
+        "label": "Call me",
+        "message": "All set, tap Call or message me when you're at the door.",
+    }
+    initial_version = cfg_data["configVersion"]
+
+    # Sensitive /api/settings/employee-app remains blocked for employee
+    assert emp_client.get("/api/settings/employee-app").status_code == 403
+
+    # 2. PUT /api/arrival/admin/quick-replies succeeds for employee role and persists across reloads
+    updated_items = [
+        {"slot": 0, "label": "2min", "message": "Be right there in 2 mins!"},
+        {"slot": 1, "label": "10min", "message": "Give me 10 mins, won't be long!"},
+        {"slot": 2, "label": "15min", "message": "Running 15 mins behind, thanks for waiting!"},
+        {"slot": 3, "label": "Ready", "message": "Come on up now."},
+        {"slot": 4, "label": "Door", "message": "Come to the front door and head inside."},
+        {"slot": 5, "label": "Call me", "message": "Tap Call when you arrive."},
+    ]
+    put_res = emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": updated_items})
+    assert put_res.status_code == 200
+    put_body = put_res.json()
+    assert put_body["status"] == "ok"
+    assert put_body["arrivalQuickReplies"] == updated_items
+
+    # Verify persistence via fresh employee & admin reads, without touching other fields
+    reloaded_emp = emp_client.get("/api/employee/app-config").json()
+    assert reloaded_emp["arrivalQuickReplies"] == updated_items
+    assert reloaded_emp["configVersion"] == initial_version + 1
+    assert reloaded_emp["newBookingChimeCount"] == 4
+
+    reloaded_admin = admin_client.get("/api/settings/employee-app").json()
+    assert reloaded_admin["arrivalQuickReplies"] == updated_items
+    assert reloaded_admin["newBookingChimeCount"] == 4
+
+    # 3. Reject empty label, empty message, >20-char label, or wrong item count with 400/422
+    bad_empty_label = [dict(item) for item in updated_items]
+    bad_empty_label[0]["label"] = "   "
+    assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": bad_empty_label}).status_code in {400, 422}
+
+    bad_empty_msg = [dict(item) for item in updated_items]
+    bad_empty_msg[1]["message"] = ""
+    assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": bad_empty_msg}).status_code in {400, 422}
+
+    bad_long_label = [dict(item) for item in updated_items]
+    bad_long_label[2]["label"] = "x" * 21
+    assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": bad_long_label}).status_code in {400, 422}
+
+    assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": updated_items[:5]}).status_code in {400, 422}

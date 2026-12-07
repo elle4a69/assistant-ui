@@ -23,6 +23,8 @@ from .operations import *
 from .operations import router as operations_router
 from .bootcamp import *
 from .bootcamp import router as bootcamp_router
+from .employee import *
+from .employee import router as employee_router
 from .misc import *
 from .misc import router as misc_router
 
@@ -36,6 +38,7 @@ from . import (
     settings,
     operations,
     bootcamp,
+    employee,
     misc,
 )
 
@@ -49,6 +52,7 @@ __all__ = [
     "settings_router",
     "operations_router",
     "bootcamp_router",
+    "employee_router",
     "misc_router",
     *auth.__all__,
     *booking.__all__,
@@ -59,5 +63,6 @@ __all__ = [
     *settings.__all__,
     *operations.__all__,
     *bootcamp.__all__,
+    *employee.__all__,
     *misc.__all__,
 ]

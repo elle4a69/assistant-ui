@@ -1,86 +1,402 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Clock3, Loader2, MapPin, Send, Volume2, VolumeX } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Calendar,
+  CalendarClock,
+  CheckCircle2,
+  Clock3,
+  DollarSign,
+  Loader2,
+  MapPin,
+  Mic,
+  MicOff,
+  PhoneCall,
+  PhoneIncoming,
+  PhoneOff,
+  Send,
+  Volume2,
+  VolumeX,
+  XCircle,
+} from 'lucide-react';
 import {
   activateArrival,
-  ArrivalSession,
+  type ArrivalClientBookingSummary,
+  type ArrivalInviteStatusResponse,
+  type ArrivalRescheduleSlot,
+  type ArrivalSession,
+  type ArrivalWindowState,
+  cancelArrivalBooking,
+  computeArrivalWindow,
   getArrivalInviteStatus,
   getClientArrivalSession,
+  getProviderAvatarUrl,
+  listArrivalRescheduleSlots,
+  parseBookingSummaryParts,
+  rescheduleArrivalBooking,
   sendClientArrivalMessage,
 } from './api';
+import { unlockVoiceRingtoneAudio } from './incomingMessageAlarm';
+import { useArrivalVoiceCall } from './useArrivalVoiceCall';
 
-const SESSION_ID_KEY = 'arrival.sessionId';
-const SESSION_TOKEN_KEY = 'arrival.clientToken';
+export const INVITE_TOKEN_STORAGE_KEY = 'arrival.inviteToken';
+export const SESSION_ID_KEY = 'arrival.sessionId';
+export const SESSION_TOKEN_KEY = 'arrival.clientToken';
 
-function fragmentInvite(): string {
-  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  return params.get('invite') || '';
+const BUSINESS_TIME_ZONE = 'Australia/Hobart';
+
+export function extractFragmentInvite(hash: string): string {
+  const params = new URLSearchParams((hash || '').replace(/^#/, ''));
+  return (params.get('invite') || '').trim();
+}
+
+export function resolveAndPersistArrivalInviteToken(
+  hash: string,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+  replaceHistoryUrl?: () => void,
+): string {
+  const fromHash = extractFragmentInvite(hash);
+  if (fromHash) {
+    const previousInvite = storage.getItem(INVITE_TOKEN_STORAGE_KEY);
+    if (previousInvite && previousInvite !== fromHash) {
+      storage.removeItem(SESSION_ID_KEY);
+      storage.removeItem(SESSION_TOKEN_KEY);
+    }
+    // Persist invite token BEFORE window.history.replaceState removes #invite=...
+    storage.setItem(INVITE_TOKEN_STORAGE_KEY, fromHash);
+    replaceHistoryUrl?.();
+    return fromHash;
+  }
+  return (
+    storage.getItem(INVITE_TOKEN_STORAGE_KEY)
+    || storage.getItem(SESSION_TOKEN_KEY)
+    || ''
+  ).trim();
+}
+
+export function getArrivalPollingIntervalMs(
+  windowState: ArrivalWindowState,
+  isActive: boolean,
+): number | null {
+  if (isActive) return 2_000;
+  if (windowState === 'open' || windowState === 'too_early') return 15_000;
+  return null;
+}
+
+function buildSafeGoogleMapsUrl(rawUrl?: string, address?: string): string | null {
+  const trimmedUrl = (rawUrl || '').trim();
+  if (trimmedUrl) {
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall back to address query if custom URL is malformed
+    }
+  }
+  const trimmedAddress = (address || '').trim();
+  if (trimmedAddress) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmedAddress)}`;
+  }
+  return null;
+}
+
+function formatHobartDateTimeRange(
+  startIso: string | null | undefined,
+  endIso?: string | null | undefined,
+): string {
+  if (!startIso) return 'Scheduled time pending';
+  const start = new Date(startIso);
+  if (Number.isNaN(start.getTime())) return startIso;
+
+  const datePart = start.toLocaleDateString('en-AU', {
+    timeZone: BUSINESS_TIME_ZONE,
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const startClock = start.toLocaleTimeString('en-AU', {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  if (!endIso) return `${datePart} · ${startClock}`;
+  const end = new Date(endIso);
+  if (Number.isNaN(end.getTime())) return `${datePart} · ${startClock}`;
+
+  const endClock = end.toLocaleTimeString('en-AU', {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} · ${startClock} – ${endClock}`;
+}
+
+function getHobartDateKey(isoValue: string): string {
+  const parsed = new Date(isoValue);
+  if (Number.isNaN(parsed.getTime())) return isoValue.slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-AU', {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(parsed);
+  const pick = (t: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === t)?.value || '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
+}
+
+function formatHobartDateChip(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const utcMidday = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return utcMidday.toLocaleDateString('en-AU', {
+    timeZone: 'UTC',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
+}
+
+function formatHobartSlotTime(isoValue: string): string {
+  const parsed = new Date(isoValue);
+  if (Number.isNaN(parsed.getTime())) return isoValue;
+  return parsed.toLocaleTimeString('en-AU', {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
 export default function ArrivalClientView() {
+  const [inviteToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return resolveAndPersistArrivalInviteToken(
+      window.location.hash,
+      window.sessionStorage,
+      () => window.history.replaceState(null, '', '/arrival'),
+    );
+  });
+
+  const [statusData, setStatusData] = useState<ArrivalInviteStatusResponse | null>(null);
   const [session, setSession] = useState<ArrivalSession | null>(null);
-  const [checkingInvite, setCheckingInvite] = useState(Boolean(fragmentInvite()));
+  const [loadingInitial, setLoadingInitial] = useState<boolean>(Boolean(inviteToken));
   const [activating, setActivating] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [text, setText] = useState('');
   const [speakReplies, setSpeakReplies] = useState(false);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Self-service Reschedule & Cancel UI state
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [availableSlots, setAvailableSlots] = useState<ArrivalRescheduleSlot[]>([]);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>('');
+  const [selectedSlotStart, setSelectedSlotStart] = useState<string>('');
+  const [rescheduling, setRescheduling] = useState(false);
+  const [rescheduleLimitOpen, setRescheduleLimitOpen] = useState(false);
+  const [rescheduleSuccessModal, setRescheduleSuccessModal] = useState<{
+    formattedTime: string;
+    smsSent: boolean;
+  } | null>(null);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelledBookingSnapshot, setCancelledBookingSnapshot] = useState<ArrivalClientBookingSummary | null>(null);
+  const [arrivalConfirmOpen, setArrivalConfirmOpen] = useState(false);
+
   const seenProviderMessages = useRef(new Set<string>());
-  const invite = fragmentInvite();
+  const unlockedRefreshTriggeredRef = useRef(false);
 
-  const credentials = useCallback(() => ({
-    id: window.sessionStorage.getItem(SESSION_ID_KEY) || '',
-    token: window.sessionStorage.getItem(SESSION_TOKEN_KEY) || '',
-  }), []);
-
-  const refresh = useCallback(async () => {
-    const { id, token } = credentials();
-    if (!id || !token) return;
-    try {
-      const next = await getClientArrivalSession(id, token);
-      setSession(next);
-      setError('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'This arrival chat is no longer available.');
-      window.sessionStorage.removeItem(SESSION_ID_KEY);
-      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    }
-  }, [credentials]);
-
+  // Unlock Web Audio ringtone on first user gesture anywhere on the page
   useEffect(() => {
-    if (!invite) {
-      setCheckingInvite(false);
+    const unlock = () => {
+      unlockVoiceRingtoneAudio();
+    };
+    window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+    window.addEventListener('keydown', unlock, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Tick local clock so check-in unlocks live the exact second now >= windowOpensAt
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const syncSessionCredentials = useCallback((nextSessionId: string | null, nextToken: string | null) => {
+    if (typeof window === 'undefined') return;
+    if (nextSessionId && nextToken) {
+      window.sessionStorage.setItem(SESSION_ID_KEY, nextSessionId);
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, nextToken);
+    }
+  }, []);
+
+  const refreshStatusAndSession = useCallback(async (isInitial = false) => {
+    if (!inviteToken) {
+      if (isInitial) setLoadingInitial(false);
       return;
     }
-    window.sessionStorage.removeItem(SESSION_ID_KEY);
-    window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    setSession(null);
-    let mounted = true;
-    void getArrivalInviteStatus(invite)
-      .then(result => {
-        if (!mounted || !result.active || !result.session || !result.clientToken) return;
-        window.sessionStorage.setItem(SESSION_ID_KEY, result.session.id);
-        window.sessionStorage.setItem(SESSION_TOKEN_KEY, result.clientToken);
-        window.history.replaceState(null, '', '/arrival');
-        setSession(result.session);
-      })
-      .catch(err => {
-        if (mounted) setError(err instanceof Error ? err.message : 'This arrival link is not valid.');
-      })
-      .finally(() => {
-        if (mounted) setCheckingInvite(false);
-      });
-    return () => { mounted = false; };
-  }, [invite]);
+    try {
+      const nextStatus = await getArrivalInviteStatus(inviteToken);
+      setStatusData(nextStatus);
+
+      const resolvedSessionId = nextStatus.sessionId || nextStatus.session?.id || null;
+      const resolvedClientToken = nextStatus.clientToken || inviteToken;
+
+      if (resolvedSessionId && (nextStatus.windowState === 'open' || nextStatus.active)) {
+        syncSessionCredentials(resolvedSessionId, resolvedClientToken);
+        try {
+          const fullSession = await getClientArrivalSession(resolvedSessionId, resolvedClientToken);
+          setSession(fullSession);
+        } catch {
+          if (nextStatus.session) {
+            setSession(nextStatus.session);
+          }
+        }
+      } else {
+        setSession(nextStatus.session ?? null);
+      }
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'This arrival link is no longer valid.');
+    } finally {
+      if (isInitial) setLoadingInitial(false);
+    }
+  }, [inviteToken, syncSessionCredentials]);
 
   useEffect(() => {
-    if (checkingInvite) return;
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [checkingInvite, refresh]);
+    void refreshStatusAndSession(true);
+  }, [refreshStatusAndSession]);
 
+  const booking: ArrivalClientBookingSummary | null = useMemo(() => {
+    return cancelledBookingSnapshot ?? session?.booking ?? statusData?.booking ?? null;
+  }, [cancelledBookingSnapshot, session?.booking, statusData?.booking]);
+
+  const isBookingCancelled = useMemo(() => {
+    if (cancelledBookingSnapshot) return true;
+    const rawStatus = (booking?.status || '').toLowerCase();
+    return rawStatus === 'cancelled' || rawStatus === 'canceled';
+  }, [booking?.status, cancelledBookingSnapshot]);
+
+  const effectiveWindow = useMemo(() => {
+    if (isBookingCancelled) {
+      return {
+        windowState: 'closed' as ArrivalWindowState,
+        windowOpensAt: null,
+        windowClosesAt: null,
+      };
+    }
+    const beforeMinutes = statusData?.arrivalWindowBeforeMinutes ?? 30;
+    const afterMinutes = statusData?.arrivalWindowAfterMinutes ?? 30;
+    const localCalc = computeArrivalWindow({
+      startTime: booking?.startTime,
+      beforeMinutes,
+      afterMinutes,
+      nowMs,
+      bookingStatus: booking?.status,
+      sessionStatus: session?.status ?? (statusData?.active ? 'active' : undefined),
+    });
+
+    if (statusData?.windowState === 'closed') {
+      return {
+        windowState: 'closed' as ArrivalWindowState,
+        windowOpensAt: statusData.windowOpensAt ?? localCalc.windowOpensAt,
+        windowClosesAt: statusData.windowClosesAt ?? localCalc.windowClosesAt,
+      };
+    }
+
+    // Live auto-unlock when local clock crosses windowOpensAt
+    const opensAtIso = statusData?.windowOpensAt ?? localCalc.windowOpensAt;
+    const closesAtIso = statusData?.windowClosesAt ?? localCalc.windowClosesAt;
+    if (statusData?.windowState === 'too_early' && opensAtIso) {
+      const opensMs = Date.parse(opensAtIso);
+      const closesMs = closesAtIso ? Date.parse(closesAtIso) : Infinity;
+      if (Number.isFinite(opensMs) && nowMs >= opensMs && nowMs <= closesMs) {
+        return {
+          windowState: 'open' as ArrivalWindowState,
+          windowOpensAt: opensAtIso,
+          windowClosesAt: closesAtIso,
+        };
+      }
+    }
+
+    return {
+      windowState: statusData?.windowState ?? localCalc.windowState,
+      windowOpensAt: opensAtIso,
+      windowClosesAt: closesAtIso,
+    };
+  }, [
+    booking?.startTime,
+    booking?.status,
+    isBookingCancelled,
+    nowMs,
+    session?.status,
+    statusData?.active,
+    statusData?.arrivalWindowAfterMinutes,
+    statusData?.arrivalWindowBeforeMinutes,
+    statusData?.windowClosesAt,
+    statusData?.windowOpensAt,
+    statusData?.windowState,
+  ]);
+
+  // Immediately pull fresh session credentials when a 'too_early' link crosses into 'open'
+  useEffect(() => {
+    if (
+      statusData?.windowState === 'too_early'
+      && effectiveWindow.windowState === 'open'
+      && !unlockedRefreshTriggeredRef.current
+    ) {
+      unlockedRefreshTriggeredRef.current = true;
+      void refreshStatusAndSession(false);
+    } else if (statusData?.windowState !== 'too_early') {
+      unlockedRefreshTriggeredRef.current = false;
+    }
+  }, [effectiveWindow.windowState, refreshStatusAndSession, statusData?.windowState]);
+
+  const isCheckedIn = Boolean(
+    !isBookingCancelled
+    && (statusData?.active || session?.status === 'active'),
+  );
+
+  // Adaptive visibility-gated polling (2s when open/active, 15s when too_early)
+  useEffect(() => {
+    if (!inviteToken || loadingInitial) return undefined;
+    const intervalMs = getArrivalPollingIntervalMs(effectiveWindow.windowState, isCheckedIn);
+    if (intervalMs === null) return undefined;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshStatusAndSession(false);
+      }
+    }, intervalMs);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshStatusAndSession(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [effectiveWindow.windowState, inviteToken, isCheckedIn, loadingInitial, refreshStatusAndSession]);
+
+  // Optional speech synthesis for incoming provider replies
   useEffect(() => {
     if (!session?.messages) return;
     for (const message of session.messages) {
@@ -91,36 +407,119 @@ export default function ArrivalClientView() {
         seenProviderMessages.current.add(message.id);
       }
     }
-  }, [session, speakReplies]);
+  }, [session?.messages, speakReplies]);
 
-  const activate = async () => {
-    if (!invite || activating) return;
+  const activeSessionId = useMemo(() => {
+    if (typeof window === 'undefined') return session?.id ?? statusData?.sessionId ?? null;
+    return (
+      session?.id
+      || statusData?.sessionId
+      || window.sessionStorage.getItem(SESSION_ID_KEY)
+      || null
+    );
+  }, [session?.id, statusData?.sessionId]);
+
+  const activeClientToken = useMemo(() => {
+    if (typeof window === 'undefined') return statusData?.clientToken || inviteToken;
+    return (
+      statusData?.clientToken
+      || window.sessionStorage.getItem(SESSION_TOKEN_KEY)
+      || inviteToken
+    );
+  }, [inviteToken, statusData?.clientToken]);
+
+  const canVoiceCall = Boolean(
+    !isBookingCancelled
+    && effectiveWindow.windowState === 'open'
+    && activeSessionId
+    && activeClientToken
+    && isCheckedIn
+    && (statusData?.canVoiceCall ?? true),
+  );
+
+  const canMessage = Boolean(
+    !isBookingCancelled
+    && effectiveWindow.windowState === 'open'
+    && activeSessionId
+    && activeClientToken
+    && isCheckedIn
+    && (statusData?.canMessage ?? true)
+    && statusData?.arrivalChatEnabled !== false,
+  );
+
+  const alreadyRescheduled = Boolean(
+    statusData?.alreadyRescheduled
+    || booking?.alreadyRescheduled
+    || (statusData?.rescheduleCount ?? booking?.rescheduleCount ?? 0) >= 1,
+  );
+
+  const canSelfManage = Boolean(
+    !isBookingCancelled
+    && !isCheckedIn
+    && effectiveWindow.windowState !== 'closed'
+    && (statusData?.canSelfManage ?? statusData?.canModifyBooking),
+  );
+
+  const voiceCall = useArrivalVoiceCall({
+    role: 'client',
+    sessionId: activeSessionId,
+    clientToken: activeClientToken,
+    enabled: Boolean(
+      (canVoiceCall || voiceCallActive)
+      && !isBookingCancelled
+      && effectiveWindow.windowState === 'open'
+      && activeSessionId
+      && activeClientToken,
+    ),
+    iceServers: session?.webrtcIceServers?.length
+      ? session.webrtcIceServers
+      : statusData?.webrtcIceServers,
+    forceRelay: session?.webrtcForceRelay ?? statusData?.webrtcForceRelay ?? false,
+  });
+
+  useEffect(() => {
+    setVoiceCallActive(voiceCall.phase !== 'idle');
+  }, [voiceCall.phase]);
+
+  const handleActivate = async () => {
+    unlockVoiceRingtoneAudio();
+    if (
+      !inviteToken
+      || activating
+      || isBookingCancelled
+      || effectiveWindow.windowState === 'closed'
+      || effectiveWindow.windowState === 'expired'
+    ) {
+      return;
+    }
     setActivating(true);
     setError('');
+    setNotice('');
     try {
-      const result = await activateArrival(invite);
-      window.sessionStorage.setItem(SESSION_ID_KEY, result.session.id);
-      window.sessionStorage.setItem(SESSION_TOKEN_KEY, result.clientToken);
-      window.history.replaceState(null, '', '/arrival');
+      const result = await activateArrival(inviteToken);
+      syncSessionCredentials(result.session.id, result.clientToken);
       setSession(result.session);
+      setArrivalConfirmOpen(false);
+      setRescheduleOpen(false);
+      setCancelConfirmOpen(false);
+      await refreshStatusAndSession(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'This arrival link could not be used.');
+      setError(err instanceof Error ? err.message : 'Check-in could not be completed.');
     } finally {
       setActivating(false);
     }
   };
 
-  const send = async (event: FormEvent) => {
+  const handleSendMessage = async (event: FormEvent) => {
     event.preventDefault();
     const message = text.trim();
-    const { id, token } = credentials();
-    if (!message || !id || !token || sending) return;
+    if (!message || !activeSessionId || !activeClientToken || sending) return;
     setSending(true);
     setError('');
     try {
-      await sendClientArrivalMessage(id, token, message);
+      await sendClientArrivalMessage(activeSessionId, activeClientToken, message);
       setText('');
-      await refresh();
+      await refreshStatusAndSession(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Message failed to send.');
     } finally {
@@ -128,70 +527,811 @@ export default function ArrivalClientView() {
     }
   };
 
-  if (!session) {
+  const openReschedulePicker = async () => {
+    unlockVoiceRingtoneAudio();
+    if (!inviteToken) return;
+    if (alreadyRescheduled) {
+      setCancelConfirmOpen(false);
+      setRescheduleOpen(false);
+      setRescheduleLimitOpen(true);
+      return;
+    }
+    setCancelConfirmOpen(false);
+    setRescheduleOpen(true);
+    setLoadingSlots(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await listArrivalRescheduleSlots(inviteToken);
+      setAvailableSlots(response.allSlots);
+      const dates = Array.from(new Set(response.allSlots.map(s => getHobartDateKey(s.startTime))));
+      setSelectedDateKey(dates[0] || '');
+      setSelectedSlotStart('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load available reschedule times.');
+    } finally {
+      setLoadingSlots(false);
+    }
+  };
+
+  const slotsByDate = useMemo(() => {
+    const grouped = new Map<string, ArrivalRescheduleSlot[]>();
+    for (const slot of availableSlots) {
+      const key = getHobartDateKey(slot.startTime);
+      const list = grouped.get(key) || [];
+      list.push(slot);
+      grouped.set(key, list);
+    }
+    return grouped;
+  }, [availableSlots]);
+
+  const dateKeys = useMemo(() => Array.from(slotsByDate.keys()), [slotsByDate]);
+  const slotsForSelectedDate = useMemo(
+    () => slotsByDate.get(selectedDateKey) || [],
+    [selectedDateKey, slotsByDate],
+  );
+
+  const handleConfirmReschedule = async () => {
+    if (!inviteToken || !selectedSlotStart || rescheduling) return;
+    setRescheduling(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = await rescheduleArrivalBooking(inviteToken, selectedSlotStart);
+      setStatusData(updated);
+      setSession(updated.session ?? null);
+      if (updated.sessionId && updated.clientToken) {
+        syncSessionCredentials(updated.sessionId, updated.clientToken);
+      }
+      const formattedTime = formatHobartDateTimeRange(
+        updated.booking?.startTime || selectedSlotStart,
+        updated.booking?.endTime,
+      );
+      setRescheduleOpen(false);
+      setSelectedSlotStart('');
+      setNotice('Your booking time has been updated.');
+      setRescheduleSuccessModal({
+        formattedTime,
+        smsSent: updated.smsSent !== false,
+      });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : 'Could not reschedule booking.';
+      if (status === 409 || /already changed/i.test(msg)) {
+        setRescheduleOpen(false);
+        setRescheduleLimitOpen(true);
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setRescheduling(false);
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!inviteToken || cancelling) return;
+    setCancelling(true);
+    setError('');
+    setNotice('');
+    try {
+      const cancelled = await cancelArrivalBooking(inviteToken);
+      setCancelledBookingSnapshot(cancelled.booking ?? booking);
+      setStatusData(prev => (prev ? {
+        ...prev,
+        active: false,
+        windowState: 'closed',
+        canCheckIn: false,
+        canModifyBooking: false,
+        canSelfManage: false,
+        canMessage: false,
+        canVoiceCall: false,
+        booking: cancelled.booking ?? prev.booking,
+      } : null));
+      setCancelConfirmOpen(false);
+      setRescheduleOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not cancel booking.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const summaryParts = useMemo(() => {
+    if (!booking) return { clientName: 'Client', serviceName: 'Appointment' };
+    return parseBookingSummaryParts(booking.summary, booking.clientName, booking.serviceName);
+  }, [booking]);
+
+  if (!inviteToken) {
     return (
-      <main className="min-h-[100dvh] w-full bg-slate-950 px-5 py-8 text-white flex items-center justify-center">
-        <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 shadow-2xl text-center">
+      <main className="flex min-h-0 flex-1 w-full items-center justify-center overflow-y-auto bg-slate-950 px-5 py-8 text-white">
+        <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 text-center shadow-2xl">
           <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-300">
             <MapPin className="h-8 w-8" />
           </div>
-          <h1 className="text-2xl font-black">Welcome</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-400">Press the button when you have arrived. You can safely reopen this link later without creating another alert.</p>
-          {error && <p className="mt-5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</p>}
-          <button
-            type="button"
-            onClick={activate}
-            disabled={!invite || activating || checkingInvite}
-            className="mt-7 flex min-h-28 w-full items-center justify-center gap-3 rounded-3xl bg-emerald-500 px-6 text-2xl font-black text-slate-950 shadow-lg shadow-emerald-950/40 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-          >
-            {activating || checkingInvite ? <Loader2 className="h-8 w-8 animate-spin" /> : <CheckCircle2 className="h-8 w-8" />}
-            {activating ? 'Checking in…' : checkingInvite ? 'Checking link…' : "I’ve arrived"}
-          </button>
-          {!invite && !error && <p className="mt-4 text-xs text-slate-500">Open the private link supplied with your booking.</p>}
+          <h1 className="text-2xl font-black">Appointment Arrival</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-400">
+            Open the private link sent in your booking confirmation SMS to view your appointment, manage your time, or check in when you arrive.
+          </p>
         </section>
       </main>
     );
   }
 
-  const active = session.status === 'active';
+  const visibleMessages = (session?.messages || []).filter(msg => msg.sender !== 'system');
+  const arrivalAddress = (statusData?.arrivalAddress || '').trim();
+  const arrivalParkingInstructions = (statusData?.arrivalParkingInstructions || '').trim();
+  const safeMapsUrl = buildSafeGoogleMapsUrl(statusData?.arrivalGoogleMapsUrl, arrivalAddress);
+  const arrivalWelcomeMessage = (statusData?.arrivalWelcomeMessage ?? '').trim();
+  const isBeforeCheckInWindow = Boolean(
+    effectiveWindow.windowOpensAt
+    && Number.isFinite(Date.parse(effectiveWindow.windowOpensAt))
+    && nowMs < Date.parse(effectiveWindow.windowOpensAt),
+  );
+  const showStage1PreArrival = Boolean(
+    !loadingInitial
+    && !isCheckedIn
+    && !isBookingCancelled
+    && (statusData || session)
+    && effectiveWindow.windowState !== 'closed'
+    && effectiveWindow.windowState !== 'expired',
+  );
+  const showWindowClosedCard = Boolean(
+    !loadingInitial
+    && !isCheckedIn
+    && !isBookingCancelled
+    && (statusData || session)
+    && (effectiveWindow.windowState === 'closed' || effectiveWindow.windowState === 'expired'),
+  );
+
   return (
-    <main className="flex h-[100dvh] w-full flex-col bg-slate-100 text-slate-900">
-      <header className="bg-slate-950 px-4 py-4 text-white shadow-md">
-        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-black"><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" /> You’re checked in</div>
-            <p className="mt-1 truncate text-xs text-slate-400">{session.booking.summary}</p>
+    <main className="flex min-h-0 flex-1 w-full flex-col overflow-y-auto bg-slate-100 text-slate-900">
+      {/* Persistent audio element unlocked synchronously inside Call / Answer click gesture */}
+      <audio ref={voiceCall.remoteAudioRef} playsInline autoPlay className="hidden" />
+
+      {/* Top Booking Summary Header — always prominent even days before check-in opens */}
+      <header className="shrink-0 bg-slate-950 px-4 py-4 text-white shadow-md">
+        <div className="mx-auto w-full max-w-2xl">
+          <div className="flex items-start justify-between gap-3">
+            {!avatarLoadFailed && (
+              <img
+                src={getProviderAvatarUrl()}
+                alt="Provider"
+                onError={() => setAvatarLoadFailed(true)}
+                className="size-11 sm:size-12 shrink-0 rounded-full object-cover border border-white/15"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wide ${
+                    isBookingCancelled
+                      ? 'bg-rose-500/20 text-rose-200 border border-rose-400/30'
+                      : isCheckedIn
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                        : effectiveWindow.windowState === 'open'
+                          ? 'bg-teal-500/20 text-teal-200 border border-teal-400/30'
+                          : effectiveWindow.windowState === 'too_early'
+                            ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/30'
+                            : 'bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  {isBookingCancelled
+                    ? 'Cancelled'
+                    : isCheckedIn
+                      ? (session?.acknowledgedAt ? 'Acknowledged' : 'Checked In')
+                      : effectiveWindow.windowState === 'open'
+                        ? 'Check-In Open'
+                        : effectiveWindow.windowState === 'too_early'
+                          ? 'Upcoming Booking'
+                          : 'Window Closed'}
+                </span>
+
+                {booking?.amount !== null && booking?.amount !== undefined && (
+                  <span
+                    data-testid="arrival-booking-price"
+                    className="inline-flex items-center gap-0.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-black text-emerald-200"
+                  >
+                    <DollarSign className="h-3.5 w-3.5" />
+                    {booking.amount}
+                  </span>
+                )}
+              </div>
+
+              <h1 data-testid="arrival-booking-service" className="mt-2 truncate text-lg font-black text-white sm:text-xl">
+                {booking ? summaryParts.serviceName : (loadingInitial ? 'Loading appointment…' : 'Appointment')}
+              </h1>
+
+              {booking && (
+                <p data-testid="arrival-booking-datetime" className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-300 sm:text-sm">
+                  <Calendar className="h-4 w-4 shrink-0 text-indigo-300" />
+                  <span>{formatHobartDateTimeRange(booking.startTime, booking.endTime)}</span>
+                </p>
+              )}
+            </div>
+
+            {effectiveWindow.windowState === 'open' && !isBookingCancelled && (
+              <button
+                type="button"
+                onClick={() => setSpeakReplies(prev => !prev)}
+                className="shrink-0 rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200 hover:bg-white/10"
+                title="Read replies aloud"
+                aria-label="Read replies aloud"
+              >
+                {speakReplies ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+              </button>
+            )}
           </div>
-          <button onClick={() => setSpeakReplies(value => !value)} className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200" title="Read replies aloud">
-            {speakReplies ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-          </button>
         </div>
       </header>
-      <section className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col">
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          <div className="mx-auto flex w-fit items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-bold text-slate-500 shadow-sm">
-            <Clock3 className="h-3.5 w-3.5" /> We know you’re here
+
+      <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 p-4 pb-8">
+        {loadingInitial && (
+          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600 shadow-sm">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+            <span>Loading your booking details…</span>
           </div>
-          {session.messages?.filter(message => message.sender !== 'system').map(message => (
-            <div key={message.id} className={`flex ${message.sender === 'client' ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-5 shadow-sm ${message.sender === 'client' ? 'rounded-br-md bg-indigo-600 text-white' : 'rounded-bl-md bg-white text-slate-800'}`}>
-                {message.text}
+        )}
+
+        {notice && (
+          <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{notice}</span>
+            </div>
+            <button type="button" onClick={() => setNotice('')} className="text-emerald-700 hover:text-emerald-950">Dismiss</button>
+          </div>
+        )}
+
+        {error && (
+          <div role="alert" className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+              <span>{error}</span>
+            </div>
+            <button type="button" onClick={() => setError('')} className="text-rose-600 hover:text-rose-900">Dismiss</button>
+          </div>
+        )}
+
+        {/* Cancelled Booking Clean Confirmation Card */}
+        {!loadingInitial && isBookingCancelled && (
+          <div data-testid="arrival-cancelled-card" className="rounded-3xl border border-rose-200 bg-white p-6 text-center shadow-sm">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+              <XCircle className="h-8 w-8" />
+            </div>
+            <h2 className="text-xl font-black text-slate-900">Booking Cancelled</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Your appointment{booking ? ` for ${summaryParts.serviceName}` : ''} has been cancelled. Check-in, chat, and calling are closed for this link.
+            </p>
+          </div>
+        )}
+
+        {/* Stage 1: Pre-Arrival View */}
+        {showStage1PreArrival && (
+          <div className="flex flex-col gap-4">
+            {(arrivalAddress || arrivalParkingInstructions) && (
+              <div
+                data-testid="arrival-address-card"
+                className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              >
+                {arrivalAddress && (
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                      <MapPin className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Address</p>
+                      <p className="mt-0.5 whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
+                    </div>
+                  </div>
+                )}
+                {arrivalParkingInstructions && (
+                  <div className={arrivalAddress ? 'border-t border-slate-100 pt-3' : ''}>
+                    <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Parking Instructions</p>
+                    <p className="mt-0.5 whitespace-pre-line text-sm text-slate-700">{arrivalParkingInstructions}</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {safeMapsUrl && (
+              <a
+                href={safeMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="arrival-maps-button"
+                className="flex items-center justify-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm font-black text-indigo-800 shadow-sm transition hover:bg-indigo-100"
+              >
+                <MapPin className="h-4 w-4 shrink-0" />
+                <span>Google Maps Navigation</span>
+              </a>
+            )}
+
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockVoiceRingtoneAudio();
+                    setArrivalConfirmOpen(true);
+                  }}
+                  disabled={activating}
+                  data-testid="arrival-checkin-button"
+                  className="flex min-h-24 w-full items-center justify-center gap-3 rounded-3xl bg-emerald-500 px-6 text-xl font-black text-slate-950 shadow-lg shadow-emerald-950/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:text-2xl"
+                >
+                  {activating ? <Loader2 className="h-7 w-7 animate-spin" /> : <CheckCircle2 className="h-7 w-7" />}
+                  <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
+                </button>
+                <p className="mt-2.5 text-xs text-slate-500">
+                  Tap once when you arrive outside or downstairs. Reopening this page later will not send duplicate alerts.
+                </p>
+              </div>
+
+              {/* Subtle Self-Service Reschedule & Cancel Links */}
+              {canSelfManage && (
+                <div className="mt-4 border-t border-slate-100 pt-4">
+                  <div className="flex flex-col items-center gap-2 text-center text-xs text-slate-500">
+                    {!alreadyRescheduled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (rescheduleOpen) {
+                            setRescheduleOpen(false);
+                          } else {
+                            void openReschedulePicker();
+                          }
+                        }}
+                        data-testid="arrival-reschedule-toggle"
+                        className="font-semibold text-indigo-600 underline underline-offset-2 hover:text-indigo-800"
+                      >
+                        {rescheduleOpen ? 'Close time picker' : 'If you need to reschedule your appointment, tap here.'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRescheduleOpen(false);
+                        setCancelConfirmOpen(prev => !prev);
+                      }}
+                      data-testid="arrival-cancel-toggle"
+                      className="font-semibold text-rose-600 underline underline-offset-2 hover:text-rose-800"
+                    >
+                      If you need to cancel it, tap here.
+                    </button>
+                  </div>
+
+                  {rescheduleOpen && (
+                    <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
+                      {loadingSlots ? (
+                        <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-slate-600">
+                          <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                          <span>Checking live availability…</span>
+                        </div>
+                      ) : dateKeys.length === 0 ? (
+                        <p className="py-4 text-center text-xs font-semibold text-slate-500">
+                          No alternative slots are currently open online.
+                        </p>
+                      ) : (
+                        <div className="space-y-4">
+                          <div>
+                            <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">1. Choose Date</p>
+                            <div className="flex gap-2 overflow-x-auto pb-1">
+                              {dateKeys.map(dateKey => (
+                                <button
+                                  key={dateKey}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedDateKey(dateKey);
+                                    setSelectedSlotStart('');
+                                  }}
+                                  className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                                    selectedDateKey === dateKey
+                                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
+                                  }`}
+                                >
+                                  {formatHobartDateChip(dateKey)}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">2. Choose New Time</p>
+                            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                              {slotsForSelectedDate.map(slot => (
+                                <button
+                                  key={slot.startTime}
+                                  type="button"
+                                  onClick={() => setSelectedSlotStart(slot.startTime)}
+                                  className={`rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
+                                    selectedSlotStart === slot.startTime
+                                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                                      : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-400'
+                                  }`}
+                                >
+                                  {formatHobartSlotTime(slot.startTime)}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                            <button
+                              type="button"
+                              onClick={() => setRescheduleOpen(false)}
+                              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!selectedSlotStart || rescheduling}
+                              onClick={() => void handleConfirmReschedule()}
+                              data-testid="arrival-reschedule-confirm"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50"
+                            >
+                              {rescheduling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                              {rescheduling ? 'Updating…' : 'Confirm New Time'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {cancelConfirmOpen && (
+                    <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left">
+                      <p className="text-xs font-black text-rose-900">
+                        Are you sure you want to cancel this appointment?
+                      </p>
+                      <p className="mt-1 text-xs text-rose-800">
+                        This immediately releases your booked time slot and cannot be undone.
+                      </p>
+                      <div className="mt-3 flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCancelConfirmOpen(false)}
+                          disabled={cancelling}
+                          className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                        >
+                          Keep Booking
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancelling}
+                          onClick={() => void handleConfirmCancel()}
+                          data-testid="arrival-cancel-confirm"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Expired / Closed Window Card */}
+        {showWindowClosedCard && (
+          <div data-testid="arrival-window-closed" className="rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+            <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+              <Clock3 className="h-6 w-6" />
+            </div>
+            <h2 className="text-base font-black text-slate-800">Arrival Window Closed</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Check-in, chat, and browser voice calling are no longer active for this appointment window.
+            </p>
+          </div>
+        )}
+
+        {/* Stage 2: Built-In Anonymized WebRTC Voice Call Bar (top of post-check-in chat view) */}
+        {!loadingInitial && !isBookingCancelled && ((isCheckedIn && canVoiceCall) || voiceCall.phase !== 'idle') && (
+          <div
+            data-testid="arrival-voice-call-bar"
+            className={`rounded-3xl border p-4 shadow-sm ${
+              voiceCall.phase === 'incoming'
+                ? 'border-emerald-400 bg-emerald-50'
+                : voiceCall.phase === 'connected'
+                  ? 'border-teal-300 bg-teal-50'
+                  : 'border-slate-200 bg-white'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-100 text-teal-700">
+                  <PhoneCall className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-black text-slate-900">
+                    {voiceCall.phase === 'connected'
+                      ? `Connected · ${voiceCall.formattedDuration}`
+                      : voiceCall.statusLabel}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {!canVoiceCall
+                      ? "Tap 'I've arrived' above to enable calling"
+                      : 'Private browser audio call — no phone number shared'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(voiceCall.phase === 'idle' || voiceCall.phase === 'ended' || voiceCall.phase === 'failed') && (
+                  <button
+                    type="button"
+                    disabled={!canVoiceCall}
+                    onClick={() => {
+                      unlockVoiceRingtoneAudio();
+                      void voiceCall.startCall();
+                    }}
+                    data-testid="arrival-call-start"
+                    className={`inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-black text-white ${
+                      canVoiceCall ? 'hover:bg-teal-700' : 'cursor-not-allowed opacity-50'
+                    }`}
+                  >
+                    <PhoneCall className="h-4 w-4" /> Call
+                  </button>
+                )}
+
+                {voiceCall.phase === 'incoming' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void voiceCall.answerCall()}
+                      data-testid="arrival-call-answer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-black text-white hover:bg-emerald-700"
+                    >
+                      <PhoneIncoming className="h-4 w-4" /> Answer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void voiceCall.declineCall()}
+                      data-testid="arrival-call-decline"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-black text-white hover:bg-rose-700"
+                    >
+                      <PhoneOff className="h-4 w-4" /> Decline
+                    </button>
+                  </>
+                )}
+
+                {(voiceCall.phase === 'starting' || voiceCall.phase === 'ringing' || voiceCall.phase === 'connecting' || voiceCall.phase === 'connected') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={voiceCall.toggleMute}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold ${
+                        voiceCall.isMuted
+                          ? 'border-amber-300 bg-amber-100 text-amber-900'
+                          : 'border-slate-300 bg-white text-slate-700'
+                      }`}
+                    >
+                      {voiceCall.isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                      {voiceCall.isMuted ? 'Muted' : 'Mute'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={voiceCall.toggleSpeaker}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold ${
+                        voiceCall.speakerEnabled
+                          ? 'border-indigo-300 bg-indigo-100 text-indigo-900'
+                          : 'border-slate-300 bg-white text-slate-700'
+                      }`}
+                    >
+                      {voiceCall.speakerEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                      <span>Speaker</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void voiceCall.hangUp()}
+                      data-testid="arrival-call-hangup"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-black text-white hover:bg-rose-700"
+                    >
+                      <PhoneOff className="h-4 w-4" /> Hang Up
+                    </button>
+                  </>
+                )}
               </div>
             </div>
-          ))}
-          {!session.messages?.some(message => message.sender === 'provider') && (
-            <p className="px-5 py-8 text-center text-sm text-slate-400">Hang tight. You can send a message here while you wait for instructions.</p>
-          )}
-          {error && <p className="rounded-xl bg-rose-50 p-3 text-center text-sm text-rose-700">{error}</p>}
-        </div>
-        {active ? (
-          <form onSubmit={send} className="flex gap-2 border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            <input value={text} onChange={event => setText(event.target.value)} maxLength={2000} placeholder="Type a message…" className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base outline-none focus:border-indigo-400" />
-            <button type="submit" disabled={!text.trim() || sending} className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 font-bold text-white disabled:bg-slate-300"><Send className="h-5 w-5" /><span>Send</span></button>
-          </form>
-        ) : <div className="border-t bg-white p-4 text-center text-sm font-bold text-slate-500">This chat has ended.</div>}
+
+            {voiceCall.error && (
+              <div role="alert" className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                <span>{voiceCall.error}</span>
+                <button type="button" onClick={voiceCall.clearError} className="text-rose-600 hover:text-rose-900">
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Stage 2 Fallback if both chat and voice calling are disabled */}
+        {!loadingInitial && !isBookingCancelled && isCheckedIn && !canMessage && !canVoiceCall && (
+          <div
+            data-testid="arrival-checkedin-fallback"
+            className="rounded-3xl border border-emerald-200 bg-white p-5 text-center shadow-sm"
+          >
+            <p className="text-sm font-black text-slate-900">You&apos;re checked in. Your provider has been notified.</p>
+          </div>
+        )}
+
+        {/* Stage 2: Live Two-Way Arrival Chat */}
+        {!loadingInitial && !isBookingCancelled && isCheckedIn && canMessage && (
+          <div className="flex min-h-[280px] flex-1 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-4 py-3">
+              <p className="text-xs font-black uppercase tracking-wider text-slate-500">Live Arrival Chat</p>
+            </div>
+            <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/70 p-4">
+              {visibleMessages.map(message => (
+                <div key={message.id} className={`flex ${message.sender === 'client' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-5 shadow-sm ${
+                      message.sender === 'client'
+                        ? 'rounded-br-md bg-indigo-600 text-white'
+                        : 'rounded-bl-md bg-white text-slate-800 border border-slate-200/70'
+                    }`}
+                  >
+                    {message.text}
+                  </div>
+                </div>
+              ))}
+              {visibleMessages.length === 0 && (
+                arrivalWelcomeMessage ? (
+                  <div className="flex justify-start">
+                    <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-slate-200/70 bg-white px-4 py-3 text-sm leading-5 text-slate-800 shadow-sm">
+                      {arrivalWelcomeMessage}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="px-4 py-8 text-center text-sm text-slate-400">
+                    Send a message here if you need entry instructions or want to let us know where you parked.
+                  </p>
+                )
+              )}
+            </div>
+            <form
+              onSubmit={handleSendMessage}
+              className="flex gap-2 border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            >
+              <input
+                value={text}
+                onChange={event => setText(event.target.value)}
+                maxLength={2000}
+                placeholder="Type a message…"
+                className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base outline-none focus:border-indigo-400"
+              />
+              <button
+                type="submit"
+                disabled={!text.trim() || sending}
+                className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 font-bold text-white disabled:bg-slate-300"
+              >
+                {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+                <span>Send</span>
+              </button>
+            </form>
+          </div>
+        )}
       </section>
+
+      {arrivalConfirmOpen && (
+        <div
+          data-testid="arrival-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arrival-confirm-title"
+          onClick={() => !activating && setArrivalConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h2 id="arrival-confirm-title" className="mt-3 text-lg font-black text-slate-900">
+              Confirm Arrival
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              {isBeforeCheckInWindow
+                ? `Your appointment is scheduled for ${formatHobartDateTimeRange(booking?.startTime, booking?.endTime)}. Only confirm if you have actually arrived now — this will alert your provider and lock online rescheduling.`
+                : 'Are you outside and ready to check in now? This will notify your provider immediately.'}
+            </p>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => void handleActivate()}
+                data-testid="arrival-confirm-submit"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {activating && <Loader2 className="h-4 w-4 animate-spin" />}
+                {activating ? 'Checking in…' : "Yes, I'm here"}
+              </button>
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => setArrivalConfirmOpen(false)}
+                className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Not yet
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rescheduleLimitOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reschedule-limit-title"
+          onClick={() => setRescheduleLimitOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+              <CalendarClock className="h-6 w-6" />
+            </div>
+            <h2 id="reschedule-limit-title" className="mt-3 text-lg font-black text-slate-900">
+              Booking Already Changed
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              You have already changed your booking time once and cannot move it again online. Please message directly if you need further help.
+            </p>
+            <button
+              type="button"
+              onClick={() => setRescheduleLimitOpen(false)}
+              className="mt-5 w-full rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-black text-white hover:bg-indigo-700"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rescheduleSuccessModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reschedule-success-title"
+          onClick={() => setRescheduleSuccessModal(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-emerald-200 bg-white p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <h2 id="reschedule-success-title" className="mt-3 text-lg font-black text-slate-900">
+              Booking Time Updated
+            </h2>
+            <p className="mt-2 text-sm font-bold text-indigo-700">
+              {rescheduleSuccessModal.formattedTime}
+            </p>
+            <p className="mt-2 text-sm text-slate-600">
+              {rescheduleSuccessModal.smsSent
+                ? 'An SMS confirmation has been sent to your phone.'
+                : 'Your updated booking time is confirmed above.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setRescheduleSuccessModal(null)}
+              className="mt-5 w-full rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-700"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
-

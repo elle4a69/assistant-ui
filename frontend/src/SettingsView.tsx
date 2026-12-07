@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getSettings,
+  API_BASE,
+  getProviderAvatarUrl,
+  uploadProviderAvatar,
+  deleteProviderAvatar,
+  getAiPhotos,
+  uploadAiPhoto,
+  deleteAiPhoto,
+  AiPhotoItem,
   downloadMessagesCsv,
   updateSettings,
   getBusinessVariables,
@@ -18,6 +26,7 @@ import {
   redraftLearnedInformation,
   redraftPendingLearnedInformation,
   moveAllLearnedInformationToReview,
+  archiveLearnedInformation,
   deleteLearnedInformation,
   uploadKnowledgeFile,
   uploadCredentialsFile,
@@ -53,6 +62,9 @@ import {
   WorkingHourEntry,
   getMobileMessageConfig,
   saveMobileMessageConfig,
+  DEFAULT_ARRIVAL_WELCOME_MESSAGE,
+  getEmployeeAppSettings,
+  saveEmployeeAppSettings,
   getQARules,
   saveQARules,
   QARule,
@@ -99,6 +111,8 @@ import {
   Download,
   Ban,
   Send,
+  PhoneCall,
+  Smartphone,
 } from 'lucide-react';
 import {
   getIncomingAlarmSettings,
@@ -252,13 +266,49 @@ export default function SettingsView() {
   const [workingHours, setWorkingHours] = useState<WorkingHourEntry[]>([]);
   const [savingWorkingHours, setSavingWorkingHours] = useState(false);
 
-  // MobileMessage SMS Gateway state
+  // Unified SMS Transport (Android SMS Gateway + MobileMessage) state
+  const [outboundProvider, setOutboundProvider] = useState<'android_gateway' | 'mobilemessage'>('android_gateway');
+  const [androidGatewayEnabled, setAndroidGatewayEnabled] = useState(true);
+  const [androidGatewayUrl, setAndroidGatewayUrl] = useState('');
+  const [androidGatewayUsername, setAndroidGatewayUsername] = useState('');
+  const [androidGatewayPassword, setAndroidGatewayPassword] = useState('');
+  const [hasAndroidGatewayPassword, setHasAndroidGatewayPassword] = useState(false);
+  const [androidGatewaySimNumber, setAndroidGatewaySimNumber] = useState('');
+  const [androidGatewayWebhookSecret, setAndroidGatewayWebhookSecret] = useState('');
+  const [hasAndroidGatewayWebhookSecret, setHasAndroidGatewayWebhookSecret] = useState(false);
+  const [mobilemessageEnabled, setMobilemessageEnabled] = useState(true);
   const [mmUsername, setMmUsername] = useState('');
   const [mmPassword, setMmPassword] = useState('');
   const [mmHasPassword, setMmHasPassword] = useState(false);
   const [mmSender, setMmSender] = useState('');
   const [savingMmConfig, setSavingMmConfig] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [copiedAndroidWebhook, setCopiedAndroidWebhook] = useState(false);
+
+  // Employee App, Arrival Window & Voice Calling state
+  const [employeeEnabled, setEmployeeEnabled] = useState(false);
+  const [employeeUsername, setEmployeeUsername] = useState('employee');
+  const [employeePassword, setEmployeePassword] = useState('');
+  const [hasEmployeePassword, setHasEmployeePassword] = useState(false);
+  const [arrivalWindowBeforeMinutes, setArrivalWindowBeforeMinutes] = useState(30);
+  const [arrivalWindowAfterMinutes, setArrivalWindowAfterMinutes] = useState(30);
+  const [clientManageCutoffMinutes, setClientManageCutoffMinutes] = useState(0);
+  const [voiceCallEnabled, setVoiceCallEnabled] = useState(true);
+  const [arrivalChatEnabled, setArrivalChatEnabled] = useState(true);
+  const [newBookingChimeCount, setNewBookingChimeCount] = useState(2);
+  const [arrivalTriggerSmsNumbersText, setArrivalTriggerSmsNumbersText] = useState('');
+  const [arrivalTriggerSmsKeywordsText, setArrivalTriggerSmsKeywordsText] = useState('');
+  const [webrtcStunUrlsText, setWebrtcStunUrlsText] = useState('stun:stun.l.google.com:19302\nstun:stun.cloudflare.com:3478');
+  const [webrtcTurnUrlsText, setWebrtcTurnUrlsText] = useState('');
+  const [webrtcTurnUsername, setWebrtcTurnUsername] = useState('');
+  const [webrtcTurnCredential, setWebrtcTurnCredential] = useState('');
+  const [hasTurnCredential, setHasTurnCredential] = useState(false);
+  const [webrtcForceRelay, setWebrtcForceRelay] = useState(false);
+  const [arrivalAddress, setArrivalAddress] = useState('');
+  const [arrivalParkingInstructions, setArrivalParkingInstructions] = useState('');
+  const [arrivalGoogleMapsUrl, setArrivalGoogleMapsUrl] = useState('');
+  const [arrivalWelcomeMessage, setArrivalWelcomeMessage] = useState(DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+  const [savingEmployeeApp, setSavingEmployeeApp] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
   const [copiedIframe, setCopiedIframe] = useState(false);
 
@@ -284,12 +334,95 @@ export default function SettingsView() {
   const [bulkSmsResult, setBulkSmsResult] = useState<BulkSmsResult | null>(null);
   const [bulkSmsRequestId, setBulkSmsRequestId] = useState<string | null>(null);
 
+  // Provider avatar state
+  const [providerAvatarUrl, setProviderAvatarUrl] = useState<string>('/api/public/provider-avatar');
+  const [hasCustomProviderAvatar, setHasCustomProviderAvatar] = useState(false);
+  const [providerAvatarLoadFailed, setProviderAvatarLoadFailed] = useState(false);
+  const [uploadingProviderAvatar, setUploadingProviderAvatar] = useState(false);
+  const [deletingProviderAvatar, setDeletingProviderAvatar] = useState(false);
+  const providerAvatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI Photos (for MMS) state
+  const [aiPhotos, setAiPhotos] = useState<AiPhotoItem[]>([]);
+  const [aiPhotoLabel, setAiPhotoLabel] = useState('');
+  const [uploadingAiPhotos, setUploadingAiPhotos] = useState(false);
+  const [deletingAiPhotoId, setDeletingAiPhotoId] = useState<string | null>(null);
+  const aiPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
   // Banners
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const triggerBanner = (type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
     setTimeout(() => setBanner(null), 5000);
+  };
+
+  const handleProviderAvatarUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploadingProviderAvatar(true);
+    try {
+      const result = await uploadProviderAvatar(file);
+      setProviderAvatarUrl(result.providerAvatarUrl || '/api/public/provider-avatar');
+      setHasCustomProviderAvatar(Boolean(result.hasCustomProviderAvatar));
+      setProviderAvatarLoadFailed(false);
+      triggerBanner('success', 'Provider photo updated.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to upload provider photo.');
+    } finally {
+      setUploadingProviderAvatar(false);
+      event.target.value = '';
+    }
+  };
+
+  const handleProviderAvatarReset = async () => {
+    setDeletingProviderAvatar(true);
+    try {
+      const result = await deleteProviderAvatar();
+      setProviderAvatarUrl(result.providerAvatarUrl || '/api/public/provider-avatar');
+      setHasCustomProviderAvatar(Boolean(result.hasCustomProviderAvatar));
+      setProviderAvatarLoadFailed(false);
+      triggerBanner('success', 'Provider photo reset to default.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to reset provider photo.');
+    } finally {
+      setDeletingProviderAvatar(false);
+    }
+  };
+
+  const handleAiPhotosUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    if (files.length === 0) return;
+    setUploadingAiPhotos(true);
+    try {
+      const uploaded: AiPhotoItem[] = [];
+      for (const file of files) {
+        const item = await uploadAiPhoto(file, aiPhotoLabel);
+        uploaded.push(item);
+      }
+      setAiPhotos(prev => [...uploaded.reverse(), ...prev]);
+      setAiPhotoLabel('');
+      triggerBanner('success', uploaded.length === 1 ? 'AI photo uploaded.' : `${uploaded.length} AI photos uploaded.`);
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to upload AI photo.');
+    } finally {
+      setUploadingAiPhotos(false);
+      event.target.value = '';
+    }
+  };
+
+  const handleDeleteAiPhoto = async (photoId: string) => {
+    if (deletingAiPhotoId) return;
+    setDeletingAiPhotoId(photoId);
+    try {
+      await deleteAiPhoto(photoId);
+      setAiPhotos(prev => prev.filter(photo => photo.id !== photoId));
+      triggerBanner('success', 'AI photo deleted.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to delete AI photo.');
+    } finally {
+      setDeletingAiPhotoId(null);
+    }
   };
 
   // Fetch initial data — load independently so one failure doesn't blank everything
@@ -304,6 +437,9 @@ export default function SettingsView() {
       setShowMessageAvatars(settingsData.showMessageAvatars !== false);
       setCatchUpLookbackDays(settingsData.catchUpLookbackDays ?? 3);
       setPublicWebpageEnabled(settingsData.publicWebpageEnabled !== false);
+      setProviderAvatarUrl(settingsData.providerAvatarUrl || '/api/public/provider-avatar');
+      setHasCustomProviderAvatar(Boolean(settingsData.hasCustomProviderAvatar));
+      setProviderAvatarLoadFailed(false);
       setSettingsConnectionError(false);
 
     } catch (err) {
@@ -316,16 +452,52 @@ export default function SettingsView() {
     try { setServices(await retryOnce(getServices)); } catch (e) { console.error('services fetch failed:', e); }
     try { setServiceAddons(await retryOnce(getServiceAddons)); } catch (e) { console.error('service add-ons fetch failed:', e); }
     try { setBusinessVariables(await retryOnce(getBusinessVariables)); } catch (e) { console.error('business variables fetch failed:', e); }
+    try { setAiPhotos(await retryOnce(getAiPhotos)); } catch (e) { console.error('AI photos fetch failed:', e); }
     try { setSmsTemplate((await retryOnce(getSmsTemplate)).template); } catch (e) { console.error('sms template fetch failed:', e); }
     try { setBookingReminder(await retryOnce(getBookingReminderConfig)); } catch (e) { console.error('booking reminder settings fetch failed:', e); }
     try { setWorkingHours(await retryOnce(getWorkingHours)); } catch (e) { console.error('working hours fetch failed:', e); }
     try {
       const mm = await retryOnce(getMobileMessageConfig);
+      setOutboundProvider(mm.outboundProvider === 'mobilemessage' ? 'mobilemessage' : 'android_gateway');
+      setAndroidGatewayEnabled(mm.androidGatewayEnabled !== false);
+      setAndroidGatewayUrl(mm.androidGatewayUrl || '');
+      setAndroidGatewayUsername(mm.androidGatewayUsername || '');
+      setAndroidGatewayPassword('');
+      setHasAndroidGatewayPassword(Boolean(mm.hasAndroidGatewayPassword));
+      setAndroidGatewaySimNumber(mm.androidGatewaySimNumber ? String(mm.androidGatewaySimNumber) : '');
+      setAndroidGatewayWebhookSecret('');
+      setHasAndroidGatewayWebhookSecret(Boolean(mm.hasAndroidGatewayWebhookSecret));
+      setMobilemessageEnabled(mm.mobilemessageEnabled ?? Boolean(mm.enabled));
       setMmUsername(mm.username || '');
-      setMmPassword(mm.password || '');
-      setMmHasPassword(!!mm.hasPassword);
+      setMmPassword('');
+      setMmHasPassword(Boolean(mm.hasPassword));
       setMmSender(mm.sender || '');
-    } catch (e) { console.error('MobileMessage fetch failed:', e); }
+    } catch (e) { console.error('SMS gateway settings fetch failed:', e); }
+    try {
+      const emp = await retryOnce(getEmployeeAppSettings);
+      setEmployeeEnabled(Boolean(emp.employeeEnabled));
+      setEmployeeUsername(emp.employeeUsername || 'employee');
+      setEmployeePassword('');
+      setHasEmployeePassword(Boolean(emp.hasEmployeePassword));
+      setArrivalWindowBeforeMinutes(Number(emp.arrivalWindowBeforeMinutes ?? 30));
+      setArrivalWindowAfterMinutes(Number(emp.arrivalWindowAfterMinutes ?? 30));
+      setClientManageCutoffMinutes(Number(emp.clientManageCutoffMinutes ?? 0));
+      setVoiceCallEnabled(emp.voiceCallEnabled !== false);
+      setArrivalChatEnabled(emp.arrivalChatEnabled !== false);
+      setNewBookingChimeCount(Number(emp.newBookingChimeCount ?? 2));
+      setArrivalTriggerSmsNumbersText((emp.arrivalTriggerSmsNumbers || []).join('\n'));
+      setArrivalTriggerSmsKeywordsText((emp.arrivalTriggerSmsKeywords || []).join('\n'));
+      setWebrtcStunUrlsText((emp.webrtcStunUrls || []).join('\n'));
+      setWebrtcTurnUrlsText((emp.webrtcTurnUrls || []).join('\n'));
+      setWebrtcTurnUsername(emp.webrtcTurnUsername || '');
+      setWebrtcTurnCredential('');
+      setHasTurnCredential(Boolean(emp.hasTurnCredential ?? emp.hasWebrtcTurnPassword));
+      setWebrtcForceRelay(Boolean(emp.webrtcForceRelay));
+      setArrivalAddress(emp.arrivalAddress || '');
+      setArrivalParkingInstructions(emp.arrivalParkingInstructions || '');
+      setArrivalGoogleMapsUrl(emp.arrivalGoogleMapsUrl || '');
+      setArrivalWelcomeMessage(emp.arrivalWelcomeMessage ?? DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+    } catch (e) { console.error('employee app settings fetch failed:', e); }
     try { setQaRules(await retryOnce(getQARules)); } catch (e) { console.error('qa rules fetch failed:', e); }
     try { setFirstContactConfig(await retryOnce(getFirstContactAutoresponder)); } catch (e) { console.error('first-contact auto-responder fetch failed:', e); }
     try { setLearnedEntries(await retryOnce(listLearnedInformation)); } catch (e) { console.error('learned rules fetch failed:', e); }
@@ -708,6 +880,17 @@ export default function SettingsView() {
     } catch (err) {
       console.error(err);
       triggerBanner('error', err instanceof Error ? err.message : 'Failed to approve learned rule.');
+    }
+  };
+
+  const handleArchiveLearnedEntry = async (entryId: string) => {
+    try {
+      const saved = await archiveLearnedInformation(entryId);
+      setLearnedEntries((current) => current.map((item) => item.id === saved.id ? saved : item));
+      triggerBanner('success', 'Learned rule archived (not injected into replies).');
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to archive learned rule.');
     }
   };
 
@@ -1105,7 +1288,7 @@ export default function SettingsView() {
     };
     setServices([...services, newService]);
     setServiceAddons(current => current.map(addon => newServiceAddonIds.includes(addon.id)
-      ? { ...addon, serviceIds: Array.from(new Set([...addon.serviceIds, newService.id])) }
+      ? { ...addon, serviceIds: Array.from(new Set([...(addon.serviceIds ?? []), newService.id])) }
       : addon));
     setNewServiceName('');
     setNewServiceDesc('');
@@ -1118,7 +1301,7 @@ export default function SettingsView() {
 
   const handleDeleteService = (id: string) => {
     setServices(services.filter(s => s.id !== id));
-    setServiceAddons(current => current.map(addon => ({ ...addon, serviceIds: addon.serviceIds.filter(serviceId => serviceId !== id) })));
+    setServiceAddons(current => current.map(addon => ({ ...addon, serviceIds: (addon.serviceIds ?? []).filter(serviceId => serviceId !== id) })));
     triggerBanner('success', 'Service removed. Click Save Services to apply.');
   };
 
@@ -1192,8 +1375,8 @@ export default function SettingsView() {
     setServiceAddons(current => current.map(addon => ({
       ...addon,
       serviceIds: editServiceAddonIds.includes(addon.id)
-        ? Array.from(new Set([...addon.serviceIds, editingServiceId]))
-        : addon.serviceIds.filter(serviceId => serviceId !== editingServiceId),
+        ? Array.from(new Set([...(addon.serviceIds ?? []), editingServiceId]))
+        : (addon.serviceIds ?? []).filter(serviceId => serviceId !== editingServiceId),
     })));
 
     setEditingServiceId(null);
@@ -1316,31 +1499,117 @@ export default function SettingsView() {
     }
   };
 
-  const handleSaveMobileMessage = async () => {
+  const handleSaveMobileMessage = async (clearWebhookSecret = false) => {
+    const trimmedSim = androidGatewaySimNumber.trim();
+    let parsedSim: number | null = null;
+    if (trimmedSim !== '') {
+      const num = Number(trimmedSim);
+      if (!Number.isInteger(num) || num < 1 || num > 3) {
+        triggerBanner('error', 'Android Gateway SIM slot must be blank or an integer between 1 and 3.');
+        return;
+      }
+      parsedSim = num;
+    }
     setSavingMmConfig(true);
     try {
       await saveMobileMessageConfig({
-        username: mmUsername,
+        outboundProvider,
+        androidGatewayEnabled,
+        androidGatewayUrl: androidGatewayUrl.trim(),
+        androidGatewayUsername: androidGatewayUsername.trim(),
+        androidGatewayPassword,
+        androidGatewaySimNumber: parsedSim,
+        androidGatewayWebhookSecret: clearWebhookSecret ? '' : androidGatewayWebhookSecret,
+        clearAndroidGatewayWebhookSecret: clearWebhookSecret,
+        mobilemessageEnabled,
+        username: mmUsername.trim(),
         password: mmPassword,
-        sender: mmSender,
-        enabled: Boolean(mmUsername.trim() && (mmPassword.trim() || mmHasPassword))
+        sender: mmSender.trim(),
+        enabled: Boolean(mobilemessageEnabled && mmUsername.trim() && (mmPassword.trim() || mmHasPassword)),
       });
       if (mmPassword.trim()) setMmHasPassword(true);
-      triggerBanner('success', 'MobileMessage SMS configuration saved.');
+      if (androidGatewayPassword.trim()) setHasAndroidGatewayPassword(true);
+      if (clearWebhookSecret) {
+        setHasAndroidGatewayWebhookSecret(false);
+      } else if (androidGatewayWebhookSecret.trim()) {
+        setHasAndroidGatewayWebhookSecret(true);
+      }
+      setMmPassword('');
+      setAndroidGatewayPassword('');
+      setAndroidGatewayWebhookSecret('');
+      triggerBanner('success', 'SMS transport & gateway configuration saved.');
     } catch (err) {
       console.error(err);
-      triggerBanner('error', 'Failed to save MobileMessage configuration.');
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to save SMS gateway configuration.');
     } finally {
       setSavingMmConfig(false);
     }
   };
 
+  const parseListLines = (value: string): string[] =>
+    value
+      .split(/[\n,]+/)
+      .map(item => item.trim())
+      .filter(Boolean);
+
+  const handleSaveEmployeeApp = async (clearTurnSecret = false) => {
+    setSavingEmployeeApp(true);
+    try {
+      const saved = await saveEmployeeAppSettings({
+        employeeEnabled,
+        employeeUsername: employeeUsername.trim() || 'employee',
+        employeePassword,
+        arrivalWindowBeforeMinutes: Math.max(5, Math.min(240, Number(arrivalWindowBeforeMinutes) || 30)),
+        arrivalWindowAfterMinutes: Math.max(5, Math.min(240, Number(arrivalWindowAfterMinutes) || 30)),
+        clientManageCutoffMinutes: Math.max(0, Math.min(1440, Number(clientManageCutoffMinutes) || 0)),
+        voiceCallEnabled,
+        arrivalChatEnabled,
+        newBookingChimeCount: Math.max(0, Math.min(10, Number(newBookingChimeCount) ?? 2)),
+        arrivalTriggerSmsNumbers: parseListLines(arrivalTriggerSmsNumbersText),
+        arrivalTriggerSmsKeywords: parseListLines(arrivalTriggerSmsKeywordsText),
+        webrtcStunUrls: parseListLines(webrtcStunUrlsText),
+        webrtcTurnUrls: parseListLines(webrtcTurnUrlsText),
+        webrtcTurnUsername: webrtcTurnUsername.trim(),
+        webrtcTurnCredential: clearTurnSecret ? '' : webrtcTurnCredential,
+        clearWebrtcTurnPassword: clearTurnSecret,
+        webrtcForceRelay,
+        arrivalAddress: arrivalAddress.trim(),
+        arrivalParkingInstructions: arrivalParkingInstructions.trim(),
+        arrivalGoogleMapsUrl: arrivalGoogleMapsUrl.trim(),
+        arrivalWelcomeMessage: arrivalWelcomeMessage.trim(),
+      });
+      setEmployeeEnabled(Boolean(saved.employeeEnabled));
+      setEmployeeUsername(saved.employeeUsername || 'employee');
+      setEmployeePassword('');
+      setHasEmployeePassword(Boolean(saved.hasEmployeePassword));
+      setWebrtcTurnCredential('');
+      setHasTurnCredential(Boolean(saved.hasTurnCredential ?? saved.hasWebrtcTurnPassword));
+      setArrivalAddress(saved.arrivalAddress || '');
+      setArrivalParkingInstructions(saved.arrivalParkingInstructions || '');
+      setArrivalGoogleMapsUrl(saved.arrivalGoogleMapsUrl || '');
+      setArrivalWelcomeMessage(saved.arrivalWelcomeMessage ?? DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+      triggerBanner('success', 'Employee App, arrival window, and voice calling settings saved.');
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to save Employee App settings.');
+    } finally {
+      setSavingEmployeeApp(false);
+    }
+  };
+
   const webhookUrl = `${window.location.origin}/webhooks/sms`;
+  const androidWebhookUrl = `${window.location.origin}/webhook/inbound`;
 
   const copyWebhookUrl = () => {
     navigator.clipboard.writeText(webhookUrl);
     setCopiedWebhook(true);
     setTimeout(() => setCopiedWebhook(false), 3000);
+  };
+
+  const copyAndroidWebhookUrl = () => {
+    navigator.clipboard.writeText(androidWebhookUrl);
+    setCopiedAndroidWebhook(true);
+    setTimeout(() => setCopiedAndroidWebhook(false), 3000);
   };
 
   const widgetBaseUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
@@ -1390,9 +1659,10 @@ export default function SettingsView() {
   const toggleAddonService = (addonId: string, serviceId: string) => {
     setServiceAddons(current => current.map(addon => {
       if (addon.id !== addonId) return addon;
-      const serviceIds = addon.serviceIds.includes(serviceId)
-        ? addon.serviceIds.filter(id => id !== serviceId)
-        : [...addon.serviceIds, serviceId];
+      const existingServiceIds = addon.serviceIds ?? [];
+      const serviceIds = existingServiceIds.includes(serviceId)
+        ? existingServiceIds.filter(id => id !== serviceId)
+        : [...existingServiceIds, serviceId];
       return { ...addon, serviceIds };
     }));
     setServices(current => current.map(service => {
@@ -1684,6 +1954,138 @@ export default function SettingsView() {
                 </button>
               </summary>
               <div className="p-3 sm:p-5 flex flex-col gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="size-14 shrink-0 overflow-hidden rounded-full border border-slate-200 bg-slate-200 flex items-center justify-center">
+                      {providerAvatarLoadFailed ? (
+                        <span className="text-base font-bold text-slate-600">T</span>
+                      ) : (
+                        <img
+                          src={getProviderAvatarUrl(providerAvatarUrl)}
+                          alt="Provider avatar"
+                          onError={() => setProviderAvatarLoadFailed(true)}
+                          className="size-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold text-slate-800">Provider Photo / Avatar</h3>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Shown on the public booking confirmation and client arrival header. Accepts JPG, PNG, or WebP.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <input
+                      ref={providerAvatarInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleProviderAvatarUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingProviderAvatar || deletingProviderAvatar}
+                      onClick={() => providerAvatarInputRef.current?.click()}
+                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                    >
+                      {uploadingProviderAvatar ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <UploadCloud className="w-3.5 h-3.5" />
+                      )}
+                      {uploadingProviderAvatar ? 'Uploading...' : 'Upload Photo'}
+                    </button>
+                    {hasCustomProviderAvatar && (
+                      <button
+                        type="button"
+                        disabled={uploadingProviderAvatar || deletingProviderAvatar}
+                        onClick={handleProviderAvatarReset}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-3 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                        {deletingProviderAvatar ? 'Resetting...' : 'Reset to Default'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold text-slate-800">AI Photos (for MMS)</h3>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Upload photos the AI can send via MMS when a client asks for additional photos (requires Android SMS Gateway; max 1.5 MB per photo).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <input
+                        type="text"
+                        value={aiPhotoLabel}
+                        onChange={e => setAiPhotoLabel(e.target.value)}
+                        placeholder="Optional label (e.g. Face, Outfit)"
+                        maxLength={40}
+                        className="w-48 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+                      />
+                      <input
+                        ref={aiPhotoInputRef}
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleAiPhotosUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        data-testid="upload-ai-photos-button"
+                        disabled={uploadingAiPhotos}
+                        onClick={() => aiPhotoInputRef.current?.click()}
+                        className="flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        {uploadingAiPhotos ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <UploadCloud className="w-3.5 h-3.5" />
+                        )}
+                        {uploadingAiPhotos ? 'Uploading...' : 'Upload Photos'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {aiPhotos.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                      {aiPhotos.map(photo => (
+                        <div key={photo.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs flex flex-col">
+                          <div className="aspect-square w-full bg-slate-100 overflow-hidden">
+                            <img
+                              src={`${API_BASE}${photo.url}`}
+                              alt={photo.label || 'AI photo'}
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-[11px] font-bold text-slate-800">{photo.label || 'Photo'}</p>
+                              <p className="text-[10px] text-slate-500">{Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</p>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid={`delete-ai-photo-${photo.id}`}
+                              disabled={deletingAiPhotoId === photo.id}
+                              onClick={() => void handleDeleteAiPhoto(photo.id)}
+                              aria-label={`Delete ${photo.label || 'Photo'}`}
+                              title="Delete photo"
+                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-3 text-[10px] leading-relaxed text-indigo-900">
                   Non-empty business values are supplied to the AI automatically. Tap a prompt first, then tap any token below to insert it at the cursor.
                 </div>
@@ -2151,27 +2553,97 @@ export default function SettingsView() {
                       </div>
                     </div>
                   </div>
-                  <div className="max-h-[420px] divide-y divide-slate-100 overflow-y-auto">
-                    {learnedEntries.length === 0 ? <p className="p-3 text-xs text-slate-500">No learned rules saved yet.</p> : learnedEntries.map(entry => (
-                      <div key={entry.id} className="p-3">
-                        {editingLearnedId === entry.id ? <div className="space-y-2">
-                          <input value={entry.topic || ''} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, topic: event.target.value } : item))} placeholder="Topic" className="w-full rounded border border-slate-300 p-2 text-xs" />
-                          <textarea value={entry.text} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, text: event.target.value } : item))} rows={4} className="w-full rounded border border-slate-300 p-2 text-xs" />
-                          <div className="flex items-center justify-between gap-2">
-                            <select value={entry.scope} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, scope: event.target.value as LearnedInformationEntry['scope'] } : item))} className="rounded border border-slate-300 p-2 text-xs">
-                              <option value="shared">Customer replies</option><option value="internal">Internal, not used in replies</option>
-                            </select>
-                            <div className="flex gap-2"><button onClick={() => setEditingLearnedId(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs">Cancel</button><button onClick={() => handleSaveLearnedEntry(entry)} className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Save</button></div>
+                  <div className="max-h-[420px] overflow-y-auto">
+                    {(() => {
+                      const pendingEntries = learnedEntries.filter(entry => entry.review_status !== 'approved');
+                      const activeEntries = learnedEntries.filter(entry => entry.review_status === 'approved' && Boolean(entry.retrieval_enabled));
+                      const archivedEntries = learnedEntries.filter(entry => entry.review_status === 'approved' && !entry.retrieval_enabled);
+
+                      const renderLearnedEntryRow = (entry: LearnedInformationEntry, section: 'pending' | 'active' | 'archived') => (
+                        <div key={entry.id} className="p-3">
+                          {editingLearnedId === entry.id ? <div className="space-y-2">
+                            <input value={entry.topic || ''} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, topic: event.target.value } : item))} placeholder="Topic" className="w-full rounded border border-slate-300 p-2 text-xs" />
+                            <textarea value={entry.text} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, text: event.target.value } : item))} rows={4} className="w-full rounded border border-slate-300 p-2 text-xs" />
+                            <div className="flex items-center justify-between gap-2">
+                              <select value={entry.scope === 'primary' ? 'shared' : entry.scope} onChange={event => setLearnedEntries(current => current.map(item => item.id === entry.id ? { ...item, scope: event.target.value as LearnedInformationEntry['scope'] } : item))} className="rounded border border-slate-300 p-2 text-xs">
+                                <option value="shared">Customer replies</option><option value="internal">Internal, not used in replies</option>
+                              </select>
+                              <div className="flex gap-2"><button onClick={() => setEditingLearnedId(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs">Cancel</button><button onClick={() => handleSaveLearnedEntry(entry)} className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Save</button></div>
+                            </div>
+                          </div> : <div className="flex items-start justify-between gap-3">
+                            <label className="mt-0.5 flex shrink-0 items-center" title={`Select ${entry.topic || entry.type}`}>
+                              <input type="checkbox" checked={selectedLearnedIds.has(entry.id)} onChange={() => toggleLearnedSelection(entry.id)} className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                            </label>
+                            <div className="min-w-0 flex-1 text-left">
+                              <p className="text-xs font-bold text-slate-800">{entry.topic || entry.type}</p>
+                              <p className="mt-1 whitespace-pre-wrap text-[11px] text-slate-600">{entry.text}</p>
+                              <p className="mt-1 flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                                <span className="text-indigo-700">{entry.scope === 'primary' || entry.scope === 'shared' ? 'Customer replies' : 'Internal'}</span>
+                                <span className={entry.review_status === 'approved' ? 'text-emerald-700' : 'text-amber-700'}>{entry.review_status === 'approved' ? (entry.retrieval_enabled ? 'Approved and active' : 'Approved, not injected') : 'Needs review'}</span>
+                                {entry.review_source && <span className="text-slate-500">{entry.review_source === 'ai-redrafted' ? 'AI redrafted' : entry.review_source === 'ai-drafted' ? 'AI drafted' : entry.review_source === 'message-correction' ? 'Message correction' : 'Staff-edited reply'}</span>}
+                              </p>
+                              {entry.review_note && <p className="mt-1 text-[10px] text-amber-700">{entry.review_note}</p>}
+                            </div>
+                            <div className="flex shrink-0 gap-1">
+                              <button onClick={() => setEditingLearnedId(entry.id)} className="rounded p-1.5 text-indigo-600 hover:bg-indigo-50" title="Edit learned rule"><Edit className="h-3.5 w-3.5" /></button>
+                              {section === 'pending' && <>
+                                <button onClick={() => handleRedraftLearnedEntry(entry.id)} className="rounded border border-indigo-200 px-2 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50" title="Ask AI to improve this draft">Redraft</button>
+                                <button onClick={() => handleApproveLearnedEntry(entry.id)} className="rounded border border-emerald-200 px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50" title="Approve learned rule">Approve</button>
+                                <button onClick={() => handleArchiveLearnedEntry(entry.id)} className="rounded border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-50" title="Archive learned rule (not injected)">Archive</button>
+                              </>}
+                              {section === 'active' && (
+                                <button onClick={() => handleArchiveLearnedEntry(entry.id)} className="rounded border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-50" title="Archive learned rule (not injected)">Archive</button>
+                              )}
+                              {section === 'archived' && (
+                                <button onClick={() => handleApproveLearnedEntry(entry.id)} className="rounded border border-emerald-200 px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50" title="Restore learned rule to active">Approve</button>
+                              )}
+                              <button onClick={() => handleDeleteLearnedEntry(entry.id)} className="rounded p-1.5 text-rose-600 hover:bg-rose-50" title="Delete learned rule"><Trash2 className="h-3.5 w-3.5" /></button>
+                            </div>
+                          </div>}
+                        </div>
+                      );
+
+                      return (
+                        <div className="divide-y divide-slate-200">
+                          <div>
+                            <div className="bg-amber-50/60 px-3 py-1.5 text-[11px] font-bold text-amber-900">Needs review ({pendingEntries.length})</div>
+                            {pendingEntries.length === 0 ? (
+                              <p className="p-3 text-xs text-slate-500">All caught up — no entries waiting for your review.</p>
+                            ) : (
+                              <div className="divide-y divide-slate-100">
+                                {pendingEntries.map(entry => renderLearnedEntryRow(entry, 'pending'))}
+                              </div>
+                            )}
                           </div>
-                        </div> : <div className="flex items-start justify-between gap-3">
-                          <label className="mt-0.5 flex shrink-0 items-center" title={`Select ${entry.topic || entry.type}`}>
-                            <input type="checkbox" checked={selectedLearnedIds.has(entry.id)} onChange={() => toggleLearnedSelection(entry.id)} className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
-                          </label>
-                          <div className="min-w-0"><p className="text-xs font-bold text-slate-800">{entry.topic || entry.type}</p><p className="mt-1 whitespace-pre-wrap text-[11px] text-slate-600">{entry.text}</p><p className="mt-1 flex flex-wrap gap-1.5 text-[10px] font-semibold"><span className="text-indigo-700">{entry.scope === 'shared' ? 'Customer replies' : 'Internal'}</span><span className={entry.review_status === 'approved' ? 'text-emerald-700' : 'text-amber-700'}>{entry.review_status === 'approved' ? (entry.retrieval_enabled ? 'Approved and active' : 'Approved, not injected') : 'Needs review'}</span>{entry.review_source && <span className="text-slate-500">{entry.review_source === 'ai-redrafted' ? 'AI redrafted' : entry.review_source === 'ai-drafted' ? 'AI drafted' : entry.review_source === 'message-correction' ? 'Message correction' : 'Staff-edited reply'}</span>}</p>{entry.review_note && <p className="mt-1 text-[10px] text-amber-700">{entry.review_note}</p>}</div>
-                          <div className="flex shrink-0 gap-1"><button onClick={() => setEditingLearnedId(entry.id)} className="rounded p-1.5 text-indigo-600 hover:bg-indigo-50" title="Edit learned rule"><Edit className="h-3.5 w-3.5" /></button>{entry.review_status !== 'approved' && <><button onClick={() => handleRedraftLearnedEntry(entry.id)} className="rounded border border-indigo-200 px-2 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50" title="Ask AI to improve this draft">Redraft</button><button onClick={() => handleApproveLearnedEntry(entry.id)} className="rounded border border-emerald-200 px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50" title="Approve learned rule">Approve</button></>}<button onClick={() => handleDeleteLearnedEntry(entry.id)} className="rounded p-1.5 text-rose-600 hover:bg-rose-50" title="Delete learned rule"><Trash2 className="h-3.5 w-3.5" /></button></div>
-                        </div>}
-                      </div>
-                    ))}
+
+                          <details className="group">
+                            <summary className="cursor-pointer bg-emerald-50/50 px-3 py-2 text-[11px] font-bold text-emerald-900 hover:bg-emerald-50">
+                              Approved &amp; active ({activeEntries.length})
+                            </summary>
+                            {activeEntries.length === 0 ? (
+                              <p className="p-3 text-xs text-slate-500">No active learned rules yet.</p>
+                            ) : (
+                              <div className="divide-y divide-slate-100">
+                                {activeEntries.map(entry => renderLearnedEntryRow(entry, 'active'))}
+                              </div>
+                            )}
+                          </details>
+
+                          <details className="group">
+                            <summary className="cursor-pointer bg-slate-50 px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-100">
+                              Archived / not injected ({archivedEntries.length})
+                            </summary>
+                            {archivedEntries.length === 0 ? (
+                              <p className="p-3 text-xs text-slate-500">No archived learned rules.</p>
+                            ) : (
+                              <div className="divide-y divide-slate-100">
+                                {archivedEntries.map(entry => renderLearnedEntryRow(entry, 'archived'))}
+                              </div>
+                            )}
+                          </details>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2631,7 +3103,7 @@ export default function SettingsView() {
                       <fieldset className="rounded border border-emerald-200 bg-white p-2.5"><legend className="px-1 text-[10px] font-bold text-emerald-900">Available with shared services</legend>{services.length ? <div className="mt-1 flex flex-col gap-2">{services.map(service => <label key={service.id} className="flex min-h-7 items-center gap-2 text-[11px] text-slate-700"><input type="checkbox" checked={newAddonServiceIds.includes(service.id)} onChange={() => setNewAddonServiceIds(current => current.includes(service.id) ? current.filter(id => id !== service.id) : [...current, service.id])} className="h-4 w-4 accent-emerald-600" />{service.name}</label>)}</div> : <p className="mt-1 text-[10px] text-slate-500">Create a service first, then choose it here.</p>}</fieldset>
                       <button type="submit" className="self-end rounded bg-emerald-700 px-3.5 py-2 text-[11px] font-bold text-white hover:bg-emerald-800">Add add-on</button>
                     </form>
-                    {serviceAddons.length > 0 && <div className="mt-4 border-t border-emerald-200 pt-3"><p className="text-[10px] font-bold uppercase tracking-wide text-emerald-900">Current add-ons</p><div className="mt-2 space-y-2">{serviceAddons.map(addon => <div key={addon.id} className="rounded border border-emerald-100 bg-white p-2.5"><div className="flex items-start justify-between gap-2"><div><p className="text-xs font-bold text-slate-800">{addon.name} <span className="text-emerald-700">${addon.price}</span>{addon.extraTime > 0 && <span className="ml-1 text-[10px] font-semibold text-slate-500">+{addon.extraTime} min</span>}</p>{addon.description && <p className="mt-0.5 text-[10px] text-slate-500">{addon.description}</p>}</div><button type="button" onClick={() => handleDeleteAddon(addon.id)} className="rounded p-1 text-rose-600 hover:bg-rose-50" title="Delete add-on"><Trash2 className="h-3.5 w-3.5" /></button></div><fieldset className="mt-2"><legend className="text-[10px] font-semibold text-slate-600">Available with</legend><div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">{services.map(service => <label key={service.id} className="flex items-center gap-1.5 text-[10px] text-slate-700"><input type="checkbox" checked={addon.serviceIds.includes(service.id)} onChange={() => toggleAddonService(addon.id, service.id)} className="h-3.5 w-3.5 accent-emerald-600" />{service.name}</label>)}</div>{services.length === 0 && <p className="mt-1 text-[10px] text-slate-500">No services available yet.</p>}</fieldset></div>)}</div></div>}
+                    {serviceAddons.length > 0 && <div className="mt-4 border-t border-emerald-200 pt-3"><p className="text-[10px] font-bold uppercase tracking-wide text-emerald-900">Current add-ons</p><div className="mt-2 space-y-2">{serviceAddons.map(addon => <div key={addon.id} className="rounded border border-emerald-100 bg-white p-2.5"><div className="flex items-start justify-between gap-2"><div><p className="text-xs font-bold text-slate-800">{addon.name} <span className="text-emerald-700">${addon.price}</span>{addon.extraTime > 0 && <span className="ml-1 text-[10px] font-semibold text-slate-500">+{addon.extraTime} min</span>}</p>{addon.description && <p className="mt-0.5 text-[10px] text-slate-500">{addon.description}</p>}</div><button type="button" onClick={() => handleDeleteAddon(addon.id)} className="rounded p-1 text-rose-600 hover:bg-rose-50" title="Delete add-on"><Trash2 className="h-3.5 w-3.5" /></button></div><fieldset className="mt-2"><legend className="text-[10px] font-semibold text-slate-600">Available with</legend><div className="mt-1 flex flex-wrap gap-x-3 gap-y-1.5">{services.map(service => <label key={service.id} className="flex items-center gap-1.5 text-[10px] text-slate-700"><input type="checkbox" checked={(addon.serviceIds ?? []).includes(service.id)} onChange={() => toggleAddonService(addon.id, service.id)} className="h-3.5 w-3.5 accent-emerald-600" />{service.name}</label>)}</div>{services.length === 0 && <p className="mt-1 text-[10px] text-slate-500">No services available yet.</p>}</fieldset></div>)}</div></div>}
                   </section>
 
                   {/* Save services control */}
@@ -2776,100 +3248,544 @@ export default function SettingsView() {
           </div>
         </details>
 
-        {/* MobileMessage SMS Gateway Card */}
+        {/* Unified Single-Line SMS Transport & Android Gateway Card */}
         <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
           <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <MessageSquare className="w-5 h-5 text-indigo-600" />
               <div>
-                <h2 className="font-bold text-slate-800 text-sm">Mobile Message Gateway (Australia)</h2>
-                <p className="text-[10px] text-slate-500 font-sans">Connect your mobilemessage.com.au account to send & receive real SMS.</p>
+                <h2 className="font-bold text-slate-800 text-sm">SMS Transport &amp; Android Gateway</h2>
+                <p className="text-[10px] text-slate-500 font-sans">Dual-active inbound webhooks feeding the single primary line, with unified outbound routing.</p>
               </div>
             </div>
             <button
-              onClick={handleSaveMobileMessage}
+              type="button"
+              onClick={() => void handleSaveMobileMessage(false)}
               disabled={savingMmConfig}
               className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-lg shadow-sm transition-all cursor-pointer shrink-0"
             >
-              {savingMmConfig ? 'Saving...' : 'Save Gateway'}
+              {savingMmConfig ? 'Saving...' : 'Save SMS Transport'}
             </button>
           </summary>
 
-          <div className="p-4 flex flex-col gap-4 font-sans text-xs">
-            {/* Gateway status — delivery follows the single global AI switch. */}
-            <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <div>
-                <span className="font-bold text-slate-800">Live SMS Gateway</span>
-                <p className="text-[10px] text-slate-500 mt-0.5">SMS delivery follows the global AI on/off control above.</p>
-              </div>
-              <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full ${
-                mmUsername.trim() && (mmPassword.trim() || mmHasPassword)
-                  ? 'bg-emerald-100 text-emerald-700'
-                  : 'bg-amber-100 text-amber-700'
-              }`}>
-                {mmUsername.trim() && (mmPassword.trim() || mmHasPassword) ? 'Connected' : 'Not configured'}
-              </span>
-            </div>
-
-            {/* Credentials fields */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">API Username</label>
-                <input
-                  type="text"
-                  value={mmUsername}
-                  onChange={(e) => setMmUsername(e.target.value)}
-                  placeholder="e.g. user123"
-                  className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">API Password</label>
-                <input
-                  type="password"
-                  value={mmPassword}
-                  onChange={(e) => setMmPassword(e.target.value)}
-                  placeholder={mmHasPassword ? 'Saved securely—enter only to replace' : '••••••••••••'}
-                  className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Sender ID (Optional)</label>
-                <input
-                  type="text"
-                  value={mmSender}
-                  onChange={(e) => setMmSender(e.target.value)}
-                  placeholder="e.g. 0412345678 or Brand"
-                  className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50"
-                />
-              </div>
-            </div>
-
-            {/* Inbound Webhook setup instructions */}
-            <div className="p-3 bg-indigo-50/60 border border-indigo-150 rounded-xl flex flex-col gap-1.5">
-              <div className="flex justify-between items-center">
-                <span className="font-bold text-indigo-900 text-[11px]">Inbound SMS Webhook URL for MobileMessage</span>
-                <button
-                  onClick={copyWebhookUrl}
-                  className="flex items-center gap-1 text-[10px] font-bold text-indigo-700 hover:text-indigo-900 bg-white px-2 py-1 rounded border border-indigo-200 shadow-2xs transition-colors cursor-pointer"
+          <div className="p-4 flex flex-col gap-5 font-sans text-xs">
+            {/* Global Outbound Provider & Dual-Active Inbound Toggles */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="outbound-sms-provider" className="text-[10px] font-bold text-slate-700 uppercase tracking-wider">
+                  Outbound SMS Provider
+                </label>
+                <select
+                  id="outbound-sms-provider"
+                  value={outboundProvider}
+                  onChange={(e) => setOutboundProvider(e.target.value as 'android_gateway' | 'mobilemessage')}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  {copiedWebhook ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  {copiedWebhook ? 'Copied!' : 'Copy Webhook URL'}
+                  <option value="android_gateway">Android SMS Gateway (Default — 100% Outbound)</option>
+                  <option value="mobilemessage">MobileMessage Australia</option>
+                </select>
+                <p className="text-[10px] text-slate-500">
+                  Routes 100% of outbound AI, manual, bulk, arrival, and call wake-up SMS through the selected gateway (fail-closed on errors).
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                <div>
+                  <p className="font-bold text-slate-800 text-xs">Enable Android SMS Gateway Inbound</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Accept inbound SMS at <code>/webhook/inbound</code> into the primary line.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={androidGatewayEnabled}
+                  aria-label="Enable Android SMS Gateway Inbound"
+                  onClick={() => setAndroidGatewayEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${androidGatewayEnabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${androidGatewayEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
               </div>
-              <code className="text-[11px] font-mono text-indigo-800 bg-white p-2 rounded border border-indigo-200 select-all break-all">
-                {webhookUrl}
-              </code>
-              <p className="text-[10px] text-indigo-700/80">
-                Enter this Webhook URL in your <a href="https://app.mobilemessage.com.au/" target="_blank" rel="noreferrer" className="underline font-semibold">MobileMessage Dashboard</a> under <strong>Inbound Webhooks</strong> so inbound customer text messages automatically flow into this triage app.
-              </p>
-              {window.location.hostname === 'localhost' && (
-                <div className="text-[9px] text-amber-700 bg-amber-50 border border-amber-200 p-2 rounded-lg font-semibold mt-1 font-sans">
-                  ⚠️ Note: Since you are running locally, this address is a local address. For live SMS routing, make sure to configure your MobileMessage dashboard with your live Fly.io webhook URL: <strong className="font-mono">https://assistant-ui-hub.fly.dev/webhooks/sms</strong>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                <div>
+                  <p className="font-bold text-slate-800 text-xs">Enable MobileMessage Inbound</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Accept inbound SMS at <code>/webhooks/sms</code> simultaneously on the primary line.</p>
                 </div>
-              )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={mobilemessageEnabled}
+                  aria-label="Enable MobileMessage Inbound"
+                  onClick={() => setMobilemessageEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${mobilemessageEnabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${mobilemessageEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
             </div>
 
+            {/* Android SMS Gateway Configuration */}
+            <div className="rounded-xl border border-indigo-100 bg-indigo-50/30 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">Android SMS Gateway (`android-sms-gateway` / `sms-gateway-hub`)</h3>
+                  <p className="text-[10px] text-slate-500">Dispatches via <code>/api/3rdparty/v1/message</code> with canonical UUIDv5 idempotency keys.</p>
+                </div>
+                <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full ${
+                  androidGatewayUrl.trim() && androidGatewayUsername.trim() && (androidGatewayPassword.trim() || hasAndroidGatewayPassword)
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-amber-100 text-amber-700'
+                }`}>
+                  {androidGatewayUrl.trim() && androidGatewayUsername.trim() && (androidGatewayPassword.trim() || hasAndroidGatewayPassword)
+                    ? 'Configured'
+                    : 'Needs credentials'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Gateway Base URL</label>
+                  <input
+                    type="url"
+                    value={androidGatewayUrl}
+                    onChange={(e) => setAndroidGatewayUrl(e.target.value)}
+                    placeholder="https://sms-gateway-hub.fly.dev"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">SIM Slot (Optional 1–3)</label>
+                  <select
+                    value={androidGatewaySimNumber}
+                    onChange={(e) => setAndroidGatewaySimNumber(e.target.value)}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="">Default Device SIM</option>
+                    <option value="1">SIM 1</option>
+                    <option value="2">SIM 2</option>
+                    <option value="3">SIM 3</option>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Gateway Username</label>
+                  <input
+                    type="text"
+                    value={androidGatewayUsername}
+                    onChange={(e) => setAndroidGatewayUsername(e.target.value)}
+                    placeholder="e.g. sms_user"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Gateway Password</label>
+                  <input
+                    type="password"
+                    value={androidGatewayPassword}
+                    onChange={(e) => setAndroidGatewayPassword(e.target.value)}
+                    placeholder={hasAndroidGatewayPassword ? 'Saved securely — enter only to replace' : '••••••••••••'}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Inbound Webhook Secret</label>
+                    {hasAndroidGatewayWebhookSecret && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveMobileMessage(true)}
+                        className="text-[9px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Clear secret
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={androidGatewayWebhookSecret}
+                    onChange={(e) => setAndroidGatewayWebhookSecret(e.target.value)}
+                    placeholder={hasAndroidGatewayWebhookSecret ? 'Saved securely — enter only to replace' : 'Optional X-Webhook-Secret / ?secret='}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 bg-white border border-indigo-100 rounded-lg flex flex-col gap-1.5">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-indigo-900 text-[11px]">Inbound Webhook URL for Android SMS Gateway</span>
+                  <button
+                    type="button"
+                    onClick={copyAndroidWebhookUrl}
+                    className="flex items-center gap-1 text-[10px] font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50 px-2 py-1 rounded border border-indigo-200 transition-colors cursor-pointer"
+                  >
+                    {copiedAndroidWebhook ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedAndroidWebhook ? 'Copied!' : 'Copy URL'}
+                  </button>
+                </div>
+                <code className="text-[11px] font-mono text-indigo-800 bg-slate-50 p-2 rounded border border-slate-200 select-all break-all">
+                  {androidWebhookUrl}
+                </code>
+              </div>
+            </div>
+
+            {/* MobileMessage Australia Configuration */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-slate-800">MobileMessage Gateway (Australia)</span>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Can stay enabled simultaneously for inbound SMS even while Android Gateway handles 100% of outbound replies.</p>
+                </div>
+                <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full ${
+                  mmUsername.trim() && (mmPassword.trim() || mmHasPassword)
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-amber-100 text-amber-700'
+                }`}>
+                  {mmUsername.trim() && (mmPassword.trim() || mmHasPassword) ? 'Connected' : 'Not configured'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">API Username</label>
+                  <input
+                    type="text"
+                    value={mmUsername}
+                    onChange={(e) => setMmUsername(e.target.value)}
+                    placeholder="e.g. user123"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">API Password</label>
+                  <input
+                    type="password"
+                    value={mmPassword}
+                    onChange={(e) => setMmPassword(e.target.value)}
+                    placeholder={mmHasPassword ? 'Saved securely — enter only to replace' : '••••••••••••'}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Sender ID</label>
+                  <input
+                    type="text"
+                    value={mmSender}
+                    onChange={(e) => setMmSender(e.target.value)}
+                    placeholder="e.g. 0412345678"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 bg-white border border-slate-200 rounded-xl flex flex-col gap-1.5">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-slate-800 text-[11px]">Inbound SMS Webhook URL for MobileMessage</span>
+                  <button
+                    type="button"
+                    onClick={copyWebhookUrl}
+                    className="flex items-center gap-1 text-[10px] font-bold text-indigo-700 hover:text-indigo-900 bg-slate-50 px-2 py-1 rounded border border-indigo-200 transition-colors cursor-pointer"
+                  >
+                    {copiedWebhook ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedWebhook ? 'Copied!' : 'Copy Webhook URL'}
+                  </button>
+                </div>
+                <code className="text-[11px] font-mono text-indigo-800 bg-slate-50 p-2 rounded border border-slate-200 select-all break-all">
+                  {webhookUrl}
+                </code>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        {/* Employee App, Arrival Window & Voice Calling Card */}
+        <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+          <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-5 h-5 text-teal-600" />
+              <div>
+                <h2 className="font-bold text-slate-800 text-sm">Employee App, Arrival Window &amp; Voice Calling</h2>
+                <p className="text-[10px] text-slate-500 font-sans">Phone-scrubbed Employee login, ±30m arrival check-in window, native SMS/SSE alarm triggers, and WebRTC TURN calling.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveEmployeeApp(false)}
+              disabled={savingEmployeeApp}
+              className="bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-lg shadow-sm transition-all cursor-pointer shrink-0"
+            >
+              {savingEmployeeApp ? 'Saving...' : 'Save Employee & Calling'}
+            </button>
+          </summary>
+
+          <div className="p-4 flex flex-col gap-5 font-sans text-xs">
+            {/* Employee Account Credentials */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">Employee Account Access (Phone-Scrubbed RBAC)</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Grants access strictly to read-only Bookings (name, service, time, price), Availability, and Arrivals chat/calling. Requires admin <code>APP_PASSWORD</code> to be set.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={employeeEnabled}
+                  aria-label="Enable Employee Login"
+                  onClick={() => setEmployeeEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${employeeEnabled ? 'bg-teal-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${employeeEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Employee Username</label>
+                  <input
+                    type="text"
+                    value={employeeUsername}
+                    onChange={(e) => setEmployeeUsername(e.target.value)}
+                    placeholder="employee"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Employee Password</label>
+                  <input
+                    type="password"
+                    value={employeePassword}
+                    onChange={(e) => setEmployeePassword(e.target.value)}
+                    placeholder={hasEmployeePassword ? 'Saved securely — enter new password to rotate & revoke sessions' : 'Minimum 6 characters'}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Arrival Window, Self-Service Cutoff & Alarm Chimes */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Stay Open After Start (mins)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={240}
+                  value={arrivalWindowAfterMinutes}
+                  onChange={(e) => setArrivalWindowAfterMinutes(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Reschedule/Cancel Cutoff (mins)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={clientManageCutoffMinutes}
+                  onChange={(e) => setClientManageCutoffMinutes(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">New Booking Chime Count</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={newBookingChimeCount}
+                  onChange={(e) => setNewBookingChimeCount(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+
+            {/* Client Arrival Instructions, Maps & Initial Chat Message */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
+              <div>
+                <h3 className="font-bold text-slate-800 text-xs">Client Arrival Instructions &amp; Welcome Message</h3>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Displayed on the pre-arrival screen and sent automatically as the initial chat message when the client checks in.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Arrival Address</label>
+                  <textarea
+                    rows={2}
+                    value={arrivalAddress}
+                    onChange={(e) => setArrivalAddress(e.target.value)}
+                    placeholder="e.g. 123 Murray Street, Hobart TAS 7000"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Parking Instructions</label>
+                  <textarea
+                    rows={2}
+                    value={arrivalParkingInstructions}
+                    onChange={(e) => setArrivalParkingInstructions(e.target.value)}
+                    placeholder="e.g. Free 2-hour street parking on Murray St or nearby car park."
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Google Maps URL (Optional)</label>
+                <input
+                  type="url"
+                  value={arrivalGoogleMapsUrl}
+                  onChange={(e) => setArrivalGoogleMapsUrl(e.target.value)}
+                  placeholder="https://maps.google.com/?q=..."
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <p className="text-[10px] text-slate-400">
+                  Leave blank to auto-generate a Google Maps link from Arrival Address.
+                </p>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Initial Arrival Chat Message</label>
+                <textarea
+                  rows={2}
+                  value={arrivalWelcomeMessage}
+                  onChange={(e) => setArrivalWelcomeMessage(e.target.value)}
+                  placeholder={DEFAULT_ARRIVAL_WELCOME_MESSAGE}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+
+            {/* Offline Android SMS Alarm Triggers */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Offline Trigger SMS Sender Numbers (one per line)</label>
+                <textarea
+                  rows={3}
+                  value={arrivalTriggerSmsNumbersText}
+                  onChange={(e) => setArrivalTriggerSmsNumbersText(e.target.value)}
+                  placeholder={'+61400000000\n0412345678'}
+                  className="text-xs font-mono border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <p className="text-[10px] text-slate-400">Android shell wakes and fires the 100%-volume alarm even offline when an SMS arrives from these numbers.</p>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Offline Trigger SMS Keywords (optional, one per line)</label>
+                <textarea
+                  rows={3}
+                  value={arrivalTriggerSmsKeywordsText}
+                  onChange={(e) => setArrivalTriggerSmsKeywordsText(e.target.value)}
+                  placeholder={'ARRIVAL ALERT\nCUSTOMER ARRIVED'}
+                  className="text-xs font-mono border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <p className="text-[10px] text-slate-400">Leave blank to trigger on any SMS from the configured trigger sender numbers above.</p>
+              </div>
+            </div>
+
+            {/* Anonymized WebRTC Voice Calling & TURN CGNAT Relay */}
+            <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <PhoneCall className="w-4 h-4 text-teal-700" />
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-xs">Arrival Chat, Voice Calling &amp; TURN Relay</h3>
+                    <p className="text-[10px] text-slate-500">Chat and calling unlock automatically once the client checks in and stay open for the configured duration after start.</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="arrival-chat-enabled-toggle"
+                      checked={arrivalChatEnabled}
+                      onChange={(e) => setArrivalChatEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-teal-600"
+                    />
+                    Enable Arrival Chat
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={voiceCallEnabled}
+                      onChange={(e) => setVoiceCallEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-teal-600"
+                    />
+                    Enable Voice Calling
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">STUN Server URLs (one per line)</label>
+                  <textarea
+                    rows={2}
+                    value={webrtcStunUrlsText}
+                    onChange={(e) => setWebrtcStunUrlsText(e.target.value)}
+                    placeholder={'stun:stun.l.google.com:19302\nstun:stun.cloudflare.com:3478'}
+                    className="text-xs font-mono border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">TURN / TURNS Relay URLs (one per line)</label>
+                  <textarea
+                    rows={2}
+                    value={webrtcTurnUrlsText}
+                    onChange={(e) => setWebrtcTurnUrlsText(e.target.value)}
+                    placeholder={'turn:turn.example.com:3478?transport=udp\nturns:turn.example.com:443?transport=tcp'}
+                    className="text-xs font-mono border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">TURN Username</label>
+                  <input
+                    type="text"
+                    value={webrtcTurnUsername}
+                    onChange={(e) => setWebrtcTurnUsername(e.target.value)}
+                    placeholder="Optional TURN username"
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">TURN Credential / Password</label>
+                    {hasTurnCredential && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEmployeeApp(true)}
+                        className="text-[9px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Clear credential
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={webrtcTurnCredential}
+                    onChange={(e) => setWebrtcTurnCredential(e.target.value)}
+                    placeholder={hasTurnCredential ? 'Saved securely — enter only to replace' : 'Optional TURN credential'}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-3 rounded-lg border border-teal-200 bg-white p-3">
+                <div>
+                  <p className="font-bold text-slate-800 text-xs">Force TURN Relay (`webrtcForceRelay`)</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Configure TURN/TURNS URLs (including <code>turns:...:443?transport=tcp</code>) and enable <code>webrtcForceRelay</code> to traverse mobile 4G/5G CGNAT and mask peer IP addresses between employee and client devices.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={webrtcForceRelay}
+                  aria-label="Force TURN Relay"
+                  onClick={() => setWebrtcForceRelay(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${webrtcForceRelay ? 'bg-teal-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${webrtcForceRelay ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+            </div>
           </div>
         </details>
 

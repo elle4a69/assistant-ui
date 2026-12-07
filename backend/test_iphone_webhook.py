@@ -225,8 +225,23 @@ def test_iphone_webhook_outbound_enqueue_and_dequeue(client, test_db):
     dequeue_data = dequeue_res.json()
     assert dequeue_data["has_message"] == "yes"
     assert dequeue_data["phone"] == "+61412345678"
+    assert dequeue_data["recipient"] == "+61412345678"
     assert dequeue_data["reply"] == "Your booking is confirmed!"
+    assert dequeue_data["body"] == "Your booking is confirmed!"
     assert dequeue_data["message"] == "Your booking is confirmed!"
+    assert dequeue_data["id"] == enqueue_data["id"]
+    assert dequeue_data["message_id"] == enqueue_data["id"]
+
+    # Verify messages array items have aliases
+    assert len(dequeue_data["messages"]) == 1
+    msg_item = dequeue_data["messages"][0]
+    assert msg_item["id"] == enqueue_data["id"]
+    assert msg_item["message_id"] == enqueue_data["id"]
+    assert msg_item["phone"] == "+61412345678"
+    assert msg_item["recipient"] == "+61412345678"
+    assert msg_item["reply"] == "Your booking is confirmed!"
+    assert msg_item["body"] == "Your booking is confirmed!"
+    assert msg_item["message"] == "Your booking is confirmed!"
 
     with test_db() as db:
         item = db.query(OutboundQueueMessage).filter(OutboundQueueMessage.id == enqueue_data["id"]).first()
@@ -642,12 +657,7 @@ def test_multitenant_token_outbound_queue_and_telemetry(client, test_db, capsys)
         msg_gen = db.query(OutboundQueueMessage).filter(OutboundQueueMessage.id == id_gen).first()
         assert msg_gen.client_id is None
 
-    # 2. Polling for tenant_beta (should have no messages)
-    res_beta = client.get("/api/v1/relay/sms/pending?token=tenant_beta")
-    assert res_beta.status_code == 200
-    assert res_beta.json() == {"has_message": "no", "messages": []}
-
-    # 3. Polling for tenant_alpha retrieves only tenant_alpha's message
+    # 2. Polling for tenant_alpha retrieves tenant_alpha's targeted message
     res_poll_a = client.get("/api/v1/relay/sms/pending?token=tenant_alpha")
     assert res_poll_a.status_code == 200
     data_a = res_poll_a.json()
@@ -656,16 +666,21 @@ def test_multitenant_token_outbound_queue_and_telemetry(client, test_db, capsys)
     assert data_a["client_id"] == "tenant_alpha"
     assert len(data_a["messages"]) == 1
 
-    # 4. Polling general queue (untokened) retrieves only the untokened general message
-    res_poll_gen = client.get("/webhook/outbound")
-    assert res_poll_gen.status_code == 200
-    data_gen = res_poll_gen.json()
-    assert data_gen["has_message"] == "yes"
-    assert data_gen["id"] == id_gen
-    assert data_gen.get("client_id") == ""
-    assert data_gen.get("image_url") == ""
-    assert data_gen["messages"][0]["client_id"] == ""
-    assert data_gen["messages"][0]["image_url"] == ""
+    # 3. Polling for tenant_beta (has no targeted messages) falls back to draining pending messages (token independence)
+    res_beta = client.get("/api/v1/relay/sms/pending?token=tenant_beta")
+    assert res_beta.status_code == 200
+    data_beta = res_beta.json()
+    assert data_beta["has_message"] == "yes"
+    assert data_beta["id"] == id_gen
+    assert data_beta.get("client_id") == ""
+    assert data_beta.get("image_url") is None
+    assert data_beta["messages"][0]["client_id"] == ""
+    assert data_beta["messages"][0]["image_url"] is None
+
+    # 4. Polling empty queue returns has_message: "no"
+    res_empty = client.get("/webhook/outbound")
+    assert res_empty.status_code == 200
+    assert res_empty.json() == {"has_message": "no", "messages": []}
 
     # 5. Telemetry logging with token
     # Case A: token in JSON payload
@@ -1364,4 +1379,397 @@ def test_relay_outbound_calendar_event_payload(client, test_db):
     assert cal["end_date"] == "2026-11-12 15:00"
     assert cal["location"] == "Downtown Studio Suite 4B"
     assert "Automated booking confirmed" in cal["notes"]
+
+
+def test_fire_http_ping_bearer_token(monkeypatch):
+    from backend.services.relay_service import _fire_http_ping
+    import urllib.request
+
+    captured_requests = []
+
+    class DummyResponse:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    def dummy_urlopen(req, timeout=5):
+        captured_requests.append(req)
+        return DummyResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", dummy_urlopen)
+    monkeypatch.setenv("ANDROID_GATEWAY_TOKEN", "secret-bearer-12345")
+
+    _fire_http_ping("http://127.0.0.1:8080/message")
+
+    assert len(captured_requests) == 1
+    req = captured_requests[0]
+    assert req.headers.get("Authorization") == "Bearer secret-bearer-12345"
+
+
+def test_extract_client_token_phone_normalization():
+    from backend.routes.sms import _extract_client_token
+
+    # Missing plus, 11 digits
+    assert _extract_client_token({"token": "61436281573"}) == "+61436281573"
+    # Spaces with plus
+    assert _extract_client_token({"token": "+61 436 281 573"}) == "+61436281573"
+    # Spaces without plus
+    assert _extract_client_token({"token": " 61436281573 "}) == "+61436281573"
+    # Non-phone alphanumeric string should be untouched
+    assert _extract_client_token({"token": "CLIENT_01"}) == "CLIENT_01"
+
+
+def test_outbound_client_id_prefix_resilience(client, test_db):
+    # Enqueue with '+' prefixed client_id
+    res_enq = client.post(
+        "/webhook/outbound",
+        json={
+            "phone": "+61411223344",
+            "message": "Resilience test message",
+            "token": "+61436281573",
+        },
+    )
+    assert res_enq.status_code == 200
+
+    # Poll with non-prefixed client_id
+    res_poll = client.get("/webhook/outbound?client_id=61436281573")
+    assert res_poll.status_code == 200
+    data = res_poll.json()
+    assert data["has_message"] == "yes"
+    assert data["recipient"] == "+61411223344"
+    assert data["body"] == "Resilience test message"
+
+
+def test_check_stranded_watchdog_cooldown(test_db, monkeypatch):
+    import backend.services.relay_service as rs
+    from datetime import datetime, timedelta
+
+    pings = []
+    monkeypatch.setattr(rs, "_fire_http_ping", lambda url: pings.append(url))
+    monkeypatch.setenv("ANDROID_GATEWAY_WAKEUP_URL", "https://example.com/wakeup")
+    rs.last_wakeup_sent_at = None
+    rs._target_wakeup_cooldowns.clear()
+
+    with test_db() as db:
+        # Message created 30s ago (should NOT be stranded with 60s cutoff)
+        recent_msg = OutboundQueueMessage(
+            id="stranded-recent",
+            phone="+61499999991",
+            message="Recent message",
+            status="pending",
+            created_at=datetime.utcnow() - timedelta(seconds=30),
+        )
+        # Message created 75s ago (should be stranded with 60s cutoff)
+        old_msg = OutboundQueueMessage(
+            id="stranded-old",
+            phone="+61499999992",
+            message="Old message",
+            status="pending",
+            created_at=datetime.utcnow() - timedelta(seconds=75),
+        )
+        db.add_all([recent_msg, old_msg])
+        db.commit()
+
+        # First call triggers watchdog wakeup
+        stranded = rs.check_stranded_and_retry_caps(db)
+        assert stranded == 1
+        assert len(pings) == 1
+
+        # Second call immediately after should be debounced by 120s cooldown
+        stranded_second = rs.check_stranded_and_retry_caps(db)
+        assert stranded_second == 1
+        assert len(pings) == 1  # Still 1, debounced!
+
+
+def test_outbound_image_url_returns_none_when_empty_or_null(client, test_db):
+    """Ensure image_url is returned as None (JSON null) to prevent iOS Shortcuts crashes."""
+    # Enqueue a message without image_url
+    res1 = client.post("/webhook/outbound", json={
+        "phone": "+61412345678",
+        "message": "No image message",
+    })
+    assert res1.status_code == 200
+
+    poll1 = client.get("/webhook/outbound")
+    assert poll1.status_code == 200
+    data1 = poll1.json()
+    assert data1["has_message"] == "yes"
+    assert data1["image_url"] is None
+    assert data1["messages"][0]["image_url"] is None
+
+    # Enqueue with explicit empty string
+    res2 = client.post("/webhook/outbound", json={
+        "phone": "+61412345678",
+        "message": "Empty image string message",
+        "image_url": "   ",
+    })
+    assert res2.status_code == 200
+
+    poll2 = client.get("/webhook/outbound")
+    assert poll2.status_code == 200
+    data2 = poll2.json()
+    assert data2["has_message"] == "yes"
+    assert data2["image_url"] is None
+    assert data2["messages"][0]["image_url"] is None
+
+
+def test_outbound_client_id_fallback_drains_pending(client, test_db):
+    """If client polls with a client_id that has no messages, fall back to draining pending queue."""
+    # Enqueue message for tenant_A
+    res_enq = client.post("/webhook/outbound", json={
+        "phone": "+61499991111",
+        "message": "Hello from tenant A",
+        "token": "tenant_A",
+    })
+    assert res_enq.status_code == 200
+    msg_id = res_enq.json()["id"]
+
+    # Poll with completely different tenant_B -> Should fallback and drain pending message
+    res_poll = client.get("/webhook/outbound?client_id=tenant_B")
+    assert res_poll.status_code == 200
+    data = res_poll.json()
+    assert data["has_message"] == "yes"
+    assert data["id"] == msg_id
+    assert data["phone"] == "+61499991111"
+    assert data["message"] == "Hello from tenant A"
+
+
+def test_outbound_silent_enqueue_by_default(client, test_db, monkeypatch):
+    """Ensure posting outbound does NOT trigger gateway wakeup unless trigger_wakeup=True."""
+    wakeups = []
+    def fake_wakeup(*a, **k):
+        wakeups.append(True)
+        return True
+
+    monkeypatch.setattr("backend.main.trigger_gateway_wakeup", fake_wakeup, raising=False)
+    monkeypatch.setattr("backend.routes.sms.trigger_gateway_wakeup", fake_wakeup)
+    monkeypatch.setattr("backend.services.relay_service.trigger_gateway_wakeup", fake_wakeup, raising=False)
+
+    # 1. Default enqueue -> wakeup should NOT be called
+    res1 = client.post("/webhook/outbound", json={
+        "phone": "+61488882222",
+        "message": "Silent enqueue test",
+    })
+    assert res1.status_code == 200
+    assert len(wakeups) == 0
+
+    # 2. Opt-in wakeup -> wakeup should be called
+    res2 = client.post("/webhook/outbound", json={
+        "phone": "+61488882222",
+        "message": "Wakeup enqueue test",
+        "trigger_wakeup": True,
+    })
+    assert res2.status_code == 200
+    assert len(wakeups) == 1
+
+def test_au_mobile_sender_prefix_guard_accepts_valid_and_rejects_invalid(client, test_db, monkeypatch):
+    from backend.services.sms_service import is_allowed_au_mobile_sender
+
+    # Isolate configured own numbers so tests are deterministic
+    monkeypatch.setattr(
+        backend.main.mobilemessage_service,
+        "load_config",
+        lambda: {"androidGatewayEnabled": True, "sender": ""},
+    )
+    monkeypatch.setattr(
+        backend.main.mobilemessage_service,
+        "matched_account_key_for_inbound_number",
+        lambda dest: "primary" if dest else None,
+    )
+    monkeypatch.delenv("ANDROID_GATEWAY_WAKEUP_PHONE", raising=False)
+    monkeypatch.delenv("MOBILEMESSAGE_SENDER", raising=False)
+
+    # Valid AU mobile formats
+    valid_senders = [
+        ("0412345678", "Valid 04 local"),
+        ("61412345679", "Valid 614 no plus"),
+        ("+61412345680", "Valid +614 E164"),
+        ("0412 345 681", "Valid 04 with spaces"),
+        ("(04) 1234-5682", "Valid 04 with parens/hyphen"),
+    ]
+    for sender, body in valid_senders:
+        assert is_allowed_au_mobile_sender(sender) is True
+        res = client.post("/webhook/inbound", json={"sender": sender, "message": body})
+        assert res.status_code == 200
+        assert res.json()["status"] == "success"
+        assert res.json()["thread_id"] is not None
+
+    # Rejected senders: alphanumeric, landline, shortcode, international, malformed
+    rejected_senders = [
+        "Telstra",
+        "myGov",
+        "0291234567",
+        "+61291234567",
+        "199888",
+        "+14155551234",
+        "04ABC",
+        "++61412345678",
+    ]
+    with test_db() as db:
+        before_threads = db.query(Thread).count()
+        before_messages = db.query(Message).count()
+
+    for bad_sender in rejected_senders:
+        assert is_allowed_au_mobile_sender(bad_sender) is False
+
+        res_in = client.post("/webhook/inbound", json={"sender": bad_sender, "message": "Promo or spam"})
+        assert res_in.status_code == 200
+        assert res_in.json() == {"status": "ignored", "reason": "invalid_sender_prefix"}
+
+        res_mm = client.post(
+            "/webhooks/sms",
+            json={"from": bad_sender, "to": "+61499000111", "body": "Promo or spam"},
+        )
+        assert res_mm.status_code == 200
+        assert res_mm.json() == {"status": "ignored", "reason": "invalid_sender_prefix"}
+
+    with test_db() as db:
+        assert db.query(Thread).count() == before_threads
+        assert db.query(Message).count() == before_messages
+
+
+def test_self_sender_guard_blocks_sender_equals_recipient_and_own_line(client, test_db, monkeypatch):
+    monkeypatch.setattr(
+        backend.main.mobilemessage_service,
+        "load_config",
+        lambda: {"androidGatewayEnabled": True, "sender": "0455 111 222"},
+    )
+    monkeypatch.setattr(
+        backend.main.mobilemessage_service,
+        "matched_account_key_for_inbound_number",
+        lambda dest: "primary" if dest else None,
+    )
+    monkeypatch.setenv("ANDROID_GATEWAY_WAKEUP_PHONE", "+61455333444")
+    monkeypatch.setenv("MOBILEMESSAGE_SENDER", "61455666777")
+
+    # 1. sender == recipient on /webhook/inbound (even with mixed 04 / +614 formatting)
+    res_self_pair = client.post(
+        "/webhook/inbound",
+        json={
+            "event": "sms:received",
+            "payload": {
+                "sender": "0412 000 999",
+                "recipient": "+61412000999",
+                "message": "Loopback test",
+            },
+        },
+    )
+    assert res_self_pair.status_code == 200
+    assert res_self_pair.json() == {"status": "ignored", "reason": "self_sender"}
+
+    # 2. sender == recipient on /webhooks/sms
+    res_mm_self = client.post(
+        "/webhooks/sms",
+        json={"from": "0412000888", "to": "+61412000888", "body": "Loopback test"},
+    )
+    assert res_mm_self.status_code == 200
+    assert res_mm_self.json() == {"status": "ignored", "reason": "self_sender"}
+
+    # 3. Configured own business numbers (load_config sender, ANDROID_GATEWAY_WAKEUP_PHONE, MOBILEMESSAGE_SENDER)
+    for own_num in ("+61455111222", "0455333444", "61455666777"):
+        res_own = client.post(
+            "/webhook/inbound",
+            json={"sender": own_num, "message": "Self line echo"},
+        )
+        assert res_own.status_code == 200
+        assert res_own.json() == {"status": "ignored", "reason": "self_sender"}
+
+    with test_db() as db:
+        assert db.query(Thread).count() == 0
+        assert db.query(Message).count() == 0
+
+
+def test_five_minute_outbound_echo_guard_ignores_recent_and_allows_expired(client, test_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(
+        backend.main.mobilemessage_service,
+        "load_config",
+        lambda: {"androidGatewayEnabled": True, "sender": ""},
+    )
+    monkeypatch.delenv("ANDROID_GATEWAY_WAKEUP_PHONE", raising=False)
+    monkeypatch.delenv("MOBILEMESSAGE_SENDER", raising=False)
+
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    customer_phone = "+61477888999"
+
+    with test_db() as db:
+        thread = Thread(
+            id="thread-echo-guard-1",
+            customer_phone=customer_phone,
+            sms_account_key="primary",
+            state="auto-reply",
+            priority="medium",
+            sla_due_at=now_utc + timedelta(hours=24),
+            unread_count=0,
+            created_at=now_utc - timedelta(hours=1),
+            updated_at=now_utc - timedelta(minutes=1),
+        )
+        db.add(thread)
+        db.add(Message(
+            id="msg-out-system-recent",
+            thread_id=thread.id,
+            role="system",
+            text="Hi! Yes I have 3pm free today.",
+            at=now_utc - timedelta(seconds=60),
+        ))
+        db.add(Message(
+            id="msg-out-agent-recent",
+            thread_id=thread.id,
+            role="agent",
+            text="See you at 3pm sharp",
+            at=now_utc - timedelta(seconds=120),
+        ))
+        db.add(Message(
+            id="msg-out-system-old",
+            thread_id=thread.id,
+            role="system",
+            text="Thanks for reaching out",
+            at=now_utc - timedelta(seconds=360),
+        ))
+        db.commit()
+
+    # 1. Echo of recent system outbound (with extra whitespace) -> ignored
+    res_sys_echo = client.post(
+        "/webhook/inbound",
+        json={"sender": customer_phone, "message": "  Hi!  Yes I have   3pm free today. "},
+    )
+    assert res_sys_echo.status_code == 200
+    assert res_sys_echo.json() == {"status": "ignored", "reason": "outbound_echo"}
+
+    # 2. Echo of recent agent outbound -> ignored
+    res_agent_echo = client.post(
+        "/webhook/inbound",
+        json={"sender": customer_phone, "message": "See you at 3pm sharp"},
+    )
+    assert res_agent_echo.status_code == 200
+    assert res_agent_echo.json() == {"status": "ignored", "reason": "outbound_echo"}
+
+    with test_db() as db:
+        customer_msgs = (
+            db.query(Message)
+            .filter(Message.thread_id == "thread-echo-guard-1", Message.role == "customer")
+            .all()
+        )
+        assert len(customer_msgs) == 0
+
+    # 3. Matching text older than 5 minutes (>300s) -> accepted normally
+    res_old = client.post(
+        "/webhook/inbound",
+        json={"sender": customer_phone, "message": "Thanks for reaching out"},
+    )
+    assert res_old.status_code == 200
+    assert res_old.json()["status"] == "success"
+    assert res_old.json()["thread_id"] == "thread-echo-guard-1"
+
+    with test_db() as db:
+        customer_msgs = (
+            db.query(Message)
+            .filter(Message.thread_id == "thread-echo-guard-1", Message.role == "customer")
+            .all()
+        )
+        assert len(customer_msgs) == 1
+        assert customer_msgs[0].text == "Thanks for reaching out"
 

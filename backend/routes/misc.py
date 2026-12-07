@@ -14,6 +14,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 try:
@@ -176,8 +177,12 @@ def delete_push_subscription(payload: PushSubscriptionInput, db: Session = Depen
 def follow_arrival_short_link(invite_token: str, db: Session = Depends(get_db)):
     if not re.fullmatch(r"[0-9A-Za-z]{16,17}", invite_token):
         raise HTTPException(status_code=404, detail="Arrival link not found.")
+    token_hash = _hash_arrival_token(invite_token)
     session = db.query(ArrivalSession).filter(
-        ArrivalSession.invite_token_hash == _hash_arrival_token(invite_token),
+        or_(
+            ArrivalSession.invite_token_hash == token_hash,
+            ArrivalSession.client_token_hash == token_hash,
+        )
     ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival link not found.")
@@ -539,6 +544,54 @@ def clear_review_only_threads(db: Session = Depends(get_db)):
         "status": "success",
         "clearedThreads": len(review_only_threads),
         "draftReviewThreads": len(draft_thread_ids),
+    }
+
+
+@router.delete("/api/messages/{message_id}")
+def delete_individual_message(
+    message_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    if getattr(getattr(request, "state", None), "auth_role", None) == "employee":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+    with OUTBOUND_SMS_SEND_LOCK:
+        msg = db.query(Message).filter(Message.id == message_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+
+        thread_id = msg.thread_id
+        deleted_role = msg.role
+        thread = db.query(Thread).filter(Thread.id == thread_id).first()
+
+        db.delete(msg)
+        if thread:
+            thread.updated_at = datetime.utcnow()
+            if deleted_role == "draft":
+                other_drafts = (
+                    db.query(Message)
+                    .filter(
+                        Message.thread_id == thread.id,
+                        Message.role == "draft",
+                        Message.id != message_id,
+                    )
+                    .count()
+                )
+                if other_drafts == 0 and thread.state == "needs-review":
+                    thread.state = "auto-reply"
+
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail="Failed to delete message.") from exc
+
+    return {
+        "status": "success",
+        "deletedMessageId": message_id,
+        "threadId": thread_id,
+        "threadState": thread.state if thread else None,
     }
 
 
@@ -1005,6 +1058,25 @@ def download_ai_sms_relay_shortcut():
     raise HTTPException(status_code=404, detail="AI_SMS_Relay_Upgraded.shortcut not found")
 
 
+@router.get("/employee.apk")
+@router.get("/static/employee.apk")
+def download_employee_apk():
+    search_paths = [
+        os.path.join(DATA_DIR, "static", "assistant-ui-employee.apk"),
+        os.path.join(DATA_DIR, "assistant-ui-employee.apk"),
+        os.path.join(BASE_DIR, "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+    ]
+    for path in search_paths:
+        if os.path.exists(path) and os.path.isfile(path):
+            return FileResponse(
+                path,
+                media_type="application/vnd.android.package-archive",
+                filename="assistant-ui-employee.apk",
+                headers={"Content-Disposition": 'attachment; filename="assistant-ui-employee.apk"'},
+            )
+    raise HTTPException(status_code=404, detail="assistant-ui-employee.apk not found")
+
+
 @router.get("/{full_path:path}")
 async def serve_spa(full_path: str, request: Request):
     if full_path.startswith("api/") or full_path.startswith("docs") or full_path.startswith("openapi.json"):
@@ -1038,16 +1110,24 @@ async def serve_spa(full_path: str, request: Request):
         if not (callable(admin_check_fn) and admin_check_fn(request)):
             return Response("Website is currently offline.", status_code=503, media_type="text/plain")
 
+    no_store_headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+
     # Public landing page served at root "/"
     if not full_path or full_path == "":
         landing_path = os.path.join(frontend_dist, "landing.html")
         if os.path.exists(landing_path):
-            return FileResponse(landing_path)
+            return FileResponse(landing_path, headers=no_store_headers)
 
     file_path = os.path.join(frontend_dist, full_path)
     if os.path.exists(file_path) and os.path.isfile(file_path):
+        if file_path.lower().endswith(".html"):
+            return FileResponse(file_path, headers=no_store_headers)
         return FileResponse(file_path)
-    return FileResponse(os.path.join(frontend_dist, "index.html"))
+    return FileResponse(os.path.join(frontend_dist, "index.html"), headers=no_store_headers)
 
 __all__ = [
     "router",
@@ -1064,6 +1144,7 @@ __all__ = [
     "discard_draft_message",
     "clear_pending_draft_messages",
     "clear_review_only_threads",
+    "delete_individual_message",
     "get_services",
     "save_services",
     "handle_locanto_message",
@@ -1073,6 +1154,7 @@ __all__ = [
     "download_ai_booking_relay_master_new_shortcut",
     "download_ai_booking_relay_master_shortcut",
     "download_ai_sms_relay_shortcut",
+    "download_employee_apk",
     "serve_spa",
 ]
 

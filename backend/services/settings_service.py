@@ -71,7 +71,7 @@ def _line_services_path(account_key: str) -> str:
 
 
 def _service_addons_path() -> str:
-    """Location of the one shared catalogue available to both SMS lines."""
+    """Location of the add-on catalogue for the sole operator."""
     data_dir = _dyn("DATA_DIR", DATA_DIR)
     return os.path.join(data_dir, "service_addons.json")
 
@@ -128,7 +128,7 @@ def load_all_line_services() -> List[Dict[str, Any]]:
 
 
 def load_service_addons() -> List[Dict[str, Any]]:
-    """Load optional extras shared by both SMS lines."""
+    """Load optional extras for the sole operator."""
     return _read_service_catalogue(_service_addons_path())
 
 

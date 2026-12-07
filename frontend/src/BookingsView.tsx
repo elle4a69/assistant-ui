@@ -1,15 +1,19 @@
 import AvailabilityScheduleView from './AvailabilityScheduleView';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import {
-  listBookings,
-  updateBooking,
-  deleteBooking,
-  listThreads,
-  getWorkingHours,
-  createArrivalInvite,
-  CalendarBooking,
-  WorkingHourEntry
-} from './api';
+import {
+  listBookings,
+  updateBooking,
+  deleteBooking,
+  listThreads,
+  getWorkingHours,
+  createArrivalInvite,
+  ensureBookingArrivalSession,
+  getEmployeeAppConfig,
+  computeArrivalWindow,
+  parseBookingSummaryParts,
+  CalendarBooking,
+  WorkingHourEntry
+} from './api';
 import {
   Calendar,
   Trash2,
@@ -31,16 +35,22 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
-  Link2,
-  Copy
-} from 'lucide-react';
-
-interface BookingsViewProps {
-  onOpenThread: (threadId: string) => void;
-}
-
+  Link2,
+  Copy,
+  DoorOpen,
+  PhoneCall
+} from 'lucide-react';
+
+interface BookingsViewProps {
+  onOpenThread: (threadId: string) => void;
+  role?: 'admin' | 'employee';
+  controlledTab?: 'bookings' | 'availability';
+  onControlledTabChange?: (tab: 'bookings' | 'availability') => void;
+  onOpenArrivalSession?: (sessionId: string) => void;
+}
+
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
+
 const HOUR_HEIGHT_PX = 80;
 const PX_PER_MIN = HOUR_HEIGHT_PX / 60;
 const TIMELINE_START_H = 7;
@@ -48,7 +58,7 @@ const TIMELINE_END_H = 21;
 const TOTAL_HOURS = TIMELINE_END_H - TIMELINE_START_H;
 const SNAP_MINUTES = 15;
 const BUSINESS_TIME_ZONE = 'Australia/Hobart';
-
+
 function canonicalPhone(phone: string) {
   let digits = phone.replace(/\D/g, '');
   if (digits.startsWith('00')) digits = digits.slice(2);
@@ -61,18 +71,18 @@ function canonicalPhone(phone: string) {
   }
   return digits;
 }
-
+
 function selectSmsAccount(): 'primary' {
   return 'primary';
 }
-
+
 function formatLocalDateISO(date: Date): string {
   const yyyy = date.getFullYear();
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
-
+
 function getBusinessDateParts(date: Date) {
   const parts = new Intl.DateTimeFormat('en-AU', {
     timeZone: BUSINESS_TIME_ZONE,
@@ -92,7 +102,7 @@ function getBusinessDateParts(date: Date) {
     minute: Number(value('minute')),
   };
 }
-
+
 function businessLocalTimestamp(dateStr: string, totalMinutes: number): string {
   const hours = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
   const minutes = String(totalMinutes % 60).padStart(2, '0');
@@ -100,24 +110,24 @@ function businessLocalTimestamp(dateStr: string, totalMinutes: number): string {
   // Australia/Hobart conversion and adds the correct seasonal UTC offset.
   return `${dateStr}T${hours}:${minutes}:00`;
 }
-
+
 function minsFromTimelineStart(date: Date): number {
   const parts = getBusinessDateParts(date);
   return parts.hour * 60 + parts.minute - TIMELINE_START_H * 60;
 }
-
+
 function snapToGrid(mins: number): number {
   return Math.round(mins / SNAP_MINUTES) * SNAP_MINUTES;
 }
-
+
 function minutesToPx(mins: number): number {
   return mins * PX_PER_MIN;
 }
-
+
 function pxToMins(px: number): number {
   return px / PX_PER_MIN;
 }
-
+
 function formatTime(date: Date): string {
   return date.toLocaleTimeString('en-AU', {
     timeZone: BUSINESS_TIME_ZONE,
@@ -126,9 +136,9 @@ function formatTime(date: Date): string {
     hour12: true,
   });
 }
-
+
 type StatusType = 'scheduled' | 'completed' | 'no_show' | 'cancelled';
-
+
 function StatusBadge({ status }: { status?: string }) {
   const st = status || 'scheduled';
   switch (st) {
@@ -158,161 +168,241 @@ function StatusBadge({ status }: { status?: string }) {
       );
   }
 }
-
-interface BookingCardProps {
-  booking: CalendarBooking;
-  topPx: number;
-  heightPx: number;
-  isExpanded: boolean;
-  isDragging: boolean;
-  onToggleExpand: () => void;
-  onDragStart: (e: React.MouseEvent, bookingId: string) => void;
-  onResizeStart: (e: React.MouseEvent, bookingId: string) => void;
-  onEdit: (booking: CalendarBooking) => void;
-  onDelete: (id: string) => void;
-  onStatusChange: (booking: CalendarBooking, status: StatusType) => void;
-  onOpenThread: (booking: CalendarBooking) => void;
-  onCreateArrivalLink: (booking: CalendarBooking) => void;
-  openingBookingId: string | null;
-}
-
-function BookingCard({
-  booking, topPx, heightPx, isExpanded, isDragging,
-  onToggleExpand, onDragStart, onResizeStart,
-  onEdit, onDelete, onStatusChange, onOpenThread, onCreateArrivalLink
-}: BookingCardProps) {
-  const sDate = new Date(booking.startTime);
-  const eDate = new Date(booking.endTime);
-  const durationMins = Math.round((eDate.getTime() - sDate.getTime()) / 60000);
-  const isVeryShort = heightPx < 32;
-  const isShort = heightPx < 56;
-
-  const statusColor: Record<string, string> = {
-    completed: 'border-l-emerald-500 bg-emerald-50/90',
-    no_show: 'border-l-amber-400 bg-amber-50/90',
-    cancelled: 'border-l-rose-400 bg-rose-50/90',
-    scheduled: 'border-l-indigo-500 bg-white',
-  };
-  const colorClass = statusColor[booking.status || 'scheduled'] || statusColor.scheduled;
-
-  return (
-    <div
-      style={{ top: topPx, height: Math.max(heightPx, 18), left: 4, right: 4 }}
-      className={`absolute z-10 rounded-lg border border-slate-200 border-l-[3px] shadow-sm select-none overflow-hidden ${colorClass} ${isDragging ? 'opacity-40 ring-2 ring-rose-400 z-30' : 'hover:shadow-md hover:z-20'}`}
-    >
-      {/* Draggable overlay — covers main card area, excludes bottom resize strip */}
-      <div
-        className="absolute inset-x-0 top-0 cursor-grab active:cursor-grabbing z-10"
-        style={{ height: isVeryShort ? '100%' : 'calc(100% - 12px)' }}
-        onMouseDown={e => onDragStart(e, booking.id)}
-      />
-
-      {/* Content */}
-      <div className="relative z-10 h-full flex flex-col px-1.5 pt-1 pb-3 pointer-events-none" style={{ gap: isVeryShort ? 0 : 1 }}>
-        {/* Title row — always shown */}
-        <div className="flex items-center gap-1 min-w-0 pr-4">
-          <span className={`font-bold text-slate-800 truncate leading-tight ${isVeryShort ? 'text-[9px]' : 'text-[10px]'}`}>
-            {booking.summary}
-          </span>
-          {!isVeryShort && <StatusBadge status={booking.status} />}
-        </div>
-
-        {/* Time — shown when not tiny */}
-        {!isVeryShort && (
-          <span className="text-[9px] text-slate-500 font-semibold leading-none truncate">
-            {formatTime(sDate)}–{formatTime(eDate)} · {durationMins}m
-          </span>
-        )}
-
-        {/* Expanded section */}
-        {isExpanded && !isShort && (
-          <div className="flex flex-col gap-0.5 mt-0.5 pointer-events-auto">
-            {booking.customerPhone && (
-              <div className="flex items-center gap-1">
-                <button
-                  onMouseDown={e => e.stopPropagation()}
-                  onClick={e => { e.stopPropagation(); onCreateArrivalLink(booking); }}
-                  className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-indigo-50 text-indigo-700 border border-indigo-200 cursor-pointer"
-                >Arrival link</button>
-                <button
-                  onMouseDown={e => e.stopPropagation()}
-                  onClick={e => { e.stopPropagation(); onOpenThread(booking); }}
-                  className="flex items-center gap-1 text-[9px] text-indigo-600 font-bold hover:underline cursor-pointer w-fit"
-                >
-                  <Phone className="w-2.5 h-2.5" /> {booking.customerPhone}
-                </button>
-              </div>
-            )}
-            {booking.notes && (
-              <p className="text-[9px] text-slate-400 italic leading-tight line-clamp-2">{booking.notes}</p>
-            )}
-            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-              <button
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'completed'); }}
-                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
-              >Done</button>
-              <button
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'no_show'); }}
-                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
-              >No-Show</button>
-              <button
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onEdit(booking); }}
-                className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-slate-100 text-slate-700 border border-slate-200 cursor-pointer"
-              >Edit</button>
-              <button
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onDelete(booking.id); }}
-                className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
-              >Delete</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Expand/collapse button */}
-      {!isVeryShort && (
-        <button
-          onMouseDown={e => e.stopPropagation()}
-          onClick={e => { e.stopPropagation(); onToggleExpand(); }}
-          className="absolute top-0.5 right-0.5 z-20 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100/80 cursor-pointer pointer-events-auto"
-          title={isExpanded ? 'Collapse' : 'See details'}
-        >
-          {isExpanded ? <ChevronUp className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
-        </button>
-      )}
-
-      {/* Resize handle */}
-      <div
-        className="absolute inset-x-0 bottom-0 h-3 flex items-center justify-center cursor-ns-resize z-20 pointer-events-auto group"
-        onMouseDown={e => { e.stopPropagation(); onResizeStart(e, booking.id); }}
-        title="Drag to change duration"
-      >
-        <GripHorizontal className="w-3 h-3 text-slate-300 group-hover:text-slate-500 transition-colors" />
-      </div>
-    </div>
-  );
-}
-
-export default function BookingsView({ onOpenThread }: BookingsViewProps) {
-  const [bookings, setBookings] = useState<CalendarBooking[]>([]);
-  const [workingHours, setWorkingHours] = useState<WorkingHourEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'day' | 'list' | 'availability'>('day');
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
-  const [dateInputVal, setDateInputVal] = useState<string>(formatLocalDateISO(new Date()));
-  const [now, setNow] = useState<Date>(new Date());
-  const [editingBooking, setEditingBooking] = useState<CalendarBooking | null>(null);
-  const [deleteConfirmBookingId, setDeleteConfirmBookingId] = useState<string | null>(null);
-  const [openingBookingId, setOpeningBookingId] = useState<string | null>(null);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [arrivalLink, setArrivalLink] = useState<{ booking: CalendarBooking; link: string } | null>(null);
-  const [generatingArrivalId, setGeneratingArrivalId] = useState<string | null>(null);
-
+
+interface BookingCardProps {
+  booking: CalendarBooking;
+  isEmployee: boolean;
+  isInArrivalWindow: boolean;
+  openingArrivalId: string | null;
+  topPx: number;
+  heightPx: number;
+  isExpanded: boolean;
+  isDragging: boolean;
+  onToggleExpand: () => void;
+  onDragStart: (e: React.MouseEvent, bookingId: string) => void;
+  onResizeStart: (e: React.MouseEvent, bookingId: string) => void;
+  onEdit: (booking: CalendarBooking) => void;
+  onDelete: (id: string) => void;
+  onStatusChange: (booking: CalendarBooking, status: StatusType) => void;
+  onOpenThread: (booking: CalendarBooking) => void;
+  onCreateArrivalLink: (booking: CalendarBooking) => void;
+  onOpenArrivalShortcut: (booking: CalendarBooking) => void;
+  openingBookingId: string | null;
+}
+
+function BookingCard({
+  booking, isEmployee, isInArrivalWindow, openingArrivalId,
+  topPx, heightPx, isExpanded, isDragging,
+  onToggleExpand, onDragStart, onResizeStart,
+  onEdit, onDelete, onStatusChange, onOpenThread, onCreateArrivalLink, onOpenArrivalShortcut
+}: BookingCardProps) {
+  const sDate = new Date(booking.startTime);
+  const eDate = new Date(booking.endTime);
+  const durationMins = Math.round((eDate.getTime() - sDate.getTime()) / 60000);
+  const isVeryShort = heightPx < 32;
+  const isShort = heightPx < 56;
+  const parsedParts = parseBookingSummaryParts(booking.summary, booking.clientName, booking.serviceName);
+  const displayTitle = isEmployee
+    ? `${parsedParts.clientName} · ${parsedParts.serviceName}`
+    : booking.summary;
+  const priceLabel = typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : '';
+
+  const statusColor: Record<string, string> = {
+    completed: 'border-l-emerald-500 bg-emerald-50/90',
+    no_show: 'border-l-amber-400 bg-amber-50/90',
+    cancelled: 'border-l-rose-400 bg-rose-50/90',
+    scheduled: 'border-l-indigo-500 bg-white',
+  };
+  const colorClass = statusColor[booking.status || 'scheduled'] || statusColor.scheduled;
+
+  return (
+    <div
+      style={{ top: topPx, height: Math.max(heightPx, 18), left: 4, right: 4 }}
+      className={`absolute z-10 rounded-lg border border-slate-200 border-l-[3px] shadow-sm select-none overflow-hidden ${colorClass} ${isDragging ? 'opacity-40 ring-2 ring-rose-400 z-30' : 'hover:shadow-md hover:z-20'}`}
+    >
+      {/* Draggable overlay — admin only */}
+      {!isEmployee && (
+        <div
+          className="absolute inset-x-0 top-0 cursor-grab active:cursor-grabbing z-10"
+          style={{ height: isVeryShort ? '100%' : 'calc(100% - 12px)' }}
+          onMouseDown={e => onDragStart(e, booking.id)}
+        />
+      )}
+
+      {/* Content */}
+      <div
+        className={`relative z-10 h-full flex flex-col px-1.5 pointer-events-none ${isEmployee ? 'justify-center py-0.5' : 'pt-1 pb-3'}`}
+        style={{ gap: isVeryShort ? 0 : 1 }}
+      >
+        {isEmployee ? (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className={`font-bold text-slate-800 truncate leading-tight ${isVeryShort ? 'text-[9px]' : 'text-[10px]'}`}>
+              {displayTitle}
+            </span>
+            {priceLabel && (
+              <span className="shrink-0 rounded bg-emerald-50 px-1 py-0.5 text-[8px] font-black text-emerald-700 border border-emerald-200 leading-none">
+                {priceLabel}
+              </span>
+            )}
+            <span className="shrink-0 text-[9px] text-slate-500 font-semibold leading-none whitespace-nowrap">
+              {durationMins}m · {formatTime(sDate)}–{formatTime(eDate)}
+            </span>
+          </div>
+        ) : (
+          <>
+            {/* Title row — always shown */}
+            <div className="flex items-center gap-1 min-w-0 pr-4">
+              <span className={`font-bold text-slate-800 truncate leading-tight ${isVeryShort ? 'text-[9px]' : 'text-[10px]'}`}>
+                {displayTitle}
+              </span>
+              {!isVeryShort && <StatusBadge status={booking.status} />}
+            </div>
+
+            {/* Time — shown when not tiny */}
+            {!isVeryShort && (
+              <span className="text-[9px] text-slate-500 font-semibold leading-none truncate">
+                {formatTime(sDate)}–{formatTime(eDate)} · {durationMins}m
+              </span>
+            )}
+          </>
+        )}
+
+        {/* In-window arrival/call shortcut for employee & admin */}
+        {isInArrivalWindow && !isVeryShort && (
+          <div className="mt-0.5 pointer-events-auto">
+            <button
+              type="button"
+              disabled={openingArrivalId === booking.id}
+              onMouseDown={e => e.stopPropagation()}
+              onClick={e => { e.stopPropagation(); onOpenArrivalShortcut(booking); }}
+              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[8px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+            >
+              <PhoneCall className="w-2.5 h-2.5" />
+              {openingArrivalId === booking.id ? 'Opening…' : 'Open Arrival / Call'}
+            </button>
+          </div>
+        )}
+
+        {/* Expanded section — admin only */}
+        {!isEmployee && isExpanded && !isShort && (
+          <div className="flex flex-col gap-0.5 mt-0.5 pointer-events-auto">
+            {booking.customerPhone && (
+              <div className="flex items-center gap-1">
+                <button
+                  onMouseDown={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); onCreateArrivalLink(booking); }}
+                  className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-indigo-50 text-indigo-700 border border-indigo-200 cursor-pointer"
+                >Arrival link</button>
+                <button
+                  onMouseDown={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); onOpenThread(booking); }}
+                  className="flex items-center gap-1 text-[9px] text-indigo-600 font-bold hover:underline cursor-pointer w-fit"
+                >
+                  <Phone className="w-2.5 h-2.5" /> {booking.customerPhone}
+                </button>
+              </div>
+            )}
+            {booking.notes && (
+              <p className="text-[9px] text-slate-400 italic leading-tight line-clamp-2">{booking.notes}</p>
+            )}
+            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+              <button
+                onMouseDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'completed'); }}
+                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
+              >Done</button>
+              <button
+                onMouseDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'no_show'); }}
+                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
+              >No-Show</button>
+              <button
+                onMouseDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onEdit(booking); }}
+                className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-slate-100 text-slate-700 border border-slate-200 cursor-pointer"
+              >Edit</button>
+              <button
+                onMouseDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onDelete(booking.id); }}
+                className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+              >Delete</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Expand/collapse button — admin only */}
+      {!isEmployee && !isVeryShort && (
+        <button
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onToggleExpand(); }}
+          className="absolute top-0.5 right-0.5 z-20 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100/80 cursor-pointer pointer-events-auto"
+          title={isExpanded ? 'Collapse' : 'See details'}
+        >
+          {isExpanded ? <ChevronUp className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
+        </button>
+      )}
+
+      {/* Resize handle — admin only */}
+      {!isEmployee && (
+        <div
+          className="absolute inset-x-0 bottom-0 h-3 flex items-center justify-center cursor-ns-resize z-20 pointer-events-auto group"
+          onMouseDown={e => { e.stopPropagation(); onResizeStart(e, booking.id); }}
+          title="Drag to change duration"
+        >
+          <GripHorizontal className="w-3 h-3 text-slate-300 group-hover:text-slate-500 transition-colors" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function BookingsView({
+  onOpenThread,
+  role = 'admin',
+  controlledTab,
+  onControlledTabChange,
+  onOpenArrivalSession,
+}: BookingsViewProps) {
+  const isEmployee = role === 'employee';
+  const [bookings, setBookings] = useState<CalendarBooking[]>([]);
+  const [workingHours, setWorkingHours] = useState<WorkingHourEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'day' | 'list' | 'availability'>(() => (
+    controlledTab === 'availability' ? 'availability' : (isEmployee ? 'list' : 'day')
+  ));
+  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
+  const [dateInputVal, setDateInputVal] = useState<string>(formatLocalDateISO(new Date()));
+  const [now, setNow] = useState<Date>(new Date());
+  const [editingBooking, setEditingBooking] = useState<CalendarBooking | null>(null);
+  const [deleteConfirmBookingId, setDeleteConfirmBookingId] = useState<string | null>(null);
+  const [openingBookingId, setOpeningBookingId] = useState<string | null>(null);
+  const [openingArrivalId, setOpeningArrivalId] = useState<string | null>(null);
+  const [arrivalBeforeMins, setArrivalBeforeMins] = useState(30);
+  const [arrivalAfterMins, setArrivalAfterMins] = useState(30);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [arrivalLink, setArrivalLink] = useState<{ booking: CalendarBooking; link: string } | null>(null);
+  const [generatingArrivalId, setGeneratingArrivalId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (controlledTab === 'availability') {
+      setViewMode('availability');
+    } else if (controlledTab === 'bookings') {
+      setViewMode(current => (current === 'availability' ? (isEmployee ? 'list' : 'day') : current));
+    }
+  }, [controlledTab, isEmployee]);
+
+  const switchViewMode = useCallback((next: 'day' | 'list' | 'availability') => {
+    setViewMode(next);
+    if (next === 'availability') {
+      onControlledTabChange?.('availability');
+    } else {
+      onControlledTabChange?.('bookings');
+    }
+  }, [onControlledTabChange]);
+
   const [editForm, setEditForm] = useState({
     summary: '',
     customerPhone: '',
@@ -322,7 +412,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     status: 'scheduled' as StatusType,
     notes: ''
   });
-
+
   const dragRef = useRef<{
     type: 'move' | 'resize';
     bookingId: string;
@@ -332,34 +422,102 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
   } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPreview, setDragPreview] = useState<{ startMins: number; endMins: number } | null>(null);
-
+
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 30000);
     return () => clearInterval(timer);
   }, []);
-
-  const fetchAllData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [bookingsData, whData] = await Promise.all([
-        listBookings({ includePast: true }),
-        getWorkingHours().catch(() => [])
-      ]);
-      bookingsData.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-      setBookings(bookingsData);
-      if (whData && whData.length > 0) setWorkingHours(whData);
-    } catch {
-      setError('Failed to load appointments. Please check backend connection.');
-    } finally {
-      setLoading(false);
-    }
+
+  const fetchSeqRef = useRef(0);
+
+  const fetchAllData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    setLoading(true);
+    setError(null);
+    let timeoutId: number | null = null;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => {
+          reject(new Error('Request timed out loading appointments. Please check backend connection.'));
+        }, 12_000);
+      });
+      const [bookingsData, whData] = await Promise.race([
+        Promise.all([
+          listBookings({ includePast: true }),
+          getWorkingHours().catch(() => []),
+        ]),
+        timeoutPromise,
+      ]);
+      if (seq !== fetchSeqRef.current) return;
+      bookingsData.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+      setBookings(bookingsData);
+      if (whData && whData.length > 0) setWorkingHours(whData);
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
+      setError(
+        err instanceof Error && err.message.includes('timed out')
+          ? err.message
+          : 'Failed to load appointments. Please check backend connection.',
+      );
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
+    }
   }, []);
-
-  useEffect(() => { fetchAllData(); }, [fetchAllData]);
-
+
+  useEffect(() => {
+    fetchAllData();
+    void getEmployeeAppConfig()
+      .then(cfg => {
+        setArrivalBeforeMins(Number(cfg.arrivalWindowBeforeMinutes ?? 30));
+        setArrivalAfterMins(Number(cfg.arrivalWindowAfterMinutes ?? 30));
+      })
+      .catch(() => {
+        // Default +/-30m window remains active if runtime config is unreachable.
+      });
+  }, [fetchAllData]);
+
+  useEffect(() => {
+    const onNativeSse = () => { void fetchAllData(); };
+    window.addEventListener('employee-native-sse', onNativeSse);
+    return () => window.removeEventListener('employee-native-sse', onNativeSse);
+  }, [fetchAllData]);
+
+  const isBookingInArrivalWindow = useCallback((booking: CalendarBooking): boolean => {
+    if (booking.status === 'cancelled') return false;
+    const win = computeArrivalWindow({
+      startTime: booking.startTime,
+      beforeMinutes: arrivalBeforeMins,
+      afterMinutes: arrivalAfterMins,
+      nowMs: now.getTime(),
+      bookingStatus: booking.status,
+    });
+    return win.windowState === 'open';
+  }, [arrivalAfterMins, arrivalBeforeMins, now]);
+
+  const openBookingArrivalShortcut = useCallback(async (booking: CalendarBooking) => {
+    if (openingArrivalId) return;
+    setOpeningArrivalId(booking.id);
+    setError(null);
+    try {
+      const result = await ensureBookingArrivalSession(booking.id);
+      if (onOpenArrivalSession) {
+        onOpenArrivalSession(result.session.id);
+      } else {
+        window.history.pushState(null, '', `/arrivals?session=${encodeURIComponent(result.session.id)}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open arrival session.');
+    } finally {
+      setOpeningArrivalId(null);
+    }
+  }, [onOpenArrivalSession, openingArrivalId]);
+
   useEffect(() => { setDateInputVal(formatLocalDateISO(selectedDate)); }, [selectedDate]);
-
+
   useEffect(() => {
     if (successMsg) {
       const t = setTimeout(() => setSuccessMsg(null), 4000);
@@ -367,7 +525,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     }
     return undefined;
   }, [successMsg]);
-
+
   const handlePrevDay = () => setSelectedDate(prev => {
     const d = new Date(prev); d.setDate(d.getDate() - 1); return d;
   });
@@ -375,7 +533,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     const d = new Date(prev); d.setDate(d.getDate() + 1); return d;
   });
   const handleToday = () => setSelectedDate(new Date());
-
+
   const handleDateInputChange = (val: string) => {
     setDateInputVal(val);
     if (val && !isNaN(Date.parse(val))) {
@@ -383,7 +541,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       if (!isNaN(y) && !isNaN(m) && !isNaN(d)) setSelectedDate(new Date(y, m - 1, d));
     }
   };
-
+
   const currentDayWorkingHours = useMemo(() => {
     const dayName = DAY_NAMES[selectedDate.getDay()];
     const entry = workingHours.find(wh => wh.day.toLowerCase() === dayName.toLowerCase());
@@ -401,9 +559,10 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       closeMins: (closeH || 0) * 60 + (closeM || 0)
     };
   }, [selectedDate, workingHours]);
-
-  const handleUpdateStatus = async (booking: CalendarBooking, newStatus: StatusType) => {
-    try {
+
+  const handleUpdateStatus = async (booking: CalendarBooking, newStatus: StatusType) => {
+    if (isEmployee) return;
+    try {
       const updated = await updateBooking(booking.id, { status: newStatus });
       setBookings(prev => prev.map(b => b.id === booking.id ? { ...b, status: newStatus, ...updated } : b));
       setSuccessMsg(`Marked as ${newStatus.replace('_', ' ')}.`);
@@ -411,9 +570,10 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setError('Failed to update status.');
     }
   };
-
-  const confirmDelete = async (id: string) => {
-    try {
+
+  const confirmDelete = async (id: string) => {
+    if (isEmployee) return;
+    try {
       await deleteBooking(id);
       setBookings(prev => prev.filter(b => b.id !== id));
       setSuccessMsg('Booking cancelled.');
@@ -421,9 +581,10 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setError('Failed to delete booking.');
     }
   };
-
-  const startEditing = (booking: CalendarBooking) => {
-    const sDate = new Date(booking.startTime);
+
+  const startEditing = (booking: CalendarBooking) => {
+    if (isEmployee) return;
+    const sDate = new Date(booking.startTime);
     const eDate = new Date(booking.endTime);
     const startParts = getBusinessDateParts(sDate);
     const endParts = getBusinessDateParts(eDate);
@@ -438,16 +599,16 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     });
     setEditingBooking(booking);
   };
-
+
   const handleSaveEdit = async () => {
     if (!editingBooking) return;
     try {
       const [startH, startM] = editForm.startTimeStr.split(':').map(Number);
-      const [endH, endM] = editForm.endTimeStr.split(':').map(Number);
-      const payload = {
+      const [endH, endM] = editForm.endTimeStr.split(':').map(Number);
+      const payload = {
         summary: editForm.summary,
         customerPhone: editForm.customerPhone,
-        startTime: businessLocalTimestamp(editForm.dateStr, startH * 60 + startM),
+        startTime: businessLocalTimestamp(editForm.dateStr, startH * 60 + startM),
         endTime: businessLocalTimestamp(editForm.dateStr, endH * 60 + endM),
         status: editForm.status,
         notes: editForm.notes
@@ -460,13 +621,13 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setError('Failed to save changes.');
     }
   };
-
-  const openCustomerThread = async (booking: CalendarBooking) => {
-    if (!booking.customerPhone || openingBookingId) return;
+
+  const openCustomerThread = async (booking: CalendarBooking) => {
+    if (isEmployee || !booking.customerPhone || openingBookingId) return;
     setOpeningBookingId(booking.id);
     try {
       const targetPhone = canonicalPhone(booking.customerPhone);
-      const threads = await listThreads();
+      const threads = await listThreads();
       const phoneMatches = threads.filter(t => canonicalPhone(t.customerPhone) === targetPhone);
       const storedThread = phoneMatches.find(thread => (
         thread.id === booking.threadId
@@ -476,7 +637,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
         onOpenThread(storedThread.id);
         return;
       }
-      const account = selectSmsAccount();
+      const account = selectSmsAccount();
       if (!account) {
         setError('No SMS conversation is linked to this booking.');
         return;
@@ -493,9 +654,9 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setOpeningBookingId(null);
     }
   };
-
-  const generateArrivalLink = async (booking: CalendarBooking) => {
-    if (generatingArrivalId) return;
+
+  const generateArrivalLink = async (booking: CalendarBooking) => {
+    if (isEmployee || generatingArrivalId) return;
     setGeneratingArrivalId(booking.id);
     setError(null);
     try {
@@ -523,13 +684,13 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setGeneratingArrivalId(null);
     }
   };
-
+
   const copyArrivalLink = async () => {
     if (!arrivalLink) return;
     await navigator.clipboard.writeText(arrivalLink.link);
     setSuccessMsg('Arrival link copied. The previous link for this booking is now disabled.');
   };
-
+
   const dayFilteredBookings = useMemo(() => {
     const selY = selectedDate.getFullYear();
     const selM = selectedDate.getMonth();
@@ -539,7 +700,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       return getBusinessDateParts(d).date === `${selY}-${String(selM + 1).padStart(2, '0')}-${String(selD).padStart(2, '0')}`;
     });
   }, [bookings, selectedDate]);
-
+
   const completedTotals = useMemo(() => {
     const providerTotals = new Map<string, number>();
     dayFilteredBookings.forEach(booking => {
@@ -553,12 +714,12 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       grandTotal: rows.reduce((total, [, amount]) => total + amount, 0),
     };
   }, [dayFilteredBookings]);
-
+
   const isSelectedDateToday = useMemo(() =>
     formatLocalDateISO(selectedDate) === formatLocalDateISO(now),
     [selectedDate, now]
   );
-
+
   const nowTopPx = useMemo(() => {
     if (!isSelectedDateToday) return null;
     const nowParts = getBusinessDateParts(now);
@@ -568,10 +729,11 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     if (totalMins < start || totalMins > end) return null;
     return minutesToPx(totalMins - start);
   }, [now, isSelectedDateToday]);
-
+
   // ── Mouse drag for move ──────────────────────────────────────────────────
-  const handleDragStart = (e: React.MouseEvent, bookingId: string) => {
-    e.preventDefault();
+  const handleDragStart = (e: React.MouseEvent, bookingId: string) => {
+    if (isEmployee) return;
+    e.preventDefault();
     const booking = bookings.find(b => b.id === bookingId);
     if (!booking) return;
     const s = new Date(booking.startTime);
@@ -586,10 +748,11 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     setDraggingId(bookingId);
     setDragPreview({ startMins: minsFromTimelineStart(s) + TIMELINE_START_H * 60, endMins: minsFromTimelineStart(en) + TIMELINE_START_H * 60 });
   };
-
+
   // ── Mouse drag for resize ─────────────────────────────────────────────────
-  const handleResizeStart = (e: React.MouseEvent, bookingId: string) => {
-    e.preventDefault();
+  const handleResizeStart = (e: React.MouseEvent, bookingId: string) => {
+    if (isEmployee) return;
+    e.preventDefault();
     e.stopPropagation();
     const booking = bookings.find(b => b.id === bookingId);
     if (!booking) return;
@@ -605,14 +768,14 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
     setDraggingId(bookingId);
     setDragPreview({ startMins: minsFromTimelineStart(s) + TIMELINE_START_H * 60, endMins: minsFromTimelineStart(en) + TIMELINE_START_H * 60 });
   };
-
+
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
       const { type, startMouseY, origStartMins, origEndMins } = dragRef.current;
       const deltaMins = pxToMins(e.clientY - startMouseY);
       const duration = origEndMins - origStartMins;
-
+
       if (type === 'move') {
         let newStart = snapToGrid(origStartMins + deltaMins);
         newStart = Math.max(TIMELINE_START_H * 60, Math.min(TIMELINE_END_H * 60 - 15, newStart));
@@ -623,7 +786,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
         setDragPreview({ startMins: origStartMins, endMins: newEnd });
       }
     };
-
+
     const onMouseUp = async () => {
       if (!dragRef.current || !dragPreview) {
         dragRef.current = null;
@@ -651,7 +814,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       setDraggingId(null);
       setDragPreview(null);
     };
-
+
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     return () => {
@@ -659,7 +822,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       window.removeEventListener('mouseup', onMouseUp);
     };
   }, [bookings, dragPreview, selectedDate]);
-
+
   const toggleExpand = (id: string) => {
     setExpandedIds(prev => {
       const next = new Set(prev);
@@ -667,28 +830,28 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
       return next;
     });
   };
-
+
   const timelineHours = useMemo(() => {
     const h: number[] = [];
     for (let i = TIMELINE_START_H; i <= TIMELINE_END_H; i++) h.push(i);
     return h;
   }, []);
-
+
   const totalGridHeight = TOTAL_HOURS * HOUR_HEIGHT_PX;
-
+
   return (
-    <div className="flex-1 bg-[#faf9f6] flex flex-col h-full overflow-hidden p-3 sm:p-5 font-sans text-slate-800">
-
+    <div className="flex-1 bg-[#faf9f6] flex flex-col h-full overflow-hidden px-2 pt-0 pb-2 sm:p-5 font-sans text-slate-800">
+
       {/* ── Header ── */}
-      <div className="bg-white rounded-2xl border border-slate-150 p-4 sm:p-5 shadow-xs mb-4 shrink-0 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4">
+      <div className="bg-white rounded-2xl border border-slate-150 px-3 pt-1 pb-2 sm:p-5 shadow-xs mb-2 sm:mb-4 shrink-0 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2 sm:gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 shadow-2xs shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 hidden sm:flex items-center justify-center text-rose-600 shadow-2xs shrink-0">
             <CalendarDays className="w-5 h-5" />
           </div>
           <div>
             <h1 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
-              Appointments &amp; Bookings
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 font-bold text-slate-600 border border-slate-200">
+              <span className="sm:hidden">Bookings</span><span className="hidden sm:inline">Appointments &amp; Bookings</span>
+              <span className="hidden sm:inline text-[11px] px-2 py-0.5 rounded-full bg-slate-100 font-bold text-slate-600 border border-slate-200">
                 {bookings.length} Total
               </span>
             </h1>
@@ -699,7 +862,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
             </p>
           </div>
         </div>
-
+
         {/* Day navigation */}
         <div className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-xl border border-slate-200 shadow-2xs justify-center flex-wrap sm:flex-nowrap">
           <button
@@ -723,7 +886,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
             <ChevronRight className="w-4 h-4" />
           </button>
           <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
-          <div className="flex items-center gap-1 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+          <div className="hidden sm:flex items-center gap-1 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
             <Calendar className="w-3.5 h-3.5 text-rose-500 shrink-0" />
             <input
               type="date"
@@ -733,64 +896,64 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
             />
           </div>
         </div>
-
+
         {/* Right controls */}
         <div className="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
           {/* Working Hours Badge */}
           {currentDayWorkingHours.enabled ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-extrabold text-[11px] shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-extrabold text-[11px] shrink-0">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               {currentDayWorkingHours.open} – {currentDayWorkingHours.close}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 font-bold text-[11px] shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 font-bold text-[11px] shrink-0">
               <Lock className="w-3 h-3 text-slate-400" /> Closed
             </span>
           )}
-          {/* Quick Action: Edit Availability */}
-          <button
-            onClick={() => setViewMode(prev => prev === 'availability' ? 'day' : 'availability')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
-              viewMode === 'availability'
-                ? 'bg-rose-50 border-rose-200 text-rose-700'
-                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
-            }`}
-            title="Edit Availability Schedule"
-          >
-            <Clock className="w-3.5 h-3.5 text-rose-600" />
-            <span className="hidden sm:inline">Edit Availability</span>
-          </button>
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
-            <button
-              onClick={() => setViewMode('day')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'day' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
-            >
-              <Grid className="w-3.5 h-3.5" /> Day
-            </button>
-            <button
-              onClick={() => setViewMode('list')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'list' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
-            >
-              <List className="w-3.5 h-3.5" /> List
-            </button>
-            <button
-              onClick={() => setViewMode('availability')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'availability' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
-            >
-              <Clock className="w-3.5 h-3.5" /> Availability
-            </button>
-          </div>
+          {/* Quick Action: Edit Availability */}
+          <button
+            onClick={() => switchViewMode(viewMode === 'availability' ? (isEmployee ? 'list' : 'day') : 'availability')}
+            className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
+              viewMode === 'availability'
+                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+            title="Edit Availability Schedule"
+          >
+            <Clock className="w-3.5 h-3.5 text-rose-600" />
+            <span className="hidden sm:inline">Edit Availability</span>
+          </button>
+          <div className="flex w-full sm:w-auto items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button
+              onClick={() => switchViewMode('day')}
+              className={`flex flex-1 sm:flex-initial justify-center items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'day' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              <Grid className="w-3.5 h-3.5" /> Day
+            </button>
+            <button
+              onClick={() => switchViewMode('list')}
+              className={`flex flex-1 sm:flex-initial justify-center items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'list' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              <List className="w-3.5 h-3.5" /> List
+            </button>
+            <button
+              onClick={() => switchViewMode('availability')}
+              className={`flex flex-1 sm:flex-initial justify-center items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${viewMode === 'availability' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              <Clock className="w-3.5 h-3.5" /> Availability
+            </button>
+          </div>
           <button
             onClick={fetchAllData}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all cursor-pointer text-slate-700 shadow-2xs"
+            className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all cursor-pointer text-slate-700 shadow-2xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
       </div>
-
+
       {/* ── Alerts ── */}
       {error && (
         <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl font-bold flex items-center justify-between shadow-2xs shrink-0">
@@ -804,25 +967,25 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
           <button onClick={() => setSuccessMsg(null)} className="text-emerald-400 hover:text-emerald-600 cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
       )}
+
 
-
-
+
       {/* ── Main View Area ── */}
       {viewMode === 'availability' ? (
         <div className="flex-1 bg-white rounded-2xl border border-slate-150 shadow-xs overflow-hidden flex flex-col min-h-0">
-          <AvailabilityScheduleView onBackToBookings={() => setViewMode('day')} />
+          <AvailabilityScheduleView onBackToBookings={() => switchViewMode(isEmployee ? 'list' : 'day')} />
         </div>
       ) : (
       <div className="flex-1 bg-white rounded-2xl border border-slate-150 shadow-xs overflow-hidden flex flex-col min-h-0">
-
+
         {loading && bookings.length === 0 ? (
           <div className="py-24 text-center text-xs text-slate-400 font-bold">
             <div className="w-8 h-8 border-2 border-rose-200 border-t-rose-600 rounded-full animate-spin mx-auto mb-3" />
             Loading schedule...
           </div>
-
+
         ) : viewMode === 'day' ? (
-
+
           /* ──────────────────────────────────────────────────────────────────
              DAY VIEW — Absolute-positioned timeline. Cards take up exactly
              the height matching their duration. The container scrolls.
@@ -830,7 +993,7 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
           <div className="flex-1 overflow-y-auto">
             {/* Single-column grid — time labels are overlaid on the hour lines */}
             <div className="relative" style={{ height: totalGridHeight }}>
-
+
               {/* Hour rows with inline time label + 15-min dotted sub-lines */}
               {timelineHours.slice(0, -1).map(h => {
                 const topPx = (h - TIMELINE_START_H) * HOUR_HEIGHT_PX;
@@ -859,10 +1022,10 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
                   </div>
                 );
               })}
-
+
               {/* Final border */}
               <div className="absolute inset-x-0 border-t border-slate-200" style={{ top: totalGridHeight }} />
-
+
               {/* NOW red indicator line */}
               {nowTopPx !== null && (
                 <div
@@ -876,44 +1039,48 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
                   </span>
                 </div>
               )}
-
+
               {/* Booking cards */}
               {dayFilteredBookings.map(booking => {
                 const sDate = new Date(booking.startTime);
                 const eDate = new Date(booking.endTime);
-
+
                 let startMins = minsFromTimelineStart(sDate);
                 let endMins = minsFromTimelineStart(eDate);
-
+
                 if (draggingId === booking.id && dragPreview) {
                   startMins = dragPreview.startMins - TIMELINE_START_H * 60;
                   endMins = dragPreview.endMins - TIMELINE_START_H * 60;
                 }
-
+
                 const topPx = Math.max(0, minutesToPx(startMins));
                 const heightPx = Math.max(minutesToPx(Math.max(endMins - startMins, 0)), 18);
-
+
                 return (
-                  <BookingCard
-                    key={booking.id}
-                    booking={booking}
-                    topPx={topPx}
-                    heightPx={heightPx}
-                    isExpanded={expandedIds.has(booking.id)}
-                    isDragging={draggingId === booking.id}
-                    onToggleExpand={() => toggleExpand(booking.id)}
-                    onDragStart={handleDragStart}
-                    onResizeStart={handleResizeStart}
-                    onEdit={startEditing}
-                    onDelete={id => setDeleteConfirmBookingId(id)}
-                    onStatusChange={handleUpdateStatus}
-                    onOpenThread={openCustomerThread}
-                    onCreateArrivalLink={generateArrivalLink}
-                    openingBookingId={openingBookingId}
-                  />
+                  <BookingCard
+                    key={booking.id}
+                    booking={booking}
+                    isEmployee={isEmployee}
+                    isInArrivalWindow={isBookingInArrivalWindow(booking)}
+                    openingArrivalId={openingArrivalId}
+                    topPx={topPx}
+                    heightPx={heightPx}
+                    isExpanded={expandedIds.has(booking.id)}
+                    isDragging={draggingId === booking.id}
+                    onToggleExpand={() => toggleExpand(booking.id)}
+                    onDragStart={handleDragStart}
+                    onResizeStart={handleResizeStart}
+                    onEdit={startEditing}
+                    onDelete={id => setDeleteConfirmBookingId(id)}
+                    onStatusChange={handleUpdateStatus}
+                    onOpenThread={openCustomerThread}
+                    onCreateArrivalLink={generateArrivalLink}
+                    onOpenArrivalShortcut={openBookingArrivalShortcut}
+                    openingBookingId={openingBookingId}
+                  />
                 );
               })}
-
+
               {/* Empty state */}
               {dayFilteredBookings.length === 0 && !loading && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-xs text-slate-400 font-bold gap-2 pointer-events-none">
@@ -923,9 +1090,9 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
               )}
             </div>
           </div>
-
+
         ) : (
-
+
           /* ── LIST VIEW ── */
           <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
             {dayFilteredBookings.length === 0 ? (
@@ -935,99 +1102,155 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
               </div>
             ) : (
               <>
-              {dayFilteredBookings.map((booking: CalendarBooking) => {
-                const dateObj = new Date(booking.startTime);
-                const endObj = new Date(booking.endTime);
-                return (
-                  <div
-                    key={booking.id}
-                    className="bg-white rounded-xl border border-slate-150 p-4 shadow-2xs hover:shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void openCustomerThread(booking)}
-                          disabled={!booking.customerPhone || openingBookingId !== null}
-                          className="text-left text-sm font-bold text-indigo-600 hover:underline disabled:text-slate-800 cursor-pointer"
-                        >
-                          {booking.summary}
-                        </button>
-                        <StatusBadge status={booking.status} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs text-slate-500 font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-slate-400" />
-                          {booking.customerPhone || 'No Phone'}
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-slate-400" />
-                          {dateObj.toLocaleDateString('en-AU', { timeZone: BUSINESS_TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short' })} · {formatTime(dateObj)}–{formatTime(endObj)}
-                        </span>
-                        <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
-                          {typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : 'Amount unavailable'}
-                        </span>
-                        {booking.notes && (
-                          <span className="flex items-center gap-1 text-slate-400">
-                            <FileText className="w-3.5 h-3.5" />{booking.notes}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0 justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => void generateArrivalLink(booking)}
-                          disabled={generatingArrivalId !== null || booking.status === 'cancelled'}
-                          className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-200 disabled:opacity-50"
-                        ><Link2 className="w-3.5 h-3.5" />{generatingArrivalId === booking.id ? 'Creating…' : 'Arrival link'}</button>
-                        <button
-                          onClick={() => handleUpdateStatus(booking, 'completed')}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
-                        >Done</button>
-                        <button
-                          onClick={() => handleUpdateStatus(booking, 'no_show')}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
-                        >No-Show</button>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={() => startEditing(booking)}
-                          className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
-                        >Edit</button>
-                        <button
-                          onClick={() => setDeleteConfirmBookingId(booking.id)}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-xl border border-rose-100 cursor-pointer"
-                        ><Trash2 className="w-4 h-4" /></button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-              <div className="mt-2 w-full max-w-sm self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
-                <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Completed bookings only</p>
-                {completedTotals.rows.length > 0 ? completedTotals.rows.map(([provider, amount]) => (
-                  <div key={provider} className="flex items-center justify-between py-1.5 text-sm font-bold text-slate-600">
-                    <span>{provider} total</span>
-                    <span>${amount.toLocaleString('en-AU')}</span>
-                  </div>
-                )) : (
-                  <p className="py-1 text-xs font-semibold text-slate-400">No completed bookings for this day.</p>
-                )}
-                <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-3 text-base font-black text-slate-900">
-                  <span>Grand total</span>
-                  <span>${completedTotals.grandTotal.toLocaleString('en-AU')}</span>
-                </div>
-              </div>
+              {dayFilteredBookings.map((booking: CalendarBooking) => {
+                const dateObj = new Date(booking.startTime);
+                const endObj = new Date(booking.endTime);
+                const durationMins = Math.round((endObj.getTime() - dateObj.getTime()) / 60000);
+                const inWindow = isBookingInArrivalWindow(booking);
+                if (isEmployee) {
+                  const parsed = parseBookingSummaryParts(booking.summary, booking.clientName, booking.serviceName);
+                  return (
+                    <div
+                      key={booking.id}
+                      className="bg-white rounded-xl border border-slate-150 p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-black text-slate-900">{parsed.clientName}</span>
+                          <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-lg">
+                            {parsed.serviceName}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-semibold">
+                          <span className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-slate-400" />
+                            {formatTime(dateObj)}–{formatTime(endObj)} · {durationMins}m
+                          </span>
+                          {typeof booking.amount === 'number' && (
+                            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-black text-emerald-700">
+                              ${booking.amount.toLocaleString('en-AU')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {inWindow && (
+                        <button
+                          type="button"
+                          disabled={openingArrivalId === booking.id}
+                          onClick={() => void openBookingArrivalShortcut(booking)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <DoorOpen className="w-4 h-4" />
+                          {openingArrivalId === booking.id ? 'Opening…' : 'Open Arrival / Call'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={booking.id}
+                    className="bg-white rounded-xl border border-slate-150 p-4 shadow-2xs hover:shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void openCustomerThread(booking)}
+                          disabled={!booking.customerPhone || openingBookingId !== null}
+                          className="text-left text-sm font-bold text-indigo-600 hover:underline disabled:text-slate-800 cursor-pointer"
+                        >
+                          {booking.summary}
+                        </button>
+                        <StatusBadge status={booking.status} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs text-slate-500 font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Phone className="w-3.5 h-3.5 text-slate-400" />
+                          {booking.customerPhone || 'No Phone'}
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          {dateObj.toLocaleDateString('en-AU', { timeZone: BUSINESS_TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short' })} · {formatTime(dateObj)}–{formatTime(endObj)}
+                        </span>
+                        <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
+                          {typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : 'Amount unavailable'}
+                        </span>
+                        {booking.notes && (
+                          <span className="flex items-center gap-1 text-slate-400">
+                            <FileText className="w-3.5 h-3.5" />{booking.notes}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {inWindow && (
+                          <button
+                            type="button"
+                            disabled={openingArrivalId === booking.id}
+                            onClick={() => void openBookingArrivalShortcut(booking)}
+                            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <DoorOpen className="w-3.5 h-3.5" />
+                            {openingArrivalId === booking.id ? 'Opening…' : 'Open Arrival / Call'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => void generateArrivalLink(booking)}
+                          disabled={generatingArrivalId !== null || booking.status === 'cancelled'}
+                          className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-200 disabled:opacity-50"
+                        ><Link2 className="w-3.5 h-3.5" />{generatingArrivalId === booking.id ? 'Creating…' : 'Arrival link'}</button>
+                        <button
+                          onClick={() => handleUpdateStatus(booking, 'completed')}
+                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
+                        >Done</button>
+                        <button
+                          onClick={() => handleUpdateStatus(booking, 'no_show')}
+                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
+                        >No-Show</button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => startEditing(booking)}
+                          className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                        >Edit</button>
+                        <button
+                          onClick={() => setDeleteConfirmBookingId(booking.id)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-xl border border-rose-100 cursor-pointer"
+                        ><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {!isEmployee && (
+                <div className="mt-2 w-full max-w-sm self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
+                  <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Completed bookings only</p>
+                  {completedTotals.rows.length > 0 ? completedTotals.rows.map(([provider, amount]) => (
+                    <div key={provider} className="flex items-center justify-between py-1.5 text-sm font-bold text-slate-600">
+                      <span>{provider} total</span>
+                      <span>${amount.toLocaleString('en-AU')}</span>
+                    </div>
+                  )) : (
+                    <p className="py-1 text-xs font-semibold text-slate-400">No completed bookings for this day.</p>
+                  )}
+                  <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-3 text-base font-black text-slate-900">
+                    <span>Grand total</span>
+                    <span>${completedTotals.grandTotal.toLocaleString('en-AU')}</span>
+                  </div>
+                </div>
+              )}
               </>
             )}
           </div>
         )}
       </div>
       )}
-
+
       {/* ── Edit Modal ── */}
-      {arrivalLink && (
+      {!isEmployee && arrivalLink && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
@@ -1041,8 +1264,8 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
           </div>
         </div>
       )}
-
-      {editingBooking && (
+
+      {!isEmployee && editingBooking && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-slate-150 p-6 shadow-2xl max-w-md w-full flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1099,9 +1322,9 @@ export default function BookingsView({ onOpenThread }: BookingsViewProps) {
           </div>
         </div>
       )}
-
+
       {/* ── Delete Confirm ── */}
-      {deleteConfirmBookingId !== null && (
+      {!isEmployee && deleteConfirmBookingId !== null && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-slate-150 p-6 shadow-2xl max-w-sm w-full flex flex-col gap-4">
             <div className="flex items-center gap-3">

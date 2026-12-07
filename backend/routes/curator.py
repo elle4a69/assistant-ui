@@ -139,6 +139,18 @@ def approve_learned_information(entry_id: str):
     return {"status": "success", "entry": entry}
 
 
+@router.post("/api/settings/learnings/{entry_id}/archive")
+def archive_learned_information(entry_id: str):
+    try:
+        entry = replace_learned_information_entry(
+            entry_id,
+            {"status": "archived", "review_status": "approved", "retrieval_enabled": False},
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Learned entry not found.")
+    return {"status": "success", "entry": entry}
+
+
 @router.post("/api/settings/learnings/approve-pending")
 def approve_pending_learned_information_endpoint():
     return {"status": "success", **approve_pending_learned_information()}

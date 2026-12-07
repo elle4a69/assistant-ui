@@ -1,24 +1,16 @@
-"""Authentication and authority context domain service module.
-
-Handles:
-- Admin credentials verification
-- Admin session token creation and verification
-- Admin session cookie management
-- Public route detection
-- Authority context assembly
-"""
+"""Authentication, role-based access control (RBAC), and authority context domain service module."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from fastapi import Request, Response
 
-# Defensive dual-import fallbacks
 try:
     from backend.core.config import (
         AUTH_COOKIE_NAME,
@@ -31,6 +23,10 @@ try:
         PUBLIC_EXACT_PATHS,
     )
     from backend.core.clients import resolve_provider_context
+    from backend.services.employee_service import (
+        load_employee_app_config,
+        verify_employee_password,
+    )
 except ImportError:
     from core.config import (
         AUTH_COOKIE_NAME,
@@ -43,6 +39,26 @@ except ImportError:
         PUBLIC_EXACT_PATHS,
     )
     from core.clients import resolve_provider_context
+    from services.employee_service import (
+        load_employee_app_config,
+        verify_employee_password,
+    )
+
+
+_EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
+    ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
+    ("GET", re.compile(r"^/api/arrival/admin/sessions$")),
+    ("GET", re.compile(r"^/api/arrival/admin/sessions/[^/]+$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/for-booking/[^/]+$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/acknowledge$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/messages$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/close$")),
+    ("GET", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/offer$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/answer$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/ice$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/hangup$")),
+)
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -60,17 +76,27 @@ def _valid_admin_credentials(username: str, password: str) -> bool:
     auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
     return bool(
         auth_password
-        and hmac.compare_digest(username, auth_username)
-        and hmac.compare_digest(password, auth_password)
+        and hmac.compare_digest(username or "", auth_username)
+        and hmac.compare_digest(password or "", auth_password)
     )
+
+
+def _admin_hmac_key(auth_password: str) -> bytes:
+    return f"admin:{auth_password}".encode("utf-8")
+
+
+def _employee_hmac_key(auth_password: str, password_hash: str) -> bytes:
+    return f"employee:{auth_password}:{password_hash}".encode("utf-8")
 
 
 def _admin_session_token(expires_at: int) -> str:
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
-    payload = f"{auth_username}:{expires_at}"
+    payload = f"admin:{auth_username}:{expires_at}"
     signature = hmac.new(
-        auth_password.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+        _admin_hmac_key(auth_password),
+        payload.encode("utf-8"),
+        hashlib.sha256,
     ).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}:{signature}".encode("utf-8")).decode("ascii")
 
@@ -82,17 +108,113 @@ def _valid_admin_session(token: str) -> bool:
         return False
     try:
         decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
-        username, expires_text, signature = decoded.split(":", 2)
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+    parts = decoded.split(":")
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    if len(parts) == 4:
+        role, username, expires_text, signature = parts
+        if role != "admin":
+            return False
+        try:
+            expires_at = int(expires_text)
+        except ValueError:
+            return False
+        if expires_at <= now_ts:
+            return False
+        payload = f"admin:{username}:{expires_at}"
+        expected = hmac.new(
+            _admin_hmac_key(auth_password),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(username, auth_username) and hmac.compare_digest(signature, expected)
+
+    if len(parts) == 3:
+        username, expires_text, signature = parts
+        try:
+            expires_at = int(expires_text)
+        except ValueError:
+            return False
+        if expires_at <= now_ts:
+            return False
+        payload = f"{username}:{expires_at}"
+        expected = hmac.new(
+            auth_password.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(username, auth_username) and hmac.compare_digest(signature, expected)
+
+    return False
+
+
+def _valid_employee_credentials(username: str, password: str) -> bool:
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
+    if not auth_password or not username or not password:
+        return False
+    if hmac.compare_digest(username, auth_username):
+        return False
+    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg = cfg_loader()
+    if not cfg.get("employeeEnabled") or not cfg.get("employeePasswordHash"):
+        return False
+    expected_user = str(cfg.get("employeeUsername") or "")
+    if not expected_user or not hmac.compare_digest(username, expected_user):
+        return False
+    return verify_employee_password(password, str(cfg["employeePasswordHash"]))
+
+
+def _employee_session_token(expires_at: int) -> str:
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg = cfg_loader()
+    emp_user = str(cfg.get("employeeUsername") or "employee")
+    emp_epoch = int(cfg.get("authEpoch") or 1)
+    emp_hash = str(cfg.get("employeePasswordHash") or "")
+    payload = f"employee:{emp_user}:{emp_epoch}:{expires_at}"
+    signature = hmac.new(
+        _employee_hmac_key(auth_password, emp_hash),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}:{signature}".encode("utf-8")).decode("ascii")
+
+
+def _valid_employee_session(token: str) -> bool:
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
+    if not auth_password or not token:
+        return False
+    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg = cfg_loader()
+    emp_hash = str(cfg.get("employeePasswordHash") or "")
+    emp_user = str(cfg.get("employeeUsername") or "")
+    emp_epoch = int(cfg.get("authEpoch") or 1)
+    if not cfg.get("employeeEnabled") or not emp_hash or not emp_user:
+        return False
+    if hmac.compare_digest(emp_user, auth_username):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        role, username, epoch_text, expires_text, signature = decoded.split(":", 4)
+        token_epoch = int(epoch_text)
         expires_at = int(expires_text)
     except (ValueError, UnicodeDecodeError):
         return False
+    if role != "employee" or token_epoch != emp_epoch:
+        return False
     if expires_at <= int(datetime.now(timezone.utc).timestamp()):
         return False
-    payload = f"{username}:{expires_at}"
+    payload = f"employee:{username}:{token_epoch}:{expires_at}"
     expected = hmac.new(
-        auth_password.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+        _employee_hmac_key(auth_password, emp_hash),
+        payload.encode("utf-8"),
+        hashlib.sha256,
     ).hexdigest()
-    return hmac.compare_digest(username, auth_username) and hmac.compare_digest(signature, expected)
+    return hmac.compare_digest(username, emp_user) and hmac.compare_digest(signature, expected)
 
 
 def _set_admin_session_cookie(response: Response, request: Request) -> None:
@@ -112,13 +234,34 @@ def _set_admin_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def is_admin_request(request: Request) -> bool:
-    """Return True if the request comes from an authenticated admin."""
+def _set_employee_session_cookie(response: Response, request: Request) -> None:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    secure = request.url.scheme == "https" or forwarded_proto.lower() == "https"
+    max_age = _dyn("AUTH_SESSION_MAX_AGE", AUTH_SESSION_MAX_AGE)
+    cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + max_age
+    response.set_cookie(
+        cookie_name,
+        _employee_session_token(expires_at),
+        max_age=max_age,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+
+
+def resolve_request_role(request: Request) -> Optional[str]:
+    """Return 'admin', 'employee', or None from session cookie or HTTP Basic auth."""
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     token = request.cookies.get(cookie_name, "")
-    validate_session = _dyn("_valid_admin_session", _valid_admin_session)
-    if callable(validate_session) and validate_session(token):
-        return True
+    if token:
+        validate_admin_sess = _dyn("_valid_admin_session", _valid_admin_session)
+        if callable(validate_admin_sess) and validate_admin_sess(token):
+            return "admin"
+        validate_emp_sess = _dyn("_valid_employee_session", _valid_employee_session)
+        if callable(validate_emp_sess) and validate_emp_sess(token):
+            return "employee"
 
     authorization = request.headers.get("Authorization", "")
     scheme, _, encoded = authorization.partition(" ")
@@ -127,17 +270,64 @@ def is_admin_request(request: Request) -> bool:
             decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
             supplied_username, separator, supplied_password = decoded.partition(":")
             if separator:
-                validate_creds = _dyn("_valid_admin_credentials", _valid_admin_credentials)
-                if callable(validate_creds) and validate_creds(supplied_username, supplied_password):
-                    return True
+                validate_admin_creds = _dyn("_valid_admin_credentials", _valid_admin_credentials)
+                if callable(validate_admin_creds) and validate_admin_creds(supplied_username, supplied_password):
+                    return "admin"
+                validate_emp_creds = _dyn("_valid_employee_credentials", _valid_employee_credentials)
+                if callable(validate_emp_creds) and validate_emp_creds(supplied_username, supplied_password):
+                    return "employee"
         except Exception:
             pass
+    return None
+
+
+def is_admin_request(request: Request) -> bool:
+    """Return True strictly when the request comes from an authenticated admin."""
+    return resolve_request_role(request) == "admin"
+
+
+def is_employee_allowed_request(request: Request) -> bool:
+    """Default-deny RBAC allowlist for authenticated employee sessions."""
+    path = request.url.path.rstrip("/") or "/"
+    method = request.method.upper()
+
+    if not path.startswith("/api/"):
+        return method in {"GET", "HEAD"} and is_public_request(request)
+
+    if method == "OPTIONS":
+        return True
+
+    if method in {"GET", "HEAD"} and path == "/api/public/provider-avatar":
+        return True
+
+    if method == "GET" and path in {
+        "/api/health",
+        "/api/auth/status",
+        "/api/calendar/bookings",
+        "/api/calendar/freebusy",
+        "/api/settings/availability",
+        "/api/settings/working-hours",
+        "/api/employee/app-config",
+        "/api/employee/events",
+    }:
+        return True
+
+    if method == "POST" and path in {
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/settings/availability",
+    }:
+        return True
+
+    for allowed_method, pattern in _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS:
+        if method == allowed_method and pattern.fullmatch(path):
+            return True
 
     return False
 
 
 def is_public_request(request: Request) -> bool:
-    """Keep the public website, booking widget, and required integrations open."""
+    """Keep the public website, booking widget, arrival portal, and required integrations open."""
     path = request.url.path.rstrip("/") or "/"
     method = request.method.upper()
 
@@ -156,15 +346,26 @@ def is_public_request(request: Request) -> bool:
         return True
     if path.startswith("/a/"):
         return True
-    if path == "/api/arrival/activate" or path.startswith("/api/arrival/client/"):
+    if (
+        path in {
+            "/api/arrival/activate",
+            "/api/arrival/status",
+            "/api/arrival/slots",
+            "/api/arrival/reschedule",
+            "/api/arrival/cancel",
+        }
+        or path.startswith("/api/arrival/client/")
+    ):
         return True
     if path == "/api/v1/relay/telemetry" or path.startswith("/api/v1/relay/telemetry/"):
+        return True
+
+    if method in {"GET", "HEAD"} and path == "/api/public/provider-avatar":
         return True
 
     if method == "GET" and path in {"/api/anon/content", "/api/anon/image"}:
         return True
 
-    # These three routes are the customer-facing booking widget API only.
     public_booking_api_paths = {
         "/api/services",
         "/api/calendar/freebusy",
@@ -213,6 +414,12 @@ __all__ = [
     "_admin_session_token",
     "_valid_admin_session",
     "_set_admin_session_cookie",
+    "_valid_employee_credentials",
+    "_employee_session_token",
+    "_valid_employee_session",
+    "_set_employee_session_cookie",
+    "resolve_request_role",
+    "is_employee_allowed_request",
     "is_public_request",
     "build_authority_context",
     "is_admin_request",

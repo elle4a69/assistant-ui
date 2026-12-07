@@ -225,6 +225,19 @@
     "response_model": null
   },
   {
+    "path": "/api/arrival/admin/sessions/for-booking/{booking_id}",
+    "name": "get_or_create_booking_arrival_session",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "get_or_create_booking_arrival_session",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/arrival/activate",
     "name": "activate_arrival",
     "route_type": "APIRoute",
@@ -245,6 +258,45 @@
       "POST"
     ],
     "endpoint": "get_arrival_invite_status",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/slots",
+    "name": "get_arrival_reschedule_slots",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "get_arrival_reschedule_slots",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/reschedule",
+    "name": "reschedule_arrival_booking",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "reschedule_arrival_booking",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/cancel",
+    "name": "cancel_arrival_booking",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "cancel_arrival_booking",
     "dependencies": [
       "get_db"
     ],
@@ -277,6 +329,17 @@
     "response_model": null
   },
   {
+    "path": "/api/arrival/admin/quick-replies",
+    "name": "update_arrival_quick_replies",
+    "route_type": "APIRoute",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "update_arrival_quick_replies",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/arrival/admin/sessions",
     "name": "list_arrival_sessions",
     "route_type": "APIRoute",
@@ -303,6 +366,19 @@
     "response_model": null
   },
   {
+    "path": "/api/arrival/admin/sessions/{session_id}/acknowledge",
+    "name": "acknowledge_admin_arrival_session",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "acknowledge_admin_arrival_session",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/arrival/admin/sessions/{session_id}/messages",
     "name": "send_admin_arrival_message",
     "route_type": "APIRoute",
@@ -323,6 +399,136 @@
       "POST"
     ],
     "endpoint": "close_arrival_session",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/client/{session_id}/call",
+    "name": "get_client_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_client_arrival_call",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/client/{session_id}/call/offer",
+    "name": "create_client_call_offer",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "create_client_call_offer",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/client/{session_id}/call/{call_id}/answer",
+    "name": "answer_client_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "answer_client_arrival_call",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/client/{session_id}/call/{call_id}/ice",
+    "name": "add_client_call_ice",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "add_client_call_ice",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/client/{session_id}/call/{call_id}/hangup",
+    "name": "hangup_client_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "hangup_client_arrival_call",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/call",
+    "name": "get_admin_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_admin_arrival_call",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/call/offer",
+    "name": "create_admin_call_offer",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "create_admin_call_offer",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/call/{call_id}/answer",
+    "name": "answer_admin_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "answer_admin_arrival_call",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/call/{call_id}/ice",
+    "name": "add_admin_call_ice",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "add_admin_call_ice",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/call/{call_id}/hangup",
+    "name": "hangup_admin_arrival_call",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "hangup_admin_arrival_call",
     "dependencies": [
       "get_db"
     ],
@@ -518,6 +724,19 @@
       "POST"
     ],
     "endpoint": "resolve_thread",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/threads/{thread_id}",
+    "name": "delete_thread",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_thread",
     "dependencies": [
       "get_db"
     ],
@@ -1050,6 +1269,17 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/learnings/{entry_id}/archive",
+    "name": "archive_learned_information",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "archive_learned_information",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/learnings/approve-pending",
     "name": "approve_pending_learned_information_endpoint",
     "route_type": "APIRoute",
@@ -1555,6 +1785,106 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/provider-avatar",
+    "name": "upload_provider_avatar",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "upload_provider_avatar",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/provider-avatar",
+    "name": "delete_provider_avatar",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_provider_avatar",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/public/provider-avatar",
+    "name": "get_public_provider_avatar",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_public_provider_avatar",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/employee-app",
+    "name": "get_employee_app_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_employee_app_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/employee-app",
+    "name": "update_employee_app_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "update_employee_app_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/ai-photos",
+    "name": "list_ai_photos",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "list_ai_photos",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/ai-photos",
+    "name": "upload_ai_photo",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "upload_ai_photo",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/ai-photos/{photo_id}",
+    "name": "remove_ai_photo",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "remove_ai_photo",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/ai-photos/{photo_id}/file",
+    "name": "get_ai_photo_file",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_ai_photo_file",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/agent-console/runs",
     "name": "list_agent_console_runs",
     "route_type": "APIRoute",
@@ -1806,6 +2136,28 @@
     "response_model": null
   },
   {
+    "path": "/api/employee/app-config",
+    "name": "get_employee_app_config",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_employee_app_config",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/employee/events",
+    "name": "get_employee_events_stream",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_employee_events_stream",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",
@@ -1983,6 +2335,19 @@
       "DELETE"
     ],
     "endpoint": "clear_review_only_threads",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/messages/{message_id}",
+    "name": "delete_individual_message",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_individual_message",
     "dependencies": [
       "get_db"
     ],
@@ -2328,6 +2693,28 @@
       "GET"
     ],
     "endpoint": "download_ai_sms_relay_shortcut",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/static/employee.apk",
+    "name": "download_employee_apk",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "download_employee_apk",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/employee.apk",
+    "name": "download_employee_apk",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "download_employee_apk",
     "dependencies": [],
     "response_model": null
   },

@@ -16,11 +16,13 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 from zoneinfo import ZoneInfo
+from sqlalchemy import or_
 
 try:
     import mobilemessage_service
@@ -57,11 +59,15 @@ except ImportError:
 
 # Defensive imports for Google Calendar API
 try:
+    import httplib2
     from google.oauth2 import service_account
+    from google_auth_httplib2 import AuthorizedHttp
     from googleapiclient.discovery import build
     GOOGLE_LIBS_AVAILABLE = True
 except ImportError:
+    httplib2 = None
     service_account = None
+    AuthorizedHttp = None
     build = None
     GOOGLE_LIBS_AVAILABLE = False
 
@@ -333,8 +339,15 @@ class GoogleCalendarService:
     def __init__(self, db_session_factory, calendar_event_model=None):
         self.db_session_factory = db_session_factory
         self._calendar_event_model = calendar_event_model
+        self._creds = None
         self.service = None
+        self._default_service = None
+        self._service_lock = threading.RLock()
+        self._thread_local = threading.local()
         self._cache: Dict[tuple[str, str], tuple[float, List[Dict[str, datetime]]]] = {}
+        self._bookings_cache: Dict[tuple[bool, str], tuple[float, List[Dict[str, Any]]]] = {}
+        self._bookings_cache_lock = threading.Lock()
+        self._bookings_inflight: Dict[tuple[bool, str], Dict[str, Any]] = {}
         scopes = ["https://www.googleapis.com/auth/calendar"]
 
         service_account_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
@@ -345,7 +358,10 @@ class GoogleCalendarService:
                     credential_info,
                     scopes=scopes,
                 )
-                self.service = build("calendar", "v3", credentials=creds)
+                self._creds = creds
+                self._default_service = self._build_thread_service()
+                self.service = self._default_service
+                self._thread_local.service = self._default_service
                 print("Google Calendar API initialized from encrypted environment credentials.")
                 return
             except Exception as e:
@@ -367,12 +383,149 @@ class GoogleCalendarService:
         if cred_path and GOOGLE_LIBS_AVAILABLE:
             try:
                 creds = service_account.Credentials.from_service_account_file(cred_path, scopes=scopes)
-                self.service = build("calendar", "v3", credentials=creds)
+                self._creds = creds
+                self._default_service = self._build_thread_service()
+                self.service = self._default_service
+                self._thread_local.service = self._default_service
                 print(f"Google Calendar API initialized with: {cred_path}")
             except Exception as e:
                 print(f"Failed to initialize Google Calendar API: {e}. Falling back to SQLite.")
         else:
             print("Google Calendar credentials not found. Falling back to local SQLite database-backed calendar.")
+
+    def _build_thread_service(self):
+        if self._creds is None or not GOOGLE_LIBS_AVAILABLE:
+            return None
+        http = httplib2.Http(timeout=8)
+        authed_http = AuthorizedHttp(self._creds, http=http)
+        return build("calendar", "v3", http=authed_http, cache_discovery=False)
+
+    def _get_service(self):
+        if self.service is not self._default_service:
+            return self.service
+        if self._creds is None:
+            return self.service
+        svc = getattr(self._thread_local, "service", None)
+        if svc is None:
+            svc = self._build_thread_service()
+            self._thread_local.service = svc
+        return svc
+
+    def _execute_calendar_call(self, fn: Callable[[Any], Any]) -> Any:
+        if self.service is not self._default_service:
+            if self.service is None:
+                raise RuntimeError("Google Calendar service is not configured.")
+            with self._service_lock:
+                return fn(self.service)
+        svc = self._get_service()
+        if svc is None:
+            raise RuntimeError("Google Calendar service is not configured.")
+        return fn(svc)
+
+    def invalidate_bookings_cache(self) -> None:
+        if hasattr(self, "_cache"):
+            self._cache.clear()
+        if hasattr(self, "_bookings_cache_lock"):
+            with self._bookings_cache_lock:
+                self._bookings_cache.clear()
+
+    def list_bookings_events(
+        self,
+        include_past: bool = False,
+        calendar_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if self._get_service() is None:
+            return []
+        eff_calendar_id = calendar_id or os.getenv("CALENDAR_ID", "primary")
+        cache_key = (bool(include_past), eff_calendar_id)
+        while True:
+            now_ts = time.monotonic()
+            with self._bookings_cache_lock:
+                cached = self._bookings_cache.get(cache_key)
+                if cached is not None and (now_ts - cached[0]) < 15.0:
+                    return list(cached[1])
+                inflight = self._bookings_inflight.get(cache_key)
+                if inflight is None:
+                    inflight = {"event": threading.Event(), "result": None, "error": None}
+                    self._bookings_inflight[cache_key] = inflight
+                    is_leader = True
+                else:
+                    is_leader = False
+
+            if is_leader:
+                try:
+                    now_utc = datetime.now(timezone.utc)
+                    list_arguments: Dict[str, Any] = {
+                        "calendarId": eff_calendar_id,
+                        "orderBy": "startTime",
+                        "singleEvents": True,
+                        "maxResults": 250,
+                    }
+                    if include_past:
+                        list_arguments["timeMin"] = (now_utc - timedelta(days=90)).isoformat().replace("+00:00", "Z")
+                        list_arguments["timeMax"] = (now_utc + timedelta(days=365)).isoformat().replace("+00:00", "Z")
+                    else:
+                        list_arguments["timeMin"] = now_utc.isoformat().replace("+00:00", "Z")
+
+                    events_result = self._execute_calendar_call(
+                        lambda svc: svc.events().list(**list_arguments).execute()
+                    ) or {}
+                    items = list(events_result.get("items", []))
+                    with self._bookings_cache_lock:
+                        self._bookings_cache[cache_key] = (time.monotonic(), items)
+                    inflight["result"] = items
+                    return list(items)
+                except BaseException as exc:
+                    inflight["error"] = exc
+                    raise
+                finally:
+                    with self._bookings_cache_lock:
+                        if self._bookings_inflight.get(cache_key) is inflight:
+                            self._bookings_inflight.pop(cache_key, None)
+                        inflight["event"].set()
+            else:
+                inflight["event"].wait()
+                if inflight["error"] is not None:
+                    raise inflight["error"]
+                if inflight["result"] is not None:
+                    return list(inflight["result"])
+
+    def get_booking_event(
+        self,
+        event_id: str,
+        calendar_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        eff_calendar_id = calendar_id or os.getenv("CALENDAR_ID", "primary")
+        return self._execute_calendar_call(
+            lambda svc: svc.events().get(calendarId=eff_calendar_id, eventId=event_id).execute()
+        ) or {}
+
+    def patch_booking_event(
+        self,
+        event_id: str,
+        body: Dict[str, Any],
+        calendar_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        eff_calendar_id = calendar_id or os.getenv("CALENDAR_ID", "primary")
+        try:
+            return self._execute_calendar_call(
+                lambda svc: svc.events().patch(calendarId=eff_calendar_id, eventId=event_id, body=body).execute()
+            ) or {}
+        finally:
+            self.invalidate_bookings_cache()
+
+    def delete_booking_event(
+        self,
+        event_id: str,
+        calendar_id: Optional[str] = None,
+    ) -> None:
+        eff_calendar_id = calendar_id or os.getenv("CALENDAR_ID", "primary")
+        try:
+            self._execute_calendar_call(
+                lambda svc: svc.events().delete(calendarId=eff_calendar_id, eventId=event_id).execute()
+            )
+        finally:
+            self.invalidate_bookings_cache()
 
     def _get_calendar_event_model(self):
         """Dynamically resolve the CalendarEvent model class without importing main.py."""
@@ -437,7 +590,7 @@ class GoogleCalendarService:
         # Fetch and parse busy slots
         parsed_busy = []
         google_success = False
-        if self.service:
+        if self._get_service():
             try:
                 calendar_id = os.getenv("CALENDAR_ID", "primary")
                 body = {
@@ -445,7 +598,7 @@ class GoogleCalendarService:
                     "timeMax": end_aware.isoformat(),
                     "items": [{"id": calendar_id}],
                 }
-                res = self.service.freebusy().query(body=body).execute()
+                res = self._execute_calendar_call(lambda svc: svc.freebusy().query(body=body).execute())
                 busy_list = res.get("calendars", {}).get(calendar_id, {}).get("busy", [])
 
                 for b in busy_list:
@@ -466,7 +619,11 @@ class GoogleCalendarService:
                     start_naive = start_aware.replace(tzinfo=None)
                     end_naive = end_aware.replace(tzinfo=None)
                     events = db.query(CalendarEvent).filter(
-                        (CalendarEvent.start_time < end_naive) & (CalendarEvent.end_time > start_naive)
+                        (CalendarEvent.start_time < end_naive) & (CalendarEvent.end_time > start_naive),
+                        or_(
+                            CalendarEvent.status.is_(None),
+                            ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+                        ),
                     ).all()
                     parsed_busy = [
                         {
@@ -524,17 +681,21 @@ class GoogleCalendarService:
         results: List[Dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
 
-        if self.service:
+        if self._get_service():
             try:
                 calendar_id = os.getenv("CALENDAR_ID", "primary")
-                response = self.service.events().list(
-                    calendarId=calendar_id,
-                    timeMin=start_aware.isoformat(),
-                    timeMax=end_aware.isoformat(),
-                    orderBy="startTime",
-                    singleEvents=True,
-                ).execute()
+                response = self._execute_calendar_call(
+                    lambda svc: svc.events().list(
+                        calendarId=calendar_id,
+                        timeMin=start_aware.isoformat(),
+                        timeMax=end_aware.isoformat(),
+                        orderBy="startTime",
+                        singleEvents=True,
+                    ).execute()
+                )
                 for event_item in response.get("items", []):
+                    if str(event_item.get("status") or "").casefold() in {"cancelled", "canceled"}:
+                        continue
                     description = event_item.get("description", "") or ""
                     private = event_item.get("extendedProperties", {}).get("private", {})
                     if private.get("sms_account_key") != sms_account_key:
@@ -570,6 +731,10 @@ class GoogleCalendarService:
                     CalendarEvent.sms_account_key == sms_account_key,
                     CalendarEvent.start_time < end_aware.replace(tzinfo=None),
                     CalendarEvent.end_time > start_aware.replace(tzinfo=None),
+                    or_(
+                        CalendarEvent.status.is_(None),
+                        ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+                    ),
                 ).all()
                 for event_item in local_events:
                     if canonical_phone_number(event_item.customer_phone or "") != canonical_customer:
@@ -600,8 +765,7 @@ class GoogleCalendarService:
     ) -> Optional[str]:
         provider_context = resolve_provider_context(sms_account_key)
         # Clear cache on modification
-        if hasattr(self, "_cache"):
-            self._cache.clear()
+        self.invalidate_bookings_cache()
 
         tz_hobart = ZoneInfo("Australia/Hobart")
 
@@ -611,7 +775,7 @@ class GoogleCalendarService:
 
         CalendarEvent = self._get_calendar_event_model()
 
-        if self.service:
+        if self._get_service():
             try:
                 calendar_id = os.getenv("CALENDAR_ID", "primary")
                 event_body = {
@@ -631,7 +795,9 @@ class GoogleCalendarService:
                         "dateTime": end_aware.isoformat(),
                     },
                 }
-                created = self.service.events().insert(calendarId=calendar_id, body=event_body).execute() or {}
+                created = self._execute_calendar_call(
+                    lambda svc: svc.events().insert(calendarId=calendar_id, body=event_body).execute()
+                ) or {}
                 # Mirror Google bookings locally so ownership remains available even when
                 # free/busy only returns anonymous occupied intervals.
                 booking_id = created.get("id") or str(uuid.uuid4())
@@ -682,14 +848,15 @@ class GoogleCalendarService:
 
     def delete_booking(self, booking_id: str) -> bool:
         # Clear cache on modification
-        if hasattr(self, "_cache"):
-            self._cache.clear()
+        self.invalidate_bookings_cache()
 
         deleted_gc = False
-        if self.service:
+        if self._get_service():
             try:
                 calendar_id = os.getenv("CALENDAR_ID", "primary")
-                self.service.events().delete(calendarId=calendar_id, eventId=booking_id).execute()
+                self._execute_calendar_call(
+                    lambda svc: svc.events().delete(calendarId=calendar_id, eventId=booking_id).execute()
+                )
                 deleted_gc = True
             except Exception as e:
                 print(f"Error deleting Google Calendar booking {booking_id}: {e}.")

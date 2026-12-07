@@ -121,13 +121,14 @@ class CalendarEvent(Base):
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     summary = Column(String, nullable=False)
     customer_phone = Column(String, nullable=True)
-    sms_account_key = Column(String, nullable=True, index=True)
+    sms_account_key = Column(String, nullable=True, default="primary", index=True)
     thread_id = Column(String, nullable=True, index=True)
     start_time = Column(DateTime, nullable=False)
     end_time = Column(DateTime, nullable=False)
     status = Column(String, default="scheduled", nullable=False)
     notes = Column(Text, nullable=True)
     amount = Column(Integer, nullable=True)
+    reschedule_count = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -138,9 +139,10 @@ class ArrivalSession(Base):
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     booking_id = Column(String, nullable=False, index=True)
     thread_id = Column(String, ForeignKey("threads.id", ondelete="SET NULL"), nullable=True, index=True)
-    sms_account_key = Column(String, nullable=True, index=True)
+    sms_account_key = Column(String, nullable=True, default="primary", index=True)
     invite_token_hash = Column(String, nullable=False, unique=True, index=True)
     client_token_hash = Column(String, nullable=True, unique=True, index=True)
+    link_nonce = Column(String, nullable=True)
     arrival_event_id = Column(String, nullable=True, unique=True, index=True)
     status = Column(String, nullable=False, default="invited", index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
@@ -150,6 +152,7 @@ class ArrivalSession(Base):
     next_alert_at = Column(DateTime, nullable=True, index=True)
     alert_count = Column(Integer, nullable=False, default=0)
     closed_at = Column(DateTime, nullable=True)
+    client_last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_activity_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
@@ -161,6 +164,41 @@ class ArrivalChatMessage(Base):
     session_id = Column(String, ForeignKey("arrival_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     sender = Column(String, nullable=False)
     text = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class ArrivalCallSession(Base):
+    """Ephemeral anonymized WebRTC voice call signaling session bound to an ArrivalSession."""
+    __tablename__ = "arrival_call_sessions"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    arrival_session_id = Column(
+        String,
+        ForeignKey("arrival_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    caller = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="ringing", index=True)
+    offer_sdp = Column(Text, nullable=False)
+    answer_sdp = Column(Text, nullable=True)
+    client_candidates_json = Column(Text, nullable=False, default="[]")
+    provider_candidates_json = Column(Text, nullable=False, default="[]")
+    sms_wake_sent = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    answered_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class EmployeeAppEvent(Base):
+    """Durable phone-scrubbed SSE event ledger for the Employee App."""
+    __tablename__ = "employee_app_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_type = Column(String, nullable=False, index=True)
+    alert_id = Column(String, nullable=True, index=True)
+    payload_json = Column(Text, nullable=False, default="{}")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
@@ -354,6 +392,8 @@ __all__ = [
     "CalendarEvent",
     "ArrivalSession",
     "ArrivalChatMessage",
+    "ArrivalCallSession",
+    "EmployeeAppEvent",
     "PushSubscription",
     "NotificationDelivery",
     "OperationsChatMessage",

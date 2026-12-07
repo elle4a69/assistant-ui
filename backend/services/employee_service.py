@@ -1,0 +1,901 @@
+"""Employee App configuration, PII phone scrubbing, password hashing, and pool-safe SSE ledger."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+try:
+    from backend.core.config import (
+        AUTH_PASSWORD,
+        AUTH_USERNAME,
+        BASE_DIR,
+        DATA_DIR,
+        EMPLOYEE_APP_CONFIG_PATH,
+    )
+    from backend.core.database import db_session
+    from backend.core.state import (
+        EMPLOYEE_EVENT_WAKEUP,
+        _employee_config_lock,
+        _employee_sse_lock,
+        _employee_sse_waiters,
+    )
+    from backend.models.domain import (
+        ArrivalCallSession,
+        ArrivalSession,
+        CalendarEvent,
+        EmployeeAppEvent,
+    )
+except ImportError:
+    from core.config import (
+        AUTH_PASSWORD,
+        AUTH_USERNAME,
+        BASE_DIR,
+        DATA_DIR,
+        EMPLOYEE_APP_CONFIG_PATH,
+    )
+    from core.database import db_session
+    from core.state import (
+        EMPLOYEE_EVENT_WAKEUP,
+        _employee_config_lock,
+        _employee_sse_lock,
+        _employee_sse_waiters,
+    )
+    from models.domain import (
+        ArrivalCallSession,
+        ArrivalSession,
+        CalendarEvent,
+        EmployeeAppEvent,
+    )
+
+logger = logging.getLogger(__name__)
+
+EMPLOYEE_EVENT_RETENTION_DAYS = 7
+SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
+SSE_POLL_FALLBACK_SECONDS = 2.0
+CALL_RING_TIMEOUT_SECONDS = 45
+
+DEFAULT_STUN_URLS: List[str] = [
+    "stun:stun.l.google.com:19302",
+    "stun:stun.cloudflare.com:3478",
+]
+
+DEFAULT_ARRIVAL_QUICK_REPLIES: List[Dict[str, Any]] = [
+    {"slot": 0, "label": "5min", "message": "Give me 5 mins, won't be long!"},
+    {"slot": 1, "label": "10min", "message": "Give me 10 mins, won't be long!"},
+    {"slot": 2, "label": "15min", "message": "Running 15 mins behind, thanks for waiting!"},
+    {"slot": 3, "label": "I'm ready", "message": "I'm ready for you now, come on up!"},
+    {"slot": 4, "label": "Door", "message": "Come to the front door and head inside."},
+    {"slot": 5, "label": "Call me", "message": "All set, tap Call or message me when you're at the door."},
+]
+
+# Non-phone tokens preserved before phone scrubbing (UUIDs, ISO dates/datetimes, arrival shortlinks)
+_PRESERVE_TOKEN_RE = re.compile(
+    r"(?:"
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+    r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
+    r"|/a/[0-9A-Za-z]{16,17}\b"
+    r")"
+)
+
+# Phone patterns: E.164 (+...), 00-prefixed intl, AU 61..., AU 02/03/04/07/08..., and 8-15 digit phone sequences
+_PHONE_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9_])\+[1-9](?:[\s().-]*\d){6,14}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])00[1-9](?:[\s().-]*\d){6,14}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])61[\s().-]*0?[23478](?:[\s().-]*\d){8}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])\(?0[23478]\)?(?:[\s().-]*\d){8}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])(?:\(\d{2,4}\)[\s.-]*)?\d(?:[\s.-]?\d){7,14}(?![A-Za-z0-9+/=_-])"),
+)
+
+_FORBIDDEN_EMPLOYEE_KEYS = frozenset({
+    "customerPhone",
+    "customer_phone",
+    "notes",
+    "threadId",
+    "thread_id",
+    "smsAccountKey",
+    "sms_account_key",
+})
+
+
+def _dyn(name: str, fallback: Any = None) -> Any:
+    import sys
+    for mod_name in ("backend.main", "main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and hasattr(mod, name):
+            return getattr(mod, name)
+    return fallback
+
+
+def _resolve_employee_config_path() -> str:
+    import sys
+    for mod_name in ("main", "backend.main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            if hasattr(mod, "EMPLOYEE_APP_CONFIG_PATH"):
+                val = getattr(mod, "EMPLOYEE_APP_CONFIG_PATH")
+                if str(val) != str(EMPLOYEE_APP_CONFIG_PATH):
+                    return str(val)
+            if hasattr(mod, "DATA_DIR"):
+                data_dir = getattr(mod, "DATA_DIR")
+                if str(data_dir) != str(DATA_DIR):
+                    return os.path.join(str(data_dir), "employee_app_config.json")
+    return EMPLOYEE_APP_CONFIG_PATH
+
+
+def redact_phone_numbers(text: Optional[str]) -> str:
+    """Scrub Australian, E.164, and international phone patterns from text."""
+    if not text:
+        return ""
+    raw = str(text)
+    preserved: List[str] = []
+
+    def _keep(match: re.Match[str]) -> str:
+        idx = len(preserved)
+        preserved.append(match.group(0))
+        return f"\x00KEEP{idx}\x00"
+
+    masked = _PRESERVE_TOKEN_RE.sub(_keep, raw)
+    for pattern in _PHONE_PATTERNS:
+        masked = pattern.sub("[redacted-phone]", masked)
+
+    for idx, token in enumerate(preserved):
+        masked = masked.replace(f"\x00KEEP{idx}\x00", token)
+    return masked
+
+
+def sanitize_employee_payload(value: Any) -> Any:
+    """Recursively strip forbidden PII keys and scrub phone numbers from all strings."""
+    if isinstance(value, str):
+        return redact_phone_numbers(value)
+    if isinstance(value, list):
+        return [sanitize_employee_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_employee_payload(item) for item in value]
+    if isinstance(value, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in value.items():
+            if str(k) in _FORBIDDEN_EMPLOYEE_KEYS:
+                continue
+            cleaned[str(k)] = sanitize_employee_payload(v)
+        return cleaned
+    return value
+
+
+def hash_employee_password(password: str, iterations: int = 260_000) -> str:
+    """Create a salted PBKDF2-HMAC-SHA256 password hash."""
+    salt_bytes = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt_bytes,
+        iterations,
+    )
+    return f"pbkdf2_sha256${iterations}${salt_bytes.hex()}${digest.hex()}"
+
+
+def verify_employee_password(password: str, stored_hash: str) -> bool:
+    """Constant-time verification of a PBKDF2-HMAC-SHA256 password hash."""
+    if not password or not stored_hash:
+        return False
+    try:
+        scheme, iter_text, salt_hex, expected_hex = stored_hash.split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        iterations = int(iter_text)
+        if iterations < 10_000 or iterations > 2_000_000:
+            return False
+        salt_bytes = bytes.fromhex(salt_hex)
+        computed_hex = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt_bytes,
+            iterations,
+        ).hex()
+        return hmac.compare_digest(computed_hex, expected_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def _env_turn_urls() -> List[str]:
+    raw = os.getenv("WEBRTC_TURN_URLS", "").strip() or os.getenv("WEBRTC_TURN_URL", "").strip()
+    if not raw:
+        return []
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _default_employee_config() -> Dict[str, Any]:
+    force_relay_env = os.getenv("WEBRTC_FORCE_RELAY", "").strip().lower() in {"1", "true", "yes", "on"}
+    return {
+        "employeeEnabled": False,
+        "employeeUsername": "employee",
+        "employeePasswordHash": "",
+        "authEpoch": 1,
+        "arrivalWindowBeforeMinutes": 30,
+        "arrivalWindowAfterMinutes": 30,
+        "clientManageCutoffMinutes": 0,
+        "arrivalTriggerSmsNumbers": [],
+        "arrivalTriggerSmsKeywords": [],
+        "newBookingChimeCount": 2,
+        "voiceCallEnabled": True,
+        "arrivalChatEnabled": True,
+        "allowCallBeforeCheckin": False,
+        "requireCheckinForChatAndCall": True,
+        "webrtcStunUrls": list(DEFAULT_STUN_URLS),
+        "webrtcTurnUrls": _env_turn_urls(),
+        "webrtcTurnUsername": os.getenv("WEBRTC_TURN_USERNAME", "").strip(),
+        "webrtcTurnPassword": os.getenv("WEBRTC_TURN_PASSWORD", "").strip(),
+        "webrtcForceRelay": force_relay_env,
+        "arrivalAddress": "",
+        "arrivalParkingInstructions": "",
+        "arrivalGoogleMapsUrl": "",
+        "arrivalWelcomeMessage": "You'll receive instructions to find my apartment. I'll send instructions here, so don't close this window.",
+        "arrivalQuickReplies": [dict(item) for item in DEFAULT_ARRIVAL_QUICK_REPLIES],
+        "configVersion": 1,
+    }
+
+
+def _normalize_arrival_quick_replies(raw: Any) -> List[Dict[str, Any]]:
+    """Normalize arrivalQuickReplies to 6 canonical slots, falling back per-slot on corrupt entries."""
+    slots: Dict[int, Dict[str, Any]] = {
+        item["slot"]: dict(item) for item in DEFAULT_ARRIVAL_QUICK_REPLIES
+    }
+    if isinstance(raw, list):
+        for idx, entry in enumerate(raw):
+            if not isinstance(entry, dict):
+                continue
+            raw_slot = entry.get("slot", idx)
+            if isinstance(raw_slot, bool) or not isinstance(raw_slot, int) or not (0 <= raw_slot < 6):
+                continue
+            raw_label = entry.get("label")
+            raw_message = entry.get("message")
+            if not isinstance(raw_label, str) or not isinstance(raw_message, str):
+                continue
+            label = raw_label.strip()
+            message = raw_message.strip()
+            if not label or len(label) > 20 or not message or len(message) > 2000:
+                continue
+            slots[raw_slot] = {"slot": raw_slot, "label": label, "message": message}
+    return [dict(slots[i]) for i in range(6)]
+
+
+def _clean_string_list(values: Any, *, max_items: int = 50) -> List[str]:
+    if not isinstance(values, list):
+        return []
+    seen: Dict[str, None] = {}
+    for item in values:
+        text = str(item or "").strip()
+        if text and text not in seen:
+            seen[text] = None
+            if len(seen) >= max_items:
+                break
+    return list(seen.keys())
+
+
+def load_employee_app_config() -> Dict[str, Any]:
+    """Load employee app, arrival window, and WebRTC configuration with safe defaults."""
+    cfg = _default_employee_config()
+    path = _resolve_employee_config_path()
+    legacy_path = os.path.join(os.path.dirname(path), "employee_app.json")
+    read_path = path if os.path.exists(path) else (legacy_path if os.path.exists(legacy_path) else "")
+    if read_path:
+        try:
+            with open(read_path, "r", encoding="utf-8") as handle:
+                saved = json.load(handle)
+            if isinstance(saved, dict):
+                cfg.update(saved)
+        except Exception as exc:
+            logger.warning("Could not read employee app config (%s): %s", read_path, type(exc).__name__)
+
+    cfg["employeeUsername"] = str(cfg.get("employeeUsername") or "employee").strip() or "employee"
+    cfg["employeePasswordHash"] = str(cfg.get("employeePasswordHash") or "").strip()
+    cfg["employeeEnabled"] = bool(cfg.get("employeeEnabled", False) and cfg["employeePasswordHash"])
+    cfg["authEpoch"] = max(1, int(cfg.get("authEpoch") or 1))
+    cfg["arrivalWindowBeforeMinutes"] = max(0, min(240, int(cfg.get("arrivalWindowBeforeMinutes", 30))))
+    cfg["arrivalWindowAfterMinutes"] = max(0, min(240, int(cfg.get("arrivalWindowAfterMinutes", 30))))
+    cfg["clientManageCutoffMinutes"] = max(0, min(1440, int(cfg.get("clientManageCutoffMinutes", 0))))
+    cfg["arrivalTriggerSmsNumbers"] = _clean_string_list(cfg.get("arrivalTriggerSmsNumbers"))
+    cfg["arrivalTriggerSmsKeywords"] = _clean_string_list(cfg.get("arrivalTriggerSmsKeywords"))
+    cfg["newBookingChimeCount"] = max(1, min(10, int(cfg.get("newBookingChimeCount", 2))))
+    cfg["voiceCallEnabled"] = bool(cfg.get("voiceCallEnabled", True))
+    cfg["arrivalChatEnabled"] = bool(cfg.get("arrivalChatEnabled", True))
+    cfg["allowCallBeforeCheckin"] = False
+    cfg["requireCheckinForChatAndCall"] = True
+    cfg["webrtcStunUrls"] = _clean_string_list(cfg.get("webrtcStunUrls", DEFAULT_STUN_URLS), max_items=20)
+    cfg["webrtcTurnUrls"] = _clean_string_list(cfg.get("webrtcTurnUrls", []), max_items=20)
+    cfg["webrtcTurnUsername"] = str(cfg.get("webrtcTurnUsername") or "").strip()
+    cfg["webrtcTurnPassword"] = str(cfg.get("webrtcTurnPassword") or "").strip()
+    cfg["webrtcForceRelay"] = bool(cfg.get("webrtcForceRelay", False))
+    cfg["arrivalAddress"] = str(cfg.get("arrivalAddress") or "").strip()[:500]
+    cfg["arrivalParkingInstructions"] = str(cfg.get("arrivalParkingInstructions") or "").strip()[:2000]
+    raw_maps_url = str(cfg.get("arrivalGoogleMapsUrl") or "").strip()[:2000]
+    if raw_maps_url:
+        parsed_maps = urlparse(raw_maps_url)
+        if parsed_maps.scheme not in ("http", "https") or not parsed_maps.netloc:
+            raw_maps_url = ""
+    cfg["arrivalGoogleMapsUrl"] = raw_maps_url
+    raw_welcome = cfg.get("arrivalWelcomeMessage")
+    if raw_welcome is None:
+        cfg["arrivalWelcomeMessage"] = _default_employee_config()["arrivalWelcomeMessage"]
+    else:
+        cfg["arrivalWelcomeMessage"] = str(raw_welcome).strip()[:1000]
+    cfg["arrivalQuickReplies"] = _normalize_arrival_quick_replies(cfg.get("arrivalQuickReplies"))
+    cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
+    return cfg
+
+
+def public_employee_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Admin-safe view of employee app settings (never exposes password or hash)."""
+    resolved = cfg if cfg is not None else load_employee_app_config()
+    return {
+        "employeeEnabled": bool(resolved["employeeEnabled"] and resolved["employeePasswordHash"]),
+        "employeeUsername": resolved["employeeUsername"],
+        "hasEmployeePassword": bool(resolved["employeePasswordHash"]),
+        "arrivalWindowBeforeMinutes": resolved["arrivalWindowBeforeMinutes"],
+        "arrivalWindowAfterMinutes": resolved["arrivalWindowAfterMinutes"],
+        "clientManageCutoffMinutes": resolved["clientManageCutoffMinutes"],
+        "arrivalTriggerSmsNumbers": list(resolved["arrivalTriggerSmsNumbers"]),
+        "arrivalTriggerSmsKeywords": list(resolved["arrivalTriggerSmsKeywords"]),
+        "newBookingChimeCount": resolved["newBookingChimeCount"],
+        "voiceCallEnabled": bool(resolved["voiceCallEnabled"]),
+        "arrivalChatEnabled": bool(resolved["arrivalChatEnabled"]),
+        "allowCallBeforeCheckin": False,
+        "requireCheckinForChatAndCall": True,
+        "webrtcStunUrls": list(resolved["webrtcStunUrls"]),
+        "webrtcTurnUrls": list(resolved["webrtcTurnUrls"]),
+        "webrtcTurnUsername": resolved["webrtcTurnUsername"],
+        "hasWebrtcTurnPassword": bool(resolved["webrtcTurnPassword"]),
+        "webrtcForceRelay": bool(resolved["webrtcForceRelay"]),
+        "arrivalAddress": resolved["arrivalAddress"],
+        "arrivalParkingInstructions": resolved["arrivalParkingInstructions"],
+        "arrivalGoogleMapsUrl": resolved["arrivalGoogleMapsUrl"],
+        "arrivalWelcomeMessage": resolved["arrivalWelcomeMessage"],
+        "arrivalQuickReplies": [dict(item) for item in resolved["arrivalQuickReplies"]],
+        "configVersion": resolved["configVersion"],
+    }
+
+
+def save_employee_app_config(
+    updates: Dict[str, Any],
+    *,
+    auth_password: Optional[str] = None,
+    auth_username: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate and atomically persist employee app settings, rotating authEpoch on credential changes."""
+    eff_admin_pw = auth_password if auth_password is not None else _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    eff_admin_user = auth_username if auth_username is not None else _dyn("AUTH_USERNAME", AUTH_USERNAME)
+
+    with _employee_config_lock:
+        current = load_employee_app_config()
+        desired_enabled = bool(updates.get("employeeEnabled", current["employeeEnabled"]))
+        if desired_enabled and not eff_admin_pw:
+            raise PermissionError("Configure an admin APP_PASSWORD before enabling employee login.")
+
+        desired_username = str(updates.get("employeeUsername") or current["employeeUsername"]).strip()
+        if not desired_username:
+            raise ValueError("Employee username is required.")
+        if eff_admin_user and desired_username == eff_admin_user:
+            raise ValueError("Employee username must be distinct from the admin username.")
+
+        supplied_password = str(updates.get("employeePassword") or "").strip()
+        password_hash = current["employeePasswordHash"]
+        password_changed = False
+        if supplied_password:
+            if len(supplied_password) < 6:
+                raise ValueError("Employee password must be at least 6 characters.")
+            password_hash = hash_employee_password(supplied_password)
+            password_changed = True
+
+        if desired_enabled and not password_hash:
+            raise ValueError("Set an employee password before enabling employee login.")
+
+        stun_urls = _clean_string_list(updates.get("webrtcStunUrls", current["webrtcStunUrls"]), max_items=20)
+        for url in stun_urls:
+            if not url.lower().startswith(("stun:", "stuns:")):
+                raise ValueError(f"Invalid STUN URL '{url}'. Must start with stun: or stuns:.")
+
+        turn_urls = _clean_string_list(updates.get("webrtcTurnUrls", current["webrtcTurnUrls"]), max_items=20)
+        for url in turn_urls:
+            if not url.lower().startswith(("turn:", "turns:")):
+                raise ValueError(f"Invalid TURN URL '{url}'. Must start with turn: or turns:.")
+
+        turn_password = current["webrtcTurnPassword"]
+        if updates.get("clearWebrtcTurnPassword"):
+            turn_password = ""
+        elif updates.get("webrtcTurnPassword"):
+            turn_password = str(updates["webrtcTurnPassword"]).strip()
+
+        arrival_address = (
+            current["arrivalAddress"]
+            if updates.get("arrivalAddress") is None
+            else str(updates.get("arrivalAddress") or "").strip()[:500]
+        )
+        arrival_parking = (
+            current["arrivalParkingInstructions"]
+            if updates.get("arrivalParkingInstructions") is None
+            else str(updates.get("arrivalParkingInstructions") or "").strip()[:2000]
+        )
+        if updates.get("arrivalGoogleMapsUrl") is None:
+            arrival_maps_url = current["arrivalGoogleMapsUrl"]
+        else:
+            arrival_maps_url = str(updates.get("arrivalGoogleMapsUrl") or "").strip()[:2000]
+            if arrival_maps_url:
+                parsed_maps = urlparse(arrival_maps_url)
+                if parsed_maps.scheme not in ("http", "https") or not parsed_maps.netloc:
+                    raise ValueError("arrivalGoogleMapsUrl must be a valid http:// or https:// URL.")
+        arrival_welcome = (
+            current["arrivalWelcomeMessage"]
+            if updates.get("arrivalWelcomeMessage") is None
+            else str(updates.get("arrivalWelcomeMessage") or "").strip()[:1000]
+        )
+
+        next_epoch = int(current.get("authEpoch") or 1)
+        if (
+            password_changed
+            or desired_username != current["employeeUsername"]
+            or (current["employeeEnabled"] and not desired_enabled)
+        ):
+            next_epoch += 1
+
+        next_version = int(current.get("configVersion") or 1) + 1
+        saved_payload: Dict[str, Any] = {
+            "employeeEnabled": desired_enabled,
+            "employeeUsername": desired_username,
+            "employeePasswordHash": password_hash,
+            "authEpoch": next_epoch,
+            "arrivalWindowBeforeMinutes": max(0, min(240, int(updates.get("arrivalWindowBeforeMinutes", current["arrivalWindowBeforeMinutes"])))),
+            "arrivalWindowAfterMinutes": max(0, min(240, int(updates.get("arrivalWindowAfterMinutes", current["arrivalWindowAfterMinutes"])))),
+            "clientManageCutoffMinutes": max(0, min(1440, int(updates.get("clientManageCutoffMinutes", current["clientManageCutoffMinutes"])))),
+            "arrivalTriggerSmsNumbers": _clean_string_list(updates.get("arrivalTriggerSmsNumbers", current["arrivalTriggerSmsNumbers"])),
+            "arrivalTriggerSmsKeywords": _clean_string_list(updates.get("arrivalTriggerSmsKeywords", current["arrivalTriggerSmsKeywords"])),
+            "newBookingChimeCount": max(1, min(10, int(updates.get("newBookingChimeCount", current["newBookingChimeCount"])))),
+            "voiceCallEnabled": bool(updates.get("voiceCallEnabled", current["voiceCallEnabled"])),
+            "arrivalChatEnabled": bool(
+                current["arrivalChatEnabled"]
+                if updates.get("arrivalChatEnabled") is None
+                else updates.get("arrivalChatEnabled")
+            ),
+            "allowCallBeforeCheckin": False,
+            "requireCheckinForChatAndCall": True,
+            "webrtcStunUrls": stun_urls,
+            "webrtcTurnUrls": turn_urls,
+            "webrtcTurnUsername": str(updates.get("webrtcTurnUsername", current["webrtcTurnUsername"]) or "").strip(),
+            "webrtcTurnPassword": turn_password,
+            "webrtcForceRelay": bool(updates.get("webrtcForceRelay", current["webrtcForceRelay"])),
+            "arrivalAddress": arrival_address,
+            "arrivalParkingInstructions": arrival_parking,
+            "arrivalGoogleMapsUrl": arrival_maps_url,
+            "arrivalWelcomeMessage": arrival_welcome,
+            "arrivalQuickReplies": [dict(item) for item in current["arrivalQuickReplies"]],
+            "configVersion": next_version,
+        }
+
+        path = _resolve_employee_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(saved_payload, handle, indent=2)
+        os.replace(tmp_path, path)
+
+    publish_employee_event(
+        event_type="config_updated",
+        alert_id=None,
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "App Configuration Updated",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "configVersion": saved_payload["configVersion"],
+            "frontendBuildId": compute_frontend_build_id(),
+        },
+    )
+    return load_employee_app_config()
+
+
+def save_arrival_quick_replies(items: Any) -> List[Dict[str, Any]]:
+    """Validate and atomically persist the 6 arrival quick-reply slots without touching other config fields."""
+    if not isinstance(items, list) or len(items) != 6:
+        raise ValueError("arrivalQuickReplies must be a list of exactly 6 items.")
+
+    slots: Dict[int, Dict[str, Any]] = {}
+    for idx, entry in enumerate(items):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Quick reply at index {idx} must be an object.")
+        raw_slot = entry.get("slot", idx)
+        if isinstance(raw_slot, bool) or not isinstance(raw_slot, int) or not (0 <= raw_slot < 6):
+            raise ValueError(f"Quick reply slot must be an integer between 0 and 5 (got {raw_slot!r}).")
+        if raw_slot in slots:
+            raise ValueError(f"Duplicate quick reply slot {raw_slot}.")
+
+        raw_label = entry.get("label")
+        raw_message = entry.get("message")
+        if not isinstance(raw_label, str) or not isinstance(raw_message, str):
+            raise ValueError(f"Quick reply slot {raw_slot} requires string label and message.")
+        label = raw_label.strip()
+        message = raw_message.strip()
+        if not label:
+            raise ValueError(f"Quick reply slot {raw_slot} label cannot be empty.")
+        if len(label) > 20:
+            raise ValueError(f"Quick reply slot {raw_slot} label must be 20 characters or fewer.")
+        if not message:
+            raise ValueError(f"Quick reply slot {raw_slot} message cannot be empty.")
+        if len(message) > 2000:
+            raise ValueError(f"Quick reply slot {raw_slot} message must be 2000 characters or fewer.")
+
+        slots[raw_slot] = {"slot": raw_slot, "label": label, "message": message}
+
+    normalized = [dict(slots[i]) for i in range(6)]
+
+    with _employee_config_lock:
+        current = load_employee_app_config()
+        next_version = int(current.get("configVersion") or 1) + 1
+        saved_payload = dict(current)
+        saved_payload["arrivalQuickReplies"] = normalized
+        saved_payload["configVersion"] = next_version
+
+        path = _resolve_employee_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(saved_payload, handle, indent=2)
+        os.replace(tmp_path, path)
+
+    return [dict(item) for item in load_employee_app_config()["arrivalQuickReplies"]]
+
+
+def build_webrtc_ice_servers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Build standard RTCIceServer entries from saved STUN and TURN settings."""
+    resolved = cfg if cfg is not None else load_employee_app_config()
+    servers: List[Dict[str, Any]] = []
+    stun_urls = list(resolved.get("webrtcStunUrls") or [])
+    if stun_urls:
+        servers.append({"urls": stun_urls})
+    turn_urls = list(resolved.get("webrtcTurnUrls") or [])
+    if turn_urls:
+        turn_entry: Dict[str, Any] = {"urls": turn_urls}
+        if resolved.get("webrtcTurnUsername"):
+            turn_entry["username"] = resolved["webrtcTurnUsername"]
+        if resolved.get("webrtcTurnPassword"):
+            turn_entry["credential"] = resolved["webrtcTurnPassword"]
+        servers.append(turn_entry)
+    return servers
+
+
+def compute_frontend_build_id() -> str:
+    """Compute a deterministic hash of frontend/dist/index.html for hot-reload detection."""
+    base_dir = _dyn("BASE_DIR", BASE_DIR)
+    index_path = os.path.abspath(os.path.join(str(base_dir), "..", "frontend", "dist", "index.html"))
+    if not os.path.isfile(index_path):
+        return "dev"
+    try:
+        with open(index_path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()[:16]
+    except OSError:
+        return "dev"
+
+
+def build_employee_app_config_response() -> Dict[str, Any]:
+    """Return runtime bootstrap configuration for the install-once Android shell and WebView."""
+    cfg = load_employee_app_config()
+    return {
+        "configVersion": cfg["configVersion"],
+        "frontendBuildId": compute_frontend_build_id(),
+        "arrivalTriggerSmsNumbers": list(cfg["arrivalTriggerSmsNumbers"]),
+        "arrivalTriggerSmsKeywords": list(cfg["arrivalTriggerSmsKeywords"]),
+        "newBookingChimeCount": cfg["newBookingChimeCount"],
+        "arrivalWindowBeforeMinutes": cfg["arrivalWindowBeforeMinutes"],
+        "arrivalWindowAfterMinutes": cfg["arrivalWindowAfterMinutes"],
+        "voiceCallEnabled": bool(cfg["voiceCallEnabled"]),
+        "arrivalChatEnabled": bool(cfg["arrivalChatEnabled"]),
+        "allowCallBeforeCheckin": False,
+        "requireCheckinForChatAndCall": True,
+        "webrtcIceServers": build_webrtc_ice_servers(cfg),
+        "webrtcForceRelay": bool(cfg["webrtcForceRelay"]),
+        "arrivalQuickReplies": [dict(item) for item in cfg["arrivalQuickReplies"]],
+        "defaultStartPath": "/bookings",
+    }
+
+
+def _pulse_employee_sse_waiters() -> None:
+    """Wake all active SSE stream tasks across threads safely."""
+    try:
+        running_loop = asyncio.get_running_loop()
+        EMPLOYEE_EVENT_WAKEUP.set()
+    except RuntimeError:
+        running_loop = None
+
+    with _employee_sse_lock:
+        waiters: List[Tuple[Any, Any]] = list(_employee_sse_waiters)
+
+    for loop, waiter in waiters:
+        try:
+            if loop is running_loop:
+                waiter.set()
+            elif not loop.is_closed():
+                loop.call_soon_threadsafe(waiter.set)
+        except Exception:
+            pass
+
+
+def publish_employee_event(
+    event_type: str,
+    payload: Dict[str, Any],
+    alert_id: Optional[str] = None,
+) -> Optional[int]:
+    """Persist a phone-scrubbed declarative event to employee_app_events and wake SSE listeners."""
+    now = datetime.utcnow()
+    scrubbed_payload = sanitize_employee_payload(dict(payload or {}))
+    scrubbed_alert_id = redact_phone_numbers(alert_id) if alert_id else None
+    serialized = json.dumps(scrubbed_payload, ensure_ascii=False, separators=(",", ":"))
+    try:
+        with db_session() as db:
+            row = EmployeeAppEvent(
+                event_type=str(event_type),
+                alert_id=scrubbed_alert_id,
+                payload_json=serialized,
+                created_at=now,
+            )
+            db.add(row)
+            db.commit()
+            event_id = int(row.id)
+        _pulse_employee_sse_waiters()
+        return event_id
+    except Exception as exc:
+        logger.warning("Failed to publish employee SSE event (%s): %s", event_type, type(exc).__name__)
+        return None
+
+
+def prune_old_employee_events(retention_days: int = EMPLOYEE_EVENT_RETENTION_DAYS) -> int:
+    """Delete EmployeeAppEvent rows older than retention_days using a short-lived session."""
+    cutoff = datetime.utcnow() - timedelta(days=max(1, retention_days))
+    try:
+        with db_session() as db:
+            deleted = (
+                db.query(EmployeeAppEvent)
+                .filter(EmployeeAppEvent.created_at < cutoff)
+                .delete(synchronize_session=False)
+            )
+            db.commit()
+            return int(deleted or 0)
+    except Exception as exc:
+        logger.debug("Could not prune old employee events: %s", type(exc).__name__)
+        return 0
+
+
+def _serialize_event_row(row: EmployeeAppEvent) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(row.payload_json or "{}")
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except (TypeError, ValueError):
+        parsed = {}
+    sanitized = sanitize_employee_payload(parsed)
+    return {
+        "eventId": int(row.id),
+        "eventType": row.event_type,
+        "alertId": row.alert_id,
+        "createdAt": row.created_at.isoformat() + "Z",
+        **sanitized,
+    }
+
+
+def fetch_employee_events_since(cursor: int, limit: int = 100) -> List[Dict[str, Any]]:
+    """Fetch committed EmployeeAppEvent rows strictly after cursor using a short-lived DB session."""
+    with db_session() as db:
+        rows = (
+            db.query(EmployeeAppEvent)
+            .filter(EmployeeAppEvent.id > int(cursor))
+            .order_by(EmployeeAppEvent.id.asc())
+            .limit(max(1, min(500, int(limit))))
+            .all()
+        )
+        return [_serialize_event_row(row) for row in rows]
+
+
+def _booking_display_label(summary: Optional[str]) -> str:
+    cleaned = re.sub(r"\s*\((?:Tori|Anonymous)\)\s*$", "", str(summary or "Appointment"), flags=re.IGNORECASE).strip()
+    return redact_phone_numbers(cleaned or "Appointment")
+
+
+def _format_hobart_short_time(dt: Optional[datetime]) -> str:
+    if not dt:
+        return ""
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    aware = dt.replace(tzinfo=tz_hobart) if dt.tzinfo is None else dt.astimezone(tz_hobart)
+    return aware.strftime("%a %d %b, %I:%M %p")
+
+
+def build_employee_active_snapshot() -> Dict[str, Any]:
+    """Return unacknowledged active arrivals, ringing incoming calls, and current max event ID."""
+    prune_old_employee_events()
+    now_utc = datetime.utcnow()
+    call_cutoff = now_utc - timedelta(seconds=CALL_RING_TIMEOUT_SECONDS)
+
+    with db_session() as db:
+        latest_row = db.query(EmployeeAppEvent.id).order_by(EmployeeAppEvent.id.desc()).first()
+        latest_event_id = int(latest_row[0]) if latest_row else 0
+
+        active_sessions = (
+            db.query(ArrivalSession)
+            .filter(
+                ArrivalSession.status == "active",
+                ArrivalSession.acknowledged_at.is_(None),
+                ArrivalSession.expires_at > now_utc,
+            )
+            .order_by(ArrivalSession.activated_at.asc())
+            .limit(50)
+            .all()
+        )
+        active_arrivals: List[Dict[str, Any]] = []
+        for sess in active_sessions:
+            booking = db.query(CalendarEvent).filter(CalendarEvent.id == sess.booking_id).first()
+            label = _booking_display_label(booking.summary if booking else "Appointment")
+            slot_str = _format_hobart_short_time(booking.start_time if booking else None)
+            body_lines = [line for line in (label, slot_str or "Customer is waiting.") if line]
+            active_arrivals.append({
+                "alertId": f"arrival:{sess.id}",
+                "category": "customer_arrival",
+                "behavior": "continuous_until_ack",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": True,
+                "title": "Customer Has Arrived",
+                "bodyLines": body_lines,
+                "ackEndpoint": f"/api/arrival/admin/sessions/{sess.id}/acknowledge",
+                "deepLinkPath": f"/arrivals?session={sess.id}",
+                "sessionId": sess.id,
+                "bookingId": sess.booking_id,
+            })
+
+        ringing_calls = (
+            db.query(ArrivalCallSession)
+            .filter(
+                ArrivalCallSession.caller == "client",
+                ArrivalCallSession.status == "ringing",
+                ArrivalCallSession.created_at > call_cutoff,
+            )
+            .order_by(ArrivalCallSession.created_at.asc())
+            .limit(20)
+            .all()
+        )
+        active_calls: List[Dict[str, Any]] = []
+        for call in ringing_calls:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == call.arrival_session_id).first()
+            if not sess or sess.expires_at <= now_utc or sess.status == "closed":
+                continue
+            booking = db.query(CalendarEvent).filter(CalendarEvent.id == sess.booking_id).first()
+            label = _booking_display_label(booking.summary if booking else "Appointment")
+            active_calls.append({
+                "alertId": f"call:{call.id}",
+                "category": "incoming_call",
+                "behavior": "continuous_until_ack",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": True,
+                "title": "Incoming Customer Call",
+                "bodyLines": [label, "Tap to answer voice call in app"],
+                "ackEndpoint": None,
+                "deepLinkPath": f"/arrivals?session={sess.id}&call={call.id}",
+                "sessionId": sess.id,
+                "callId": call.id,
+            })
+
+    cfg = load_employee_app_config()
+    return {
+        "latestEventId": latest_event_id,
+        "configVersion": cfg["configVersion"],
+        "frontendBuildId": compute_frontend_build_id(),
+        "activeArrivals": active_arrivals,
+        "activeCalls": active_calls,
+    }
+
+
+def _format_sse_frame(event_type: str, data: Dict[str, Any], event_id: Optional[int] = None) -> str:
+    lines: List[str] = []
+    if event_id is not None:
+        lines.append(f"id: {int(event_id)}")
+    lines.append(f"event: {event_type}")
+    lines.append(f"data: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}")
+    lines.append("")
+    lines.append("")
+    return "\n".join(lines)
+
+
+async def stream_employee_events(
+    request: Any,
+    last_event_id: int = 0,
+    stream_timeout_seconds: Optional[float] = None,
+) -> AsyncGenerator[str, None]:
+    """Pool-safe async SSE generator that never holds a DB connection across awaits."""
+    loop = asyncio.get_running_loop()
+    waiter = asyncio.Event()
+    waiter_entry = (loop, waiter)
+    with _employee_sse_lock:
+        _employee_sse_waiters.add(waiter_entry)
+
+    started_monotonic = time.monotonic()
+    last_emit_monotonic = started_monotonic
+    last_prune_monotonic = started_monotonic
+
+    try:
+        snapshot = await asyncio.to_thread(build_employee_active_snapshot)
+        cursor = int(last_event_id) if int(last_event_id) > 0 else int(snapshot["latestEventId"])
+        yield _format_sse_frame("snapshot", snapshot, event_id=cursor if cursor > 0 else None)
+        last_emit_monotonic = time.monotonic()
+
+        while True:
+            if request is not None and hasattr(request, "is_disconnected"):
+                if await request.is_disconnected():
+                    break
+
+            events = await asyncio.to_thread(fetch_employee_events_since, cursor)
+            for item in events:
+                cursor = max(cursor, int(item["eventId"]))
+                yield _format_sse_frame(str(item["eventType"]), item, event_id=cursor)
+                last_emit_monotonic = time.monotonic()
+
+            now_mono = time.monotonic()
+            if stream_timeout_seconds is not None and (now_mono - started_monotonic) >= stream_timeout_seconds:
+                break
+
+            if (now_mono - last_emit_monotonic) >= SSE_KEEPALIVE_INTERVAL_SECONDS:
+                yield ": keepalive\n\n"
+                last_emit_monotonic = time.monotonic()
+
+            if (now_mono - last_prune_monotonic) >= 3600.0:
+                await asyncio.to_thread(prune_old_employee_events)
+                last_prune_monotonic = time.monotonic()
+
+            wait_budget = SSE_POLL_FALLBACK_SECONDS
+            if stream_timeout_seconds is not None:
+                remaining = stream_timeout_seconds - (time.monotonic() - started_monotonic)
+                if remaining <= 0:
+                    break
+                wait_budget = min(wait_budget, max(0.01, remaining))
+
+            waiter.clear()
+            try:
+                await asyncio.wait_for(waiter.wait(), timeout=wait_budget)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        with _employee_sse_lock:
+            _employee_sse_waiters.discard(waiter_entry)
+
+
+__all__ = [
+    "EMPLOYEE_EVENT_RETENTION_DAYS",
+    "SSE_KEEPALIVE_INTERVAL_SECONDS",
+    "CALL_RING_TIMEOUT_SECONDS",
+    "DEFAULT_STUN_URLS",
+    "DEFAULT_ARRIVAL_QUICK_REPLIES",
+    "redact_phone_numbers",
+    "sanitize_employee_payload",
+    "hash_employee_password",
+    "verify_employee_password",
+    "load_employee_app_config",
+    "public_employee_settings_view",
+    "save_employee_app_config",
+    "save_arrival_quick_replies",
+    "build_webrtc_ice_servers",
+    "compute_frontend_build_id",
+    "build_employee_app_config_response",
+    "publish_employee_event",
+    "prune_old_employee_events",
+    "fetch_employee_events_since",
+    "build_employee_active_snapshot",
+    "stream_employee_events",
+]

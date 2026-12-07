@@ -3,6 +3,7 @@ import {
   getServices,
   getFreeBusy,
   createBooking,
+  getProviderAvatarUrl,
   Service,
   FreeBusySlot
 } from './api';
@@ -209,6 +210,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
   // Misc
   const [confirmationSms, setConfirmationSms] = useState('');
   const [confirmationWarning, setConfirmationWarning] = useState('');
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [nowTime, setNowTime] = useState(getMelbourneTime());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -910,11 +912,18 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
                   <div className="absolute inset-0 rounded-full bg-[#7a0b2e]/10 animate-ping" style={{ animationDuration: '3s' }}></div>
                   {/* Avatar image container */}
                   <div className="booking-crimson-outline relative size-20 overflow-hidden rounded-full shadow-md">
-                    <img
-                      src="/tori_avatar.jpg"
-                      alt="Tori"
-                      className="size-full object-cover"
-                    />
+                    {avatarLoadFailed ? (
+                      <div className="flex size-full items-center justify-center bg-[#7a0b2e] text-2xl font-bold text-white">
+                        T
+                      </div>
+                    ) : (
+                      <img
+                        src={getProviderAvatarUrl()}
+                        alt="Tori"
+                        onError={() => setAvatarLoadFailed(true)}
+                        className="size-full object-cover"
+                      />
+                    )}
                   </div>
                   
                   {/* Online/Verified badge */}
@@ -925,7 +934,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
 
                 <div>
                   <h2 className="text-balance mb-1 text-lg font-bold text-[#d2143a]">Booking Confirmed!</h2>
-                  <p className="text-pretty max-w-[280px] text-[11px] font-semibold leading-relaxed text-slate-300">
+                  <p className="text-pretty max-w-[320px] text-[13px] font-semibold leading-relaxed text-slate-300">
                     <span className="font-extrabold text-white">{name}</span>, your booking with <span className="font-extrabold text-white">{PROVIDER_NAMES[providerKey]}</span> on <span className="font-extrabold text-white">{selectedSlot ? formatConfirmDate(selectedSlot.startTime) : ''}</span> is confirmed!<br /><br />
                     {confirmationWarning ? 'Your booking is saved. Please message me directly for the address details.' : "You'll receive a confirmation SMS with the address details shortly."}
                   </p>
@@ -939,18 +948,27 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
 
                 {/* SMS preview card */}
                 {confirmationSms && (
-                  <div className="booking-crimson-outline flex w-full max-w-[300px] flex-col gap-2.5 rounded-2xl bg-[#0e0f1a] p-3.5 shadow-lg">
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-gray-400 border-b border-gray-800 pb-2">
+                  <div className="booking-crimson-outline flex w-full max-w-[340px] flex-col gap-2.5 rounded-2xl bg-[#0e0f1a] p-3.5 shadow-lg">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-400 border-b border-gray-800 pb-2">
                       <svg className="w-3.5 h-3.5 text-[#7a0b2e]" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M17 2H7C5.9 2 5 2.9 5 4v16l7-3 7 3V4c0-1.1-.9-2-2-2z"/>
                       </svg>
                       <span>Messages · Just now</span>
                     </div>
                     <div className="flex gap-2 items-start">
-                      <div className="w-6 h-6 rounded-full bg-[#7a0b2e] flex items-center justify-center text-[9px] font-bold text-white shrink-0">
-                        T
-                      </div>
-                      <div className="bg-[#1c1e2e] text-gray-200 text-[9px] p-2.5 rounded-xl rounded-tl-none border border-gray-800 leading-relaxed whitespace-pre-line font-medium max-w-[85%]">
+                      {avatarLoadFailed ? (
+                        <div className="w-6 h-6 rounded-full bg-[#7a0b2e] flex items-center justify-center text-[10px] font-bold text-white shrink-0">
+                          T
+                        </div>
+                      ) : (
+                        <img
+                          src={getProviderAvatarUrl()}
+                          alt="Tori"
+                          onError={() => setAvatarLoadFailed(true)}
+                          className="w-6 h-6 rounded-full object-cover shrink-0 border border-white/10"
+                        />
+                      )}
+                      <div className="bg-[#1c1e2e] text-gray-200 text-xs sm:text-[13px] text-left break-words min-w-0 flex-1 p-2.5 rounded-xl rounded-tl-none border border-gray-800 leading-relaxed whitespace-pre-line font-medium">
                         {confirmationSms}
                       </div>
                     </div>

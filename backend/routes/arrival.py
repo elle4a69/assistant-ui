@@ -1,22 +1,55 @@
-"""Customer arrival and session routes."""
+"""Customer arrival, self-service booking management, SMS tunnel, and WebRTC signaling routes."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 import json
+import os
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote_plus
 import uuid
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 try:
+    from backend.core.config import AUTH_COOKIE_NAME, BOOKING_REMINDER_LOCK, DAY_NAMES
     from backend.core.database import get_db
-    from backend.core.clients import mobilemessage_service, get_line_profile, canonical_phone_number
-    from backend.core.utils import format_dt
-    from backend.models.domain import ArrivalSession, ArrivalChatMessage, Thread, ThreadEvent, Message
-    from backend.schemas.domain import ArrivalInviteInput, ArrivalActivateInput, ArrivalMessageInput
+    from backend.core.clients import (
+        calendar_service,
+        canonical_phone_number,
+        get_line_profile,
+        mobilemessage_service,
+    )
+    from backend.core.state import (
+        CALENDAR_MUTATION_LOCK,
+        OUTBOUND_SMS_SEND_LOCK,
+        WEBRTC_SIGNAL_LOCK,
+    )
+    from backend.core.utils import _dyn, format_dt
+    from backend.models.domain import (
+        ArrivalCallSession,
+        ArrivalChatMessage,
+        ArrivalSession,
+        CalendarEvent,
+        Message,
+        Thread,
+        ThreadEvent,
+    )
+    from backend.schemas.domain import (
+        ArrivalActivateInput,
+        ArrivalInviteInput,
+        ArrivalMessageInput,
+        ArrivalRescheduleInput,
+        ArrivalTokenInput,
+        WebRtcIceInput,
+        WebRtcSignalAnswerInput,
+        WebRtcSignalOfferInput,
+    )
     from backend.services.arrival_service import (
+        CLIENT_ONLINE_THRESHOLD_SECONDS,
         _arrival_booking,
         _arrival_messages,
         _arrival_payload,
@@ -24,21 +57,84 @@ try:
         _bind_legacy_arrival_session,
         _hash_arrival_token,
         _issue_arrival_invite,
+        _parse_summary_parts,
         _prepare_active_arrival_session,
         _record_arrival_link_thread_event,
         _require_arrival_client,
+        close_open_calls_for_session,
+        compute_arrival_window_info,
+        emit_arrival_alarm_event,
+        emit_arrival_message_burst_event,
+        emit_arrival_silence_event,
+        ensure_arrival_invite_token,
+        ensure_session_for_booking,
+        expire_stale_arrival_calls,
+        format_hobart_iso,
+        get_active_arrival_call,
+        hobart_naive_to_utc_naive,
+        is_session_superseded,
+        sanitized_client_booking_view,
         send_arrival_clear_notifications,
         send_arrival_push_notifications,
+        serialize_arrival_call,
     )
-    from backend.services.auth_service import _valid_admin_session
-    from backend.core.config import AUTH_COOKIE_NAME
+    from backend.services.booking_service import (
+        _booking_reminder_parts,
+        _read_sent_booking_reminders,
+        _write_sent_booking_reminders,
+        booking_availability_error,
+        booking_notification_snapshot,
+        has_overlapping_other_booking,
+        load_availability_config,
+        load_working_hours,
+        parse_business_datetime,
+        queue_booking_notification,
+        subtract_busy_interval,
+    )
+    from backend.services.employee_service import (
+        build_webrtc_ice_servers,
+        compute_frontend_build_id,
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+        save_arrival_quick_replies,
+    )
 except ImportError:
+    from core.config import AUTH_COOKIE_NAME, BOOKING_REMINDER_LOCK, DAY_NAMES
     from core.database import get_db
-    from core.clients import mobilemessage_service, get_line_profile, canonical_phone_number
-    from core.utils import format_dt
-    from models.domain import ArrivalSession, ArrivalChatMessage, Thread, ThreadEvent, Message
-    from schemas.domain import ArrivalInviteInput, ArrivalActivateInput, ArrivalMessageInput
+    from core.clients import (
+        calendar_service,
+        canonical_phone_number,
+        get_line_profile,
+        mobilemessage_service,
+    )
+    from core.state import (
+        CALENDAR_MUTATION_LOCK,
+        OUTBOUND_SMS_SEND_LOCK,
+        WEBRTC_SIGNAL_LOCK,
+    )
+    from core.utils import _dyn, format_dt
+    from models.domain import (
+        ArrivalCallSession,
+        ArrivalChatMessage,
+        ArrivalSession,
+        CalendarEvent,
+        Message,
+        Thread,
+        ThreadEvent,
+    )
+    from schemas.domain import (
+        ArrivalActivateInput,
+        ArrivalInviteInput,
+        ArrivalMessageInput,
+        ArrivalRescheduleInput,
+        ArrivalTokenInput,
+        WebRtcIceInput,
+        WebRtcSignalAnswerInput,
+        WebRtcSignalOfferInput,
+    )
     from services.arrival_service import (
+        CLIENT_ONLINE_THRESHOLD_SECONDS,
         _arrival_booking,
         _arrival_messages,
         _arrival_payload,
@@ -46,17 +142,90 @@ except ImportError:
         _bind_legacy_arrival_session,
         _hash_arrival_token,
         _issue_arrival_invite,
+        _parse_summary_parts,
         _prepare_active_arrival_session,
         _record_arrival_link_thread_event,
         _require_arrival_client,
+        close_open_calls_for_session,
+        compute_arrival_window_info,
+        emit_arrival_alarm_event,
+        emit_arrival_message_burst_event,
+        emit_arrival_silence_event,
+        ensure_arrival_invite_token,
+        ensure_session_for_booking,
+        expire_stale_arrival_calls,
+        format_hobart_iso,
+        get_active_arrival_call,
+        hobart_naive_to_utc_naive,
+        is_session_superseded,
+        sanitized_client_booking_view,
         send_arrival_clear_notifications,
         send_arrival_push_notifications,
+        serialize_arrival_call,
     )
-    from services.auth_service import _valid_admin_session
-    from core.config import AUTH_COOKIE_NAME
-    from core.config import AUTH_COOKIE_NAME
+    from services.booking_service import (
+        _booking_reminder_parts,
+        _read_sent_booking_reminders,
+        _write_sent_booking_reminders,
+        booking_availability_error,
+        booking_notification_snapshot,
+        has_overlapping_other_booking,
+        load_availability_config,
+        load_working_hours,
+        parse_business_datetime,
+        queue_booking_notification,
+        subtract_busy_interval,
+    )
+    from services.employee_service import (
+        build_webrtc_ice_servers,
+        compute_frontend_build_id,
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+        save_arrival_quick_replies,
+    )
 
 router = APIRouter()
+
+
+def _viewer_role_from_request(request: Optional[Request]) -> str:
+    role = getattr(getattr(request, "state", None), "auth_role", None)
+    return "employee" if role == "employee" else "admin"
+
+
+def _find_session_by_token(db: Session, token: str) -> Optional[ArrivalSession]:
+    token_hash = _hash_arrival_token(token)
+    return (
+        db.query(ArrivalSession)
+        .filter(
+            or_(
+                ArrivalSession.invite_token_hash == token_hash,
+                ArrivalSession.client_token_hash == token_hash,
+            )
+        )
+        .first()
+    )
+
+
+def _clear_booking_reminder_marker(booking_id: str) -> None:
+    reminder_lock = _dyn("BOOKING_REMINDER_LOCK", BOOKING_REMINDER_LOCK)
+    with reminder_lock:
+        sent = _read_sent_booking_reminders()
+        if booking_id in sent:
+            sent.discard(booking_id)
+            _write_sent_booking_reminders(sent)
+
+
+def _resolve_session_customer_phone(db: Session, session: ArrivalSession) -> Optional[str]:
+    if session.thread_id:
+        thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+        if thread and thread.customer_phone:
+            return thread.customer_phone
+    booking = _arrival_booking(db, session.booking_id)
+    if booking and booking.customer_phone:
+        return booking.customer_phone
+    return None
+
 
 @router.post("/api/arrival/admin/bookings/{booking_id}/invite")
 def create_arrival_invite(
@@ -106,7 +275,7 @@ def create_arrival_invite(
         else:
             raise HTTPException(
                 status_code=422,
-                detail="Select the Tori or Anonymous SMS conversation before creating this arrival link.",
+                detail="Select the SMS conversation before creating this arrival link.",
             )
 
     try:
@@ -124,7 +293,41 @@ def create_arrival_invite(
         raise HTTPException(status_code=422, detail=str(exc))
     db.commit()
     link = _arrival_public_link(invite_token, str(request.base_url))
-    return {"session": _arrival_payload(db, session), "link": link}
+    return {"session": _arrival_payload(db, session, viewer_role="admin"), "link": link}
+
+
+@router.post("/api/arrival/admin/sessions/for-booking/{booking_id}")
+def get_or_create_booking_arrival_session(
+    booking_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Idempotently fetch or initialize an ArrivalSession without revoking existing SMS links."""
+    viewer = _viewer_role_from_request(request)
+    booking = _arrival_booking(db, booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+    if str(getattr(booking, "status", "") or "").casefold() in {"cancelled", "canceled"}:
+        raise HTTPException(status_code=409, detail="Cancelled bookings cannot open an arrival session.")
+
+    now = datetime.utcnow()
+    existing = (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.booking_id == booking.id,
+            ArrivalSession.status.in_(["invited", "active"]),
+            ArrivalSession.expires_at > now,
+        )
+        .order_by(ArrivalSession.created_at.desc())
+        .first()
+    )
+    if existing:
+        return {"session": _arrival_payload(db, existing, viewer_role=viewer), "created": False}
+
+    session = ensure_session_for_booking(db, booking)
+    db.commit()
+    db.refresh(session)
+    return {"session": _arrival_payload(db, session, viewer_role=viewer), "created": True}
 
 
 @router.post("/api/arrival/activate")
@@ -133,12 +336,14 @@ def activate_arrival(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    """Record arrival once while allowing the original link to be reopened."""
+    """Record arrival once inside the arrival window while allowing reopening."""
     now = datetime.utcnow()
-    invite_hash = _hash_arrival_token(payload.inviteToken)
-    candidate = db.query(ArrivalSession).filter(ArrivalSession.invite_token_hash == invite_hash).first()
-    if not candidate or candidate.expires_at <= now:
+    candidate = _find_session_by_token(db, payload.inviteToken)
+    if not candidate or candidate.expires_at <= now or is_session_superseded(db, candidate):
         raise HTTPException(status_code=410, detail="This arrival link has expired or is no longer valid.")
+
+    booking = _arrival_booking(db, candidate.booking_id)
+    win = compute_arrival_window_info(booking, candidate, now_utc=now)
 
     if candidate.status == "active" and candidate.activated_at:
         if not _prepare_active_arrival_session(db, candidate, now):
@@ -147,14 +352,19 @@ def activate_arrival(
                 status_code=409,
                 detail="This older arrival link is not safely tied to an SMS conversation. Please issue a new link.",
             )
+        candidate.client_last_seen_at = now
         db.commit()
         return {
             "alreadyActivated": True,
             "clientToken": payload.inviteToken,
-            "session": _arrival_payload(db, candidate),
+            "session": _arrival_payload(db, candidate, viewer_role="client"),
         }
-    if candidate.status != "invited":
+
+    if candidate.status != "invited" or win["windowState"] == "closed":
         raise HTTPException(status_code=410, detail="This arrival link is closed or no longer valid.")
+    if win["windowState"] == "expired":
+        raise HTTPException(status_code=410, detail="The check-in window for this appointment has passed.")
+
     if not _bind_legacy_arrival_session(db, candidate):
         db.rollback()
         raise HTTPException(
@@ -162,6 +372,7 @@ def activate_arrival(
             detail="This older arrival link is not safely tied to an SMS conversation. Please issue a new link.",
         )
 
+    token_hash = _hash_arrival_token(payload.inviteToken)
     next_alert_at = now + timedelta(seconds=60)
     updated = db.query(ArrivalSession).filter(
         ArrivalSession.id == candidate.id,
@@ -171,7 +382,8 @@ def activate_arrival(
         ArrivalSession.status: "active",
         ArrivalSession.activated_at: now,
         ArrivalSession.last_activity_at: now,
-        ArrivalSession.client_token_hash: invite_hash,
+        ArrivalSession.client_last_seen_at: now,
+        ArrivalSession.client_token_hash: candidate.client_token_hash or token_hash,
         ArrivalSession.acknowledged_at: None,
         ArrivalSession.last_alert_at: now,
         ArrivalSession.next_alert_at: next_alert_at,
@@ -184,70 +396,676 @@ def activate_arrival(
             return {
                 "alreadyActivated": True,
                 "clientToken": payload.inviteToken,
-                "session": _arrival_payload(db, current),
+                "session": _arrival_payload(db, current, viewer_role="client"),
             }
         raise HTTPException(status_code=410, detail="This arrival link is closed or no longer valid.")
 
     session = db.query(ArrivalSession).filter(ArrivalSession.id == candidate.id).one()
     _record_arrival_link_thread_event(db, session, now)
     db.add(ArrivalChatMessage(
-        id=str(uuid.uuid4()), session_id=candidate.id, sender="system",
-        text="Customer has arrived.", created_at=now,
+        id=str(uuid.uuid4()),
+        session_id=candidate.id,
+        sender="system",
+        text="Customer has arrived.",
+        created_at=now,
     ))
+    cfg = load_employee_app_config()
+    welcome_msg = (cfg.get("arrivalWelcomeMessage") or "").strip()
+    if cfg.get("arrivalChatEnabled", True) and welcome_msg:
+        db.add(ArrivalChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=session.id,
+            sender="provider",
+            text=welcome_msg,
+            created_at=now,
+        ))
     db.commit()
     session = db.query(ArrivalSession).filter(ArrivalSession.id == candidate.id).one()
     background_tasks.add_task(send_arrival_push_notifications, session.id)
     return {
         "alreadyActivated": False,
         "clientToken": payload.inviteToken,
-        "session": _arrival_payload(db, session),
+        "session": _arrival_payload(db, session, viewer_role="client"),
+    }
+
+
+def _build_client_status_payload(
+    db: Session,
+    session: ArrivalSession,
+    invite_token: str,
+    now_utc: datetime,
+) -> Dict[str, Any]:
+    cfg = load_employee_app_config()
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, now_utc=now_utc, cfg=cfg)
+    is_active = session.status == "active" and session.expires_at > now_utc and win["windowState"] != "closed"
+    expose_session = is_active or win["windowState"] == "open"
+    active_call = get_active_arrival_call(db, session.id) if expose_session else None
+    reschedule_count = int(getattr(booking, "reschedule_count", 0) or 0) if booking else 0
+    arrival_address = (cfg.get("arrivalAddress") or "").strip()
+    arrival_parking = cfg.get("arrivalParkingInstructions") or ""
+    explicit_maps_url = (cfg.get("arrivalGoogleMapsUrl") or "").strip()
+    arrival_maps_url = (
+        explicit_maps_url
+        if explicit_maps_url
+        else (f"https://www.google.com/maps/search/?api=1&query={quote_plus(arrival_address)}" if arrival_address else "")
+    )
+    arrival_welcome = cfg.get("arrivalWelcomeMessage") or ""
+    return {
+        "active": is_active,
+        "windowState": win["windowState"],
+        "windowOpensAt": win["windowOpensAt"],
+        "windowClosesAt": win["windowClosesAt"],
+        "arrivalWindowBeforeMinutes": win["beforeMinutes"],
+        "arrivalWindowAfterMinutes": win["afterMinutes"],
+        "canCheckIn": win["canCheckIn"],
+        "canModifyBooking": win["canModifyBooking"],
+        "canMessage": win["canMessage"],
+        "canVoiceCall": win["canVoiceCall"],
+        "arrivalChatEnabled": win["arrivalChatEnabled"],
+        "allowCallBeforeCheckin": False,
+        "requireCheckinForChatAndCall": True,
+        "rescheduleCount": reschedule_count,
+        "alreadyRescheduled": bool(reschedule_count >= 1),
+        "arrivalAddress": arrival_address,
+        "arrivalParkingInstructions": arrival_parking,
+        "arrivalGoogleMapsUrl": arrival_maps_url,
+        "arrivalWelcomeMessage": arrival_welcome,
+        "webrtcIceServers": build_webrtc_ice_servers(cfg) if win["canVoiceCall"] else [],
+        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
+        "sessionId": session.id if expose_session else None,
+        "clientToken": invite_token if expose_session else None,
+        "booking": sanitized_client_booking_view(booking, fallback_account_key=session.sms_account_key),
+        "session": _arrival_payload(db, session, viewer_role="client") if expose_session else None,
+        "activeCall": serialize_arrival_call(active_call) if active_call else None,
     }
 
 
 @router.post("/api/arrival/status")
 def get_arrival_invite_status(payload: ArrivalActivateInput, db: Session = Depends(get_db)):
-    """Let a reopened private link restore its existing check-in without activating it."""
+    """Return 200 OK booking & arrival window state for any valid non-superseded token."""
     now = datetime.utcnow()
-    session = db.query(ArrivalSession).filter(
-        ArrivalSession.invite_token_hash == _hash_arrival_token(payload.inviteToken),
-    ).first()
-    if not session or session.expires_at <= now or session.status in {"closed", "expired"}:
+    session = _find_session_by_token(db, payload.inviteToken)
+    if not session or is_session_superseded(db, session):
         raise HTTPException(status_code=410, detail="This arrival link has expired or is no longer valid.")
-    if session.status == "active":
+
+    session.client_last_seen_at = now
+    if session.status == "active" and session.expires_at > now:
         if not _prepare_active_arrival_session(db, session, now):
             db.rollback()
             raise HTTPException(status_code=409, detail="Please request a new arrival link.")
+    db.commit()
+    return _build_client_status_payload(db, session, payload.inviteToken, now)
+
+
+@router.post("/api/arrival/slots")
+def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depends(get_db)):
+    """Return live available slots for rescheduling, subtracting the customer's current booking interval."""
+    now_utc = datetime.utcnow()
+    session = _find_session_by_token(db, payload.inviteToken)
+    if not session or is_session_superseded(db, session):
+        raise HTTPException(status_code=410, detail="This arrival link is no longer valid.")
+    booking = _arrival_booking(db, session.booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+    if (booking.reschedule_count or 0) >= 1:
+        raise HTTPException(
+            status_code=409,
+            detail="You have already changed this booking once. Please contact us if you need further assistance.",
+        )
+
+    win = compute_arrival_window_info(booking, session, now_utc=now_utc)
+    if not win["canModifyBooking"]:
+        raise HTTPException(status_code=409, detail="This booking can no longer be changed online.")
+
+    duration = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+    account_key = session.sms_account_key or booking.sms_account_key or "primary"
+    tz_hobart = ZoneInfo("Australia/Hobart")
+
+    avail_loader = _dyn("load_availability_config", load_availability_config)
+    avail_config = avail_loader() if callable(avail_loader) else {}
+    max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
+    weekly_hours = avail_config.get("weeklyHours") or []
+    wh_by_day = {
+        entry["day"]: entry for entry in weekly_hours
+        if isinstance(entry, dict) and entry.get("day")
+    }
+    for entry in _dyn("load_working_hours", load_working_hours)():
+        if isinstance(entry, dict) and entry.get("day"):
+            d = entry["day"]
+            if d not in wh_by_day:
+                wh_by_day[d] = entry
+            elif "slots" not in wh_by_day[d] and "slots" in entry:
+                wh_by_day[d]["slots"] = entry["slots"]
+
+    now_local = datetime.now(tz_hobart)
+    minutes = 15 * ((now_local.minute + 14) // 15)
+    cursor = now_local.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
+    limit_dt = cursor + timedelta(days=max_days_ahead)
+
+    cs = _dyn("calendar_service", calendar_service)
+    try:
+        if hasattr(cs, "get_busy_slots_for_account"):
+            busy_slots = cs.get_busy_slots_for_account(cursor, limit_dt, account_key, require_authoritative=True)
+        else:
+            busy_slots = cs.get_busy_slots(cursor, limit_dt)
+    except OSError as exc:
+        raise HTTPException(status_code=502, detail="Live calendar availability could not be verified.") from exc
+
+    old_start_aware = booking.start_time.replace(tzinfo=tz_hobart)
+    old_end_aware = booking.end_time.replace(tzinfo=tz_hobart)
+    if not has_overlapping_other_booking(booking.id, old_start_aware, old_end_aware, db=db):
+        busy_slots = subtract_busy_interval(busy_slots, old_start_aware, old_end_aware)
+
+    free_slots: List[Dict[str, str]] = []
+    dt = cursor
+    while dt < limit_dt and len(free_slots) < 500:
+        day_name = DAY_NAMES[dt.weekday()]
+        day_cfg = wh_by_day.get(day_name)
+        if not day_cfg or not day_cfg.get("enabled", True):
+            dt += timedelta(minutes=15)
+            continue
+
+        slot_start = dt
+        slot_end = dt + timedelta(minutes=duration)
+        if slot_start.date() != slot_end.date() or slot_start == old_start_aware:
+            dt += timedelta(minutes=15)
+            continue
+
+        slot_available = True
+        if day_cfg.get("slots") is not None:
+            slots_set = set(day_cfg.get("slots") or [])
+            if not slots_set:
+                slot_available = False
+            else:
+                start_min = slot_start.hour * 60 + slot_start.minute
+                end_min = slot_end.hour * 60 + slot_end.minute
+                for k in range(start_min // 30, ((end_min - 1) // 30) + 1):
+                    chunk_m = k * 30
+                    if f"{chunk_m // 60:02d}:{chunk_m % 60:02d}" not in slots_set:
+                        slot_available = False
+                        break
+        else:
+            try:
+                open_h, open_m = map(int, str(day_cfg.get("open", "09:00")).split(":"))
+                close_h, close_m = map(int, str(day_cfg.get("close", "17:00")).split(":"))
+                if (slot_start.hour * 60 + slot_start.minute) < (open_h * 60 + open_m) or (
+                    slot_end.hour * 60 + slot_end.minute
+                ) > (close_h * 60 + close_m):
+                    slot_available = False
+            except Exception:
+                slot_available = False
+
+        if slot_available and not any(slot_start < b["end"] and slot_end > b["start"] for b in busy_slots):
+            free_slots.append({
+                "startTime": slot_start.isoformat(),
+                "endTime": slot_end.isoformat(),
+            })
+        dt += timedelta(minutes=15)
+
+    return {
+        "durationMinutes": duration,
+        "slots": free_slots,
+    }
+
+
+@router.post("/api/arrival/reschedule")
+def reschedule_arrival_booking(
+    payload: ArrivalRescheduleInput,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Self-service reschedule under CALENDAR_MUTATION_LOCK with fail-closed Google Calendar sync."""
+    cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
+    with cal_lock:
+        now_utc = datetime.utcnow()
+        session = _find_session_by_token(db, payload.inviteToken)
+        if not session or is_session_superseded(db, session):
+            raise HTTPException(status_code=410, detail="This arrival link is no longer valid.")
+        booking = _arrival_booking(db, session.booking_id)
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found.")
+        if (booking.reschedule_count or 0) >= 1:
+            raise HTTPException(
+                status_code=409,
+                detail="You have already changed this booking once. Please contact us if you need further assistance.",
+            )
+
+        win = compute_arrival_window_info(booking, session, now_utc=now_utc)
+        if not win["canModifyBooking"]:
+            raise HTTPException(status_code=409, detail="This booking can no longer be rescheduled online.")
+
+        try:
+            new_start = parse_business_datetime(payload.startTime)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Invalid appointment start time.") from exc
+
+        tz_hobart = ZoneInfo("Australia/Hobart")
+        duration = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+        new_end = new_start + timedelta(minutes=duration)
+        old_start_aware = booking.start_time.replace(tzinfo=tz_hobart)
+        old_end_aware = booking.end_time.replace(tzinfo=tz_hobart)
+        account_key = session.sms_account_key or booking.sms_account_key or "primary"
+
+        cs = _dyn("calendar_service", calendar_service)
+        if hasattr(cs, "_cache"):
+            cs._cache.clear()
+
+        avail_fn = _dyn("booking_availability_error", booking_availability_error)
+        avail_err = avail_fn(
+            new_start,
+            duration,
+            account_key,
+            exclude_booking_id=booking.id,
+            exclude_interval=(old_start_aware, old_end_aware),
+            db=db,
+        )
+        if avail_err:
+            if avail_err.startswith("Live calendar availability could not be verified"):
+                raise HTTPException(status_code=502, detail=avail_err)
+            raise HTTPException(status_code=409, detail=avail_err)
+
+        if getattr(cs, "service", None):
+            try:
+                patch_body = {
+                    "start": {"dateTime": new_start.isoformat()},
+                    "end": {"dateTime": new_end.isoformat()},
+                }
+                if hasattr(cs, "patch_booking_event"):
+                    cs.patch_booking_event(booking.id, patch_body)
+                else:
+                    calendar_id = os.getenv("CALENDAR_ID", "primary")
+                    cs.service.events().patch(
+                        calendarId=calendar_id,
+                        eventId=booking.id,
+                        body=patch_body,
+                    ).execute()
+            except Exception as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=502,
+                    detail="Calendar provider could not reschedule this booking. Please try again.",
+                ) from exc
+            finally:
+                if hasattr(cs, "invalidate_bookings_cache"):
+                    cs.invalidate_bookings_cache()
+                elif hasattr(cs, "_cache"):
+                    cs._cache.clear()
+        elif hasattr(cs, "invalidate_bookings_cache"):
+            cs.invalidate_bookings_cache()
+        elif hasattr(cs, "_cache"):
+            cs._cache.clear()
+
+        booking.start_time = new_start.replace(tzinfo=None)
+        booking.end_time = new_end.replace(tzinfo=None)
+        booking.status = "scheduled"
+        booking.reschedule_count = (booking.reschedule_count or 0) + 1
+
+        new_end_utc = hobart_naive_to_utc_naive(booking.end_time)
+        session.status = "invited"
+        session.activated_at = None
+        session.acknowledged_at = None
+        session.last_alert_at = None
+        session.next_alert_at = None
+        session.expires_at = min(
+            max(new_end_utc + timedelta(hours=6), now_utc + timedelta(hours=1)),
+            now_utc + timedelta(days=30),
+        )
+        session.last_activity_at = now_utc
+        session.client_last_seen_at = now_utc
+
+        closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now_utc)
+        db.add(ArrivalChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=session.id,
+            sender="system",
+            text=f"Booking rescheduled to {new_start.strftime('%a %d %b, %I:%M %p')}.",
+            created_at=now_utc,
+        ))
         db.commit()
-        return {
-            "active": True,
-            "clientToken": payload.inviteToken,
-            "session": _arrival_payload(db, session),
-        }
-    return {"active": False, "clientToken": None, "session": None}
+        db.refresh(booking)
+        db.refresh(session)
+
+    _clear_booking_reminder_marker(booking.id)
+    emit_arrival_silence_event(session.id, booking.id)
+    for cid in closed_call_ids:
+        publish_employee_event(
+            event_type="call_ended",
+            alert_id=f"call:{cid}",
+            payload={
+                "category": "call_state",
+                "behavior": "silence",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": False,
+                "title": "Call Ended",
+                "bodyLines": [],
+                "ackEndpoint": None,
+                "deepLinkPath": f"/arrivals?session={session.id}",
+                "sessionId": session.id,
+                "callId": cid,
+                "callStatus": "ended",
+            },
+        )
+    publish_employee_event(
+        event_type="calendar_refresh",
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Booking Rescheduled",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": booking.id,
+        },
+    )
+    queue_booking_notification(
+        background_tasks,
+        booking,
+        notification_type="booking_updated",
+        title="Booking Rescheduled",
+        priority=3,
+    )
+
+    formatted_time = new_start.astimezone(tz_hobart).strftime("%a %d %b, %I:%M %p")
+    arrival_link = _arrival_public_link(payload.inviteToken, str(request.base_url))
+    sms_text = (
+        f"Your appointment has been rescheduled to {formatted_time}. "
+        f"View your updated booking & arrival link: {arrival_link}"
+    )
+    customer_phone = _resolve_session_customer_phone(db, session)
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+    failure: Optional[str] = None
+    if customer_phone:
+        try:
+            with OUTBOUND_SMS_SEND_LOCK:
+                dispatch_result = ms.send_sms(
+                    customer_phone,
+                    sms_text,
+                    idempotency_key=f"arrival-reschedule:{session.id}:{new_start.isoformat()}",
+                    account_key=account_key,
+                )
+            failure = ms.delivery_error(dispatch_result)
+        except Exception as exc:
+            failure = str(exc) or "SMS delivery failed."
+    else:
+        failure = "Customer SMS destination is unavailable for this booking."
+
+    if session.thread_id:
+        thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+        if thread:
+            db.add(Message(
+                id=str(uuid.uuid4()),
+                thread_id=thread.id,
+                role="draft" if failure else "agent",
+                text=sms_text,
+                provider_message_id=f"arrival-reschedule:{session.id}:{new_start.isoformat()}",
+                at=now_utc,
+            ))
+            db.add(ThreadEvent(
+                id=str(uuid.uuid4()),
+                thread_id=thread.id,
+                type="sms-delivery-failed" if failure else "booking-rescheduled",
+                agent_id="arrival_reschedule",
+                at=now_utc,
+                meta=json.dumps({
+                    "bookingId": booking.id,
+                    "newStartTime": new_start.isoformat(),
+                    "error": redact_phone_numbers(failure) if failure else None,
+                }),
+            ))
+            thread.updated_at = now_utc
+            db.commit()
+
+    emp_cfg = load_employee_app_config()
+    client_label, service_name, _ = _parse_summary_parts(booking.summary)
+    publish_employee_event(
+        event_type="booking_rescheduled",
+        alert_id=f"reschedule:{booking.id}:{int(now_utc.timestamp())}",
+        payload={
+            "category": "booking_rescheduled",
+            "behavior": "burst",
+            "burstCount": int(emp_cfg.get("newBookingChimeCount", 2)),
+            "forceMaxAlarmVolume": True,
+            "title": "Booking Rescheduled",
+            "bodyLines": [
+                redact_phone_numbers(f"{client_label} · {service_name}"),
+                f"Moved to {formatted_time}",
+            ],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": booking.id,
+        },
+    )
+
+    status_payload = _build_client_status_payload(db, session, payload.inviteToken, now_utc)
+    return {
+        "status": "rescheduled",
+        "smsSent": bool(customer_phone and not failure),
+        "smsError": redact_phone_numbers(failure) if failure else None,
+        **status_payload,
+    }
+
+
+@router.post("/api/arrival/cancel")
+def cancel_arrival_booking(
+    payload: ArrivalTokenInput,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Self-service cancellation under CALENDAR_MUTATION_LOCK with fail-closed Google Calendar sync."""
+    cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
+    with cal_lock:
+        now_utc = datetime.utcnow()
+        session = _find_session_by_token(db, payload.inviteToken)
+        if not session or is_session_superseded(db, session):
+            raise HTTPException(status_code=410, detail="This arrival link is no longer valid.")
+        booking = _arrival_booking(db, session.booking_id)
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found.")
+
+        already_cancelled = str(getattr(booking, "status", "") or "").casefold() in {"cancelled", "canceled"}
+        if already_cancelled and session.status == "closed":
+            return {
+                "status": "cancelled",
+                "windowState": "closed",
+                "booking": sanitized_client_booking_view(booking),
+            }
+
+        win = compute_arrival_window_info(booking, session, now_utc=now_utc)
+        if not win["canModifyBooking"]:
+            raise HTTPException(status_code=409, detail="This booking can no longer be cancelled online.")
+
+        cs = _dyn("calendar_service", calendar_service)
+        if getattr(cs, "service", None):
+            try:
+                if hasattr(cs, "delete_booking_event"):
+                    cs.delete_booking_event(booking.id)
+                else:
+                    calendar_id = os.getenv("CALENDAR_ID", "primary")
+                    cs.service.events().delete(calendarId=calendar_id, eventId=booking.id).execute()
+            except Exception as exc:
+                resp_status = getattr(getattr(exc, "resp", None), "status", None)
+                if resp_status not in {404, 410}:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Calendar provider could not cancel this booking. Please try again.",
+                    ) from exc
+            finally:
+                if hasattr(cs, "invalidate_bookings_cache"):
+                    cs.invalidate_bookings_cache()
+                elif hasattr(cs, "_cache"):
+                    cs._cache.clear()
+        elif hasattr(cs, "invalidate_bookings_cache"):
+            cs.invalidate_bookings_cache()
+        elif hasattr(cs, "_cache"):
+            cs._cache.clear()
+
+        booking.status = "cancelled"
+        session.status = "closed"
+        session.closed_at = now_utc
+        session.next_alert_at = None
+        session.last_activity_at = now_utc
+        session.client_last_seen_at = now_utc
+        closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now_utc)
+        snapshot = booking_notification_snapshot(booking)
+        db.commit()
+        db.refresh(booking)
+
+    _clear_booking_reminder_marker(booking.id)
+    emit_arrival_silence_event(session.id, booking.id)
+    for cid in closed_call_ids:
+        publish_employee_event(
+            event_type="call_ended",
+            alert_id=f"call:{cid}",
+            payload={
+                "category": "call_state",
+                "behavior": "silence",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": False,
+                "title": "Call Ended",
+                "bodyLines": [],
+                "ackEndpoint": None,
+                "deepLinkPath": f"/arrivals?session={session.id}",
+                "sessionId": session.id,
+                "callId": cid,
+                "callStatus": "ended",
+            },
+        )
+    publish_employee_event(
+        event_type="calendar_refresh",
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Booking Cancelled",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": booking.id,
+        },
+    )
+    queue_booking_notification(
+        background_tasks,
+        snapshot,
+        notification_type="booking_cancelled",
+        title="Booking Cancelled",
+        priority=3,
+    )
+    return {
+        "status": "cancelled",
+        "windowState": "closed",
+        "booking": sanitized_client_booking_view(booking),
+    }
 
 
 @router.get("/api/arrival/client/{session_id}")
 def get_client_arrival_session(session_id: str, request: Request, db: Session = Depends(get_db)):
     session = _require_arrival_client(request, db, session_id)
-    return _arrival_payload(db, session)
+    session.client_last_seen_at = datetime.utcnow()
+    db.commit()
+    return _arrival_payload(db, session, viewer_role="client")
 
 
 @router.post("/api/arrival/client/{session_id}/messages")
 def send_client_arrival_message(
-    session_id: str, payload: ArrivalMessageInput, request: Request, db: Session = Depends(get_db)
+    session_id: str,
+    payload: ArrivalMessageInput,
+    request: Request,
+    db: Session = Depends(get_db),
 ):
     session = _require_arrival_client(request, db, session_id)
     now = datetime.utcnow()
-    message = ArrivalChatMessage(id=str(uuid.uuid4()), session_id=session.id, sender="client",
-                                 text=payload.text, created_at=now)
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, now_utc=now)
+    if not win["canMessage"]:
+        if not win.get("arrivalChatEnabled", True):
+            detail = "Arrival chat is disabled."
+        elif session.status == "invited":
+            detail = "Chat and calling unlock after check-in."
+        else:
+            detail = "Arrival chat is only available during the arrival window."
+        raise HTTPException(status_code=409, detail=detail)
+
+    message = ArrivalChatMessage(
+        id=str(uuid.uuid4()),
+        session_id=session.id,
+        sender="client",
+        text=payload.text,
+        created_at=now,
+    )
     db.add(message)
+    if session.thread_id:
+        thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+        if thread:
+            db.add(Message(
+                id=str(uuid.uuid4()),
+                thread_id=thread.id,
+                role="customer",
+                text=payload.text,
+                provider_message_id=f"arrival-web:{message.id}",
+                at=now,
+            ))
+            thread.unread_count = (thread.unread_count or 0) + 1
+            thread.updated_at = now
+
     session.last_activity_at = now
+    session.client_last_seen_at = now
     db.commit()
-    return {"message": _arrival_messages(db, session.id)[-1]}
+
+    emit_arrival_message_burst_event(
+        session.id,
+        booking.summary if booking else "Appointment",
+        message.id,
+        payload.text,
+    )
+    return {"message": _arrival_messages(db, session.id, scrub_phones=True)[-1]}
+
+
+@router.put("/api/arrival/admin/quick-replies")
+def update_arrival_quick_replies(payload: Any = Body(...)):
+    """Validate and persist the 6 arrival quick-reply buttons (employee-safe endpoint)."""
+    if isinstance(payload, dict):
+        if "arrivalQuickReplies" not in payload:
+            raise HTTPException(status_code=422, detail="Missing 'arrivalQuickReplies' field.")
+        raw_items = payload["arrivalQuickReplies"]
+    elif isinstance(payload, list):
+        raw_items = payload
+    else:
+        raise HTTPException(status_code=422, detail="Payload must be a list or an object with 'arrivalQuickReplies'.")
+
+    try:
+        saved_items = save_arrival_quick_replies(raw_items)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    cfg = load_employee_app_config()
+    publish_employee_event(
+        event_type="config_updated",
+        alert_id=None,
+        payload={
+            "category": "system",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "App Configuration Updated",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "configVersion": cfg["configVersion"],
+            "frontendBuildId": compute_frontend_build_id(),
+        },
+    )
+    return {"status": "ok", "arrivalQuickReplies": saved_items}
 
 
 @router.get("/api/arrival/admin/sessions")
-def list_arrival_sessions(db: Session = Depends(get_db)):
+def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
+    viewer = _viewer_role_from_request(request)
     now = datetime.utcnow()
     db.query(ArrivalSession).filter(
         ArrivalSession.expires_at <= now,
@@ -258,45 +1076,656 @@ def list_arrival_sessions(db: Session = Depends(get_db)):
     }, synchronize_session=False)
     db.commit()
     sessions = db.query(ArrivalSession).order_by(ArrivalSession.last_activity_at.desc()).limit(100).all()
-    return [_arrival_payload(db, session, include_messages=False) for session in sessions]
+    return [_arrival_payload(db, session, include_messages=False, viewer_role=viewer) for session in sessions]
 
 
 @router.get("/api/arrival/admin/sessions/{session_id}")
-def get_admin_arrival_session(session_id: str, db: Session = Depends(get_db)):
+def get_admin_arrival_session(session_id: str, request: Request, db: Session = Depends(get_db)):
+    viewer = _viewer_role_from_request(request)
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival session not found.")
-    return _arrival_payload(db, session)
+    return _arrival_payload(db, session, viewer_role=viewer)
+
+
+@router.post("/api/arrival/admin/sessions/{session_id}/acknowledge")
+def acknowledge_admin_arrival_session(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Employee-safe arrival acknowledgement endpoint (does not expose or require threadId)."""
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    if session.status != "active" or session.activated_at is None or session.expires_at <= now:
+        raise HTTPException(status_code=409, detail="This customer has not checked in.")
+
+    if session.acknowledged_at is None:
+        session.acknowledged_at = now
+        session.next_alert_at = None
+        session.last_activity_at = now
+        if session.thread_id:
+            ack_event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"customer-arrival-acknowledged:{session.id}"))
+            existing_ev = db.query(ThreadEvent.id).filter(ThreadEvent.id == ack_event_id).first()
+            if not existing_ev:
+                db.add(ThreadEvent(
+                    id=ack_event_id,
+                    thread_id=session.thread_id,
+                    type="customer-arrival-acknowledged",
+                    agent_id="provider",
+                    meta=json.dumps({
+                        "arrival_session_id": session.id,
+                        "arrival_event_id": session.arrival_event_id,
+                    }),
+                    at=now,
+                ))
+        db.commit()
+        background_tasks.add_task(send_arrival_clear_notifications, session.id)
+    else:
+        emit_arrival_silence_event(session.id, session.booking_id)
+
+    return {
+        "status": "acknowledged",
+        "sessionId": session.id,
+        "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
+    }
 
 
 @router.post("/api/arrival/admin/sessions/{session_id}/messages")
-def send_admin_arrival_message(session_id: str, payload: ArrivalMessageInput, db: Session = Depends(get_db)):
+def send_admin_arrival_message(
+    session_id: str,
+    payload: ArrivalMessageInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Send provider arrival reply via fail-closed outbound SMS before persisting ArrivalChatMessage."""
+    viewer = _viewer_role_from_request(request)
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival session not found.")
-    if session.status != "active" or session.expires_at <= datetime.utcnow():
-        raise HTTPException(status_code=410, detail="Arrival chat is no longer active.")
+
     now = datetime.utcnow()
-    message = ArrivalChatMessage(id=str(uuid.uuid4()), session_id=session.id, sender="provider",
-                                 text=payload.text, created_at=now)
-    db.add(message)
-    session.last_activity_at = now
-    db.commit()
-    return {"message": _arrival_messages(db, session.id)[-1]}
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, now_utc=now)
+    if session.expires_at <= now or session.status == "closed":
+        raise HTTPException(status_code=410, detail="Arrival chat is no longer active.")
+    if not win["canMessage"]:
+        if not win.get("arrivalChatEnabled", True):
+            detail = "Arrival chat is disabled."
+        elif session.status == "invited":
+            detail = "Chat and calling unlock after check-in."
+        else:
+            detail = "Arrival chat is only available during the arrival window."
+        raise HTTPException(status_code=409, detail=detail)
+
+    customer_phone = _resolve_session_customer_phone(db, session)
+    if not customer_phone:
+        raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for this booking.")
+
+    chat_msg_id = str(uuid.uuid4())
+    account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+
+    with OUTBOUND_SMS_SEND_LOCK:
+        dispatch_result = ms.send_sms(
+            customer_phone,
+            payload.text,
+            idempotency_key=f"arrival-reply:{chat_msg_id}",
+            account_key=account_key,
+        )
+        failure = ms.delivery_error(dispatch_result)
+        if failure:
+            db.rollback()
+            safe_detail = redact_phone_numbers(failure)[:400]
+            raise HTTPException(status_code=502, detail=f"SMS delivery failed: {safe_detail}")
+
+        message = ArrivalChatMessage(
+            id=chat_msg_id,
+            session_id=session.id,
+            sender="provider",
+            text=payload.text,
+            created_at=now,
+        )
+        db.add(message)
+        if session.thread_id:
+            thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+            if thread:
+                db.add(Message(
+                    id=str(uuid.uuid4()),
+                    thread_id=thread.id,
+                    role="agent",
+                    text=payload.text,
+                    provider_message_id=f"arrival-reply:{chat_msg_id}",
+                    at=now,
+                ))
+                thread.unread_count = 0
+                thread.updated_at = now
+        session.last_activity_at = now
+        db.commit()
+
+    return {
+        "message": _arrival_messages(db, session.id, scrub_phones=(viewer == "employee"))[-1]
+    }
 
 
 @router.post("/api/arrival/admin/sessions/{session_id}/close")
-def close_arrival_session(session_id: str, db: Session = Depends(get_db)):
+def close_arrival_session(session_id: str, request: Request, db: Session = Depends(get_db)):
+    viewer = _viewer_role_from_request(request)
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival session not found.")
+    closed_call_ids: List[str] = []
     if session.status not in {"closed", "expired"}:
+        now = datetime.utcnow()
         session.status = "closed"
-        session.closed_at = datetime.utcnow()
+        session.closed_at = now
         session.next_alert_at = None
-        session.last_activity_at = session.closed_at
+        session.last_activity_at = now
+        closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now)
         db.commit()
-    return _arrival_payload(db, session)
+        emit_arrival_silence_event(session.id, session.booking_id)
+        for cid in closed_call_ids:
+            publish_employee_event(
+                event_type="call_ended",
+                alert_id=f"call:{cid}",
+                payload={
+                    "category": "call_state",
+                    "behavior": "silence",
+                    "burstCount": 0,
+                    "forceMaxAlarmVolume": False,
+                    "title": "Call Ended",
+                    "bodyLines": [],
+                    "ackEndpoint": None,
+                    "deepLinkPath": f"/arrivals?session={session.id}",
+                    "sessionId": session.id,
+                    "callId": cid,
+                    "callStatus": "ended",
+                },
+            )
+    return _arrival_payload(db, session, viewer_role=viewer)
+
+
+# ===========================================================================
+# Anonymized WebRTC Voice Call Signaling (Client & Provider)
+# ===========================================================================
+
+
+def _require_composite_call(db: Session, session_id: str, call_id: str) -> ArrivalCallSession:
+    call = (
+        db.query(ArrivalCallSession)
+        .filter(
+            ArrivalCallSession.id == call_id,
+            ArrivalCallSession.arrival_session_id == session_id,
+        )
+        .first()
+    )
+    if not call:
+        raise HTTPException(status_code=404, detail="Voice call session not found.")
+    return call
+
+
+@router.get("/api/arrival/client/{session_id}/call")
+def get_client_arrival_call(session_id: str, request: Request, db: Session = Depends(get_db)):
+    session = _require_arrival_client(request, db, session_id)
+    session.client_last_seen_at = datetime.utcnow()
+    db.commit()
+    cfg = load_employee_app_config()
+    call = get_active_arrival_call(db, session.id)
+    if not call:
+        call = (
+            db.query(ArrivalCallSession)
+            .filter(ArrivalCallSession.arrival_session_id == session.id)
+            .order_by(ArrivalCallSession.updated_at.desc(), ArrivalCallSession.created_at.desc())
+            .first()
+        )
+    return {
+        "call": serialize_arrival_call(call),
+        "webrtcIceServers": build_webrtc_ice_servers(cfg),
+        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
+    }
+
+
+@router.post("/api/arrival/client/{session_id}/call/offer")
+def create_client_call_offer(
+    session_id: str,
+    payload: WebRtcSignalOfferInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    session = _require_arrival_client(request, db, session_id)
+    now = datetime.utcnow()
+    cfg = load_employee_app_config()
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, now_utc=now, cfg=cfg)
+    if not win["canVoiceCall"]:
+        raise HTTPException(status_code=409, detail="Voice calling is not available for this appointment right now.")
+
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        existing_open = (
+            db.query(ArrivalCallSession)
+            .filter(
+                ArrivalCallSession.arrival_session_id == session.id,
+                ArrivalCallSession.status.in_(["ringing", "connected"]),
+            )
+            .first()
+        )
+        if existing_open:
+            raise HTTPException(status_code=409, detail="A voice call is already in progress for this arrival session.")
+
+        call = ArrivalCallSession(
+            id=str(uuid.uuid4()),
+            arrival_session_id=session.id,
+            caller="client",
+            status="ringing",
+            offer_sdp=payload.sdp,
+            client_candidates_json="[]",
+            provider_candidates_json="[]",
+            sms_wake_sent=False,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(call)
+        session.client_last_seen_at = now
+        session.last_activity_at = now
+        db.commit()
+        db.refresh(call)
+
+    raw_summary = booking.summary if booking else "Appointment"
+    raw_name, raw_service, _, _ = _booking_reminder_parts(raw_summary, session.sms_account_key)
+    client_label = "Client" if raw_name == "there" else raw_name
+    publish_employee_event(
+        event_type="incoming_call",
+        alert_id=f"call:{call.id}",
+        payload={
+            "category": "incoming_call",
+            "behavior": "continuous_until_ack",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": True,
+            "title": "Incoming Customer Call",
+            "bodyLines": [
+                redact_phone_numbers(f"{client_label} · {raw_service}"),
+                "Tap to answer voice call in app",
+            ],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": "ringing",
+        },
+    )
+    return {
+        "call": serialize_arrival_call(call),
+        "webrtcIceServers": build_webrtc_ice_servers(cfg),
+        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
+    }
+
+
+@router.post("/api/arrival/client/{session_id}/call/{call_id}/answer")
+def answer_client_arrival_call(
+    session_id: str,
+    call_id: str,
+    payload: WebRtcSignalAnswerInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    session = _require_arrival_client(request, db, session_id)
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        call = _require_composite_call(db, session.id, call_id)
+        if call.caller != "provider":
+            raise HTTPException(status_code=409, detail="Cannot answer a call initiated by the client.")
+        if call.status != "ringing":
+            raise HTTPException(status_code=409, detail=f"Call is no longer ringing (status={call.status}).")
+        call.answer_sdp = payload.sdp
+        call.status = "connected"
+        call.answered_at = now
+        call.updated_at = now
+        session.client_last_seen_at = now
+        session.last_activity_at = now
+        db.commit()
+        db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_updated",
+        alert_id=f"call:{call.id}",
+        payload={
+            "category": "call_state",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Customer Answered Call",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": "connected",
+        },
+    )
+    return {"call": serialize_arrival_call(call)}
+
+
+@router.post("/api/arrival/client/{session_id}/call/{call_id}/ice")
+def add_client_call_ice(
+    session_id: str,
+    call_id: str,
+    payload: WebRtcIceInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    session = _require_arrival_client(request, db, session_id)
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        call = _require_composite_call(db, session.id, call_id)
+        if call.status not in {"ringing", "connected"}:
+            raise HTTPException(status_code=409, detail="Call is no longer active.")
+        existing = json.loads(call.client_candidates_json or "[]")
+        merged = (existing + list(payload.candidates or []))[:256]
+        call.client_candidates_json = json.dumps(merged)
+        call.updated_at = now
+        session.client_last_seen_at = now
+        db.commit()
+        db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_updated",
+        alert_id=None,
+        payload={
+            "category": "call_state",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Call ICE Updated",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": call.status,
+        },
+    )
+    return {"call": serialize_arrival_call(call)}
+
+
+@router.post("/api/arrival/client/{session_id}/call/{call_id}/hangup")
+def hangup_client_arrival_call(
+    session_id: str,
+    call_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    session = _require_arrival_client(request, db, session_id)
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        call = _require_composite_call(db, session.id, call_id)
+        if call.status in {"ringing", "connected"}:
+            call.status = "declined" if (call.status == "ringing" and call.caller == "provider") else "ended"
+            call.ended_at = now
+            call.updated_at = now
+            session.client_last_seen_at = now
+            db.commit()
+            db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_ended",
+        alert_id=f"call:{call.id}",
+        payload={
+            "category": "call_state",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Call Ended",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": call.status,
+        },
+    )
+    return {"call": serialize_arrival_call(call)}
+
+
+@router.get("/api/arrival/admin/sessions/{session_id}/call")
+def get_admin_arrival_call(session_id: str, db: Session = Depends(get_db)):
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    cfg = load_employee_app_config()
+    call = get_active_arrival_call(db, session.id)
+    if not call:
+        call = (
+            db.query(ArrivalCallSession)
+            .filter(ArrivalCallSession.arrival_session_id == session.id)
+            .order_by(ArrivalCallSession.updated_at.desc(), ArrivalCallSession.created_at.desc())
+            .first()
+        )
+    return {
+        "call": serialize_arrival_call(call),
+        "webrtcIceServers": build_webrtc_ice_servers(cfg),
+        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
+    }
+
+
+@router.post("/api/arrival/admin/sessions/{session_id}/call/offer")
+def create_admin_call_offer(
+    session_id: str,
+    payload: WebRtcSignalOfferInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    cfg = load_employee_app_config()
+    booking = _arrival_booking(db, session.booking_id)
+    win = compute_arrival_window_info(booking, session, now_utc=now, cfg=cfg)
+    if session.expires_at <= now or session.status == "closed":
+        raise HTTPException(status_code=410, detail="Arrival session is closed.")
+    if not win["canVoiceCall"]:
+        raise HTTPException(status_code=409, detail="Voice calling is not currently enabled or outside the arrival window.")
+
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        existing_open = (
+            db.query(ArrivalCallSession)
+            .filter(
+                ArrivalCallSession.arrival_session_id == session.id,
+                ArrivalCallSession.status.in_(["ringing", "connected"]),
+            )
+            .first()
+        )
+        if existing_open:
+            raise HTTPException(status_code=409, detail="A voice call is already in progress for this arrival session.")
+
+        call_id = str(uuid.uuid4())
+        client_online = bool(
+            session.client_last_seen_at
+            and (now - session.client_last_seen_at).total_seconds() <= CLIENT_ONLINE_THRESHOLD_SECONDS
+        )
+        sms_wake_sent = False
+        if not client_online:
+            customer_phone = _resolve_session_customer_phone(db, session)
+            if not customer_phone:
+                db.rollback()
+                raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for wake-up link.")
+            invite_token = ensure_arrival_invite_token(db, session)
+            public_link = _arrival_public_link(invite_token, str(request.base_url))
+            account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+            profile = get_line_profile(account_key)
+            provider_name = str(profile.get("providerName") or "Tori").strip() or "Tori"
+            wake_text = f"{provider_name} is calling you about your appointment. Tap to answer: {public_link}"
+
+            ms = _dyn("mobilemessage_service", mobilemessage_service)
+            with OUTBOUND_SMS_SEND_LOCK:
+                dispatch_result = ms.send_sms(
+                    customer_phone,
+                    wake_text,
+                    idempotency_key=f"call-wake:{call_id}",
+                    account_key=account_key,
+                )
+            failure = ms.delivery_error(dispatch_result)
+            if failure:
+                db.rollback()
+                safe_detail = redact_phone_numbers(failure)[:400]
+                raise HTTPException(status_code=502, detail=f"Wake-up SMS delivery failed: {safe_detail}")
+            sms_wake_sent = True
+
+        call = ArrivalCallSession(
+            id=call_id,
+            arrival_session_id=session.id,
+            caller="provider",
+            status="ringing",
+            offer_sdp=payload.sdp,
+            client_candidates_json="[]",
+            provider_candidates_json="[]",
+            sms_wake_sent=sms_wake_sent,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(call)
+        session.last_activity_at = now
+        db.commit()
+        db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_updated",
+        alert_id=None,
+        payload={
+            "category": "call_state",
+            "behavior": "none",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Outgoing Call Ringing",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": "ringing",
+        },
+    )
+    return {
+        "call": serialize_arrival_call(call),
+        "webrtcIceServers": build_webrtc_ice_servers(cfg),
+        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
+    }
+
+
+@router.post("/api/arrival/admin/sessions/{session_id}/call/{call_id}/answer")
+def answer_admin_arrival_call(
+    session_id: str,
+    call_id: str,
+    payload: WebRtcSignalAnswerInput,
+    db: Session = Depends(get_db),
+):
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        call = _require_composite_call(db, session.id, call_id)
+        if call.caller != "client":
+            raise HTTPException(status_code=409, detail="Cannot answer a call initiated by the provider.")
+        if call.status != "ringing":
+            raise HTTPException(status_code=409, detail=f"Call is no longer ringing (status={call.status}).")
+        call.answer_sdp = payload.sdp
+        call.status = "connected"
+        call.answered_at = now
+        call.updated_at = now
+        session.last_activity_at = now
+        db.commit()
+        db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_updated",
+        alert_id=f"call:{call.id}",
+        payload={
+            "category": "call_state",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Call Connected",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": "connected",
+        },
+    )
+    return {"call": serialize_arrival_call(call)}
+
+
+@router.post("/api/arrival/admin/sessions/{session_id}/call/{call_id}/ice")
+def add_admin_call_ice(
+    session_id: str,
+    call_id: str,
+    payload: WebRtcIceInput,
+    db: Session = Depends(get_db),
+):
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        expire_stale_arrival_calls(db, session_id=session.id)
+        call = _require_composite_call(db, session.id, call_id)
+        if call.status not in {"ringing", "connected"}:
+            raise HTTPException(status_code=409, detail="Call is no longer active.")
+        existing = json.loads(call.provider_candidates_json or "[]")
+        merged = (existing + list(payload.candidates or []))[:256]
+        call.provider_candidates_json = json.dumps(merged)
+        call.updated_at = now
+        db.commit()
+        db.refresh(call)
+    return {"call": serialize_arrival_call(call)}
+
+
+@router.post("/api/arrival/admin/sessions/{session_id}/call/{call_id}/hangup")
+def hangup_admin_arrival_call(
+    session_id: str,
+    call_id: str,
+    db: Session = Depends(get_db),
+):
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    with WEBRTC_SIGNAL_LOCK:
+        call = _require_composite_call(db, session.id, call_id)
+        if call.status in {"ringing", "connected"}:
+            call.status = "declined" if (call.status == "ringing" and call.caller == "client") else "ended"
+            call.ended_at = now
+            call.updated_at = now
+            db.commit()
+            db.refresh(call)
+
+    publish_employee_event(
+        event_type="call_ended",
+        alert_id=f"call:{call.id}",
+        payload={
+            "category": "call_state",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Call Ended",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session.id}",
+            "sessionId": session.id,
+            "callId": call.id,
+            "callStatus": call.status,
+        },
+    )
+    return {"call": serialize_arrival_call(call)}
 
 
 @router.post("/api/threads/{thread_id}/arrivals/{session_id}/acknowledge")
@@ -377,13 +1806,29 @@ def acknowledge_thread_arrival(
 __all__ = [
     "router",
     "create_arrival_invite",
+    "get_or_create_booking_arrival_session",
     "activate_arrival",
     "get_arrival_invite_status",
+    "get_arrival_reschedule_slots",
+    "reschedule_arrival_booking",
+    "cancel_arrival_booking",
     "get_client_arrival_session",
     "send_client_arrival_message",
+    "get_client_arrival_call",
+    "create_client_call_offer",
+    "answer_client_arrival_call",
+    "add_client_call_ice",
+    "hangup_client_arrival_call",
     "list_arrival_sessions",
+    "update_arrival_quick_replies",
     "get_admin_arrival_session",
+    "acknowledge_admin_arrival_session",
     "send_admin_arrival_message",
     "close_arrival_session",
+    "get_admin_arrival_call",
+    "create_admin_call_offer",
+    "answer_admin_arrival_call",
+    "add_admin_call_ice",
+    "hangup_admin_arrival_call",
     "acknowledge_thread_arrival",
 ]

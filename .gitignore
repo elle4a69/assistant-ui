@@ -25,6 +25,7 @@ backend/tmp/
 backend/messages*.csv*
 backend/data/*.json
 backend/data/*.jsonl
+backend/data/*.key
 backend/data/vapid_private.pem
 backend/data/vapid_public.txt
 !backend/data/approved_intent_examples.jsonl
@@ -67,3 +68,12 @@ Thumbs.db
 worktrees/
 tmp/
 *.bak_test
+
+# Android shell build artifacts and local toolchains
+android/.gradle/
+android/**/build/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks

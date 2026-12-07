@@ -1,1 +1,1 @@
-Hey {name}, you are confirmed for {service} at {time}! - Test signature
+Hey {name}, your booking for {service} at {time} is confirmed. Please tap here for address & arrival instructions: {arrival_link}

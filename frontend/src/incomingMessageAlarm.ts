@@ -5,6 +5,7 @@ const VOLUME_KEY = 'assistant-ui-incoming-alarm-volume';
 const THREAD_SNAPSHOT_KEY = 'assistant-ui-customer-arrival-alarm-snapshot';
 const ARRIVAL_SESSION_SNAPSHOT_KEY = 'assistant-ui-arrival-session-alarm-snapshot';
 const BOOKING_SEEN_KEY = 'assistant-ui-booking-alarm-seen-v2';
+const BOOKING_RESCHEDULE_SNAPSHOT_KEY = 'assistant-ui-booking-reschedule-snapshot-v1';
 const MAX_SEEN_BOOKINGS = 5000;
 
 export interface IncomingAlarmSettings {
@@ -44,6 +45,83 @@ function getAudioContext(): AudioContext {
 export async function unlockIncomingAlarmAudio() {
   const context = getAudioContext();
   if (context.state === 'suspended') await context.resume();
+}
+
+export function unlockVoiceRingtoneAudio(): void {
+  try {
+    const context = getAudioContext();
+    if (context.state === 'suspended') {
+      void context.resume().catch(() => {});
+    }
+  } catch {
+    // Ignore environments where Web Audio is unavailable.
+  }
+}
+
+export function startIncomingCallRingtone(): () => void {
+  let stopped = false;
+  let activeNodes: Array<{ oscillator: OscillatorNode; gain: GainNode }> = [];
+
+  const stopActiveNodes = () => {
+    activeNodes.forEach(({ oscillator, gain }) => {
+      try { oscillator.stop(); } catch { /* already stopped */ }
+      try { oscillator.disconnect(); } catch { /* already disconnected */ }
+      try { gain.disconnect(); } catch { /* already disconnected */ }
+    });
+    activeNodes = [];
+  };
+
+  const playRingBurst = () => {
+    if (stopped) return;
+    navigator.vibrate?.([250, 150, 250]);
+    try {
+      const context = getAudioContext();
+      void context.resume().catch(() => {});
+      stopActiveNodes();
+
+      const now = context.currentTime;
+      const bursts = [0, 0.36];
+      const nextNodes: Array<{ oscillator: OscillatorNode; gain: GainNode }> = [];
+
+      [440, 480].forEach((frequency) => {
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = 'sine';
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, now);
+
+        bursts.forEach((offset) => {
+          const start = now + offset;
+          const end = start + 0.24;
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.linearRampToValueAtTime(0.075, start + 0.02);
+          gain.gain.setValueAtTime(0.075, end - 0.03);
+          gain.gain.linearRampToValueAtTime(0.0001, end);
+        });
+
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(now);
+        oscillator.stop(now + 0.7);
+        nextNodes.push({ oscillator, gain });
+      });
+
+      activeNodes = nextNodes;
+    } catch {
+      // Ignore Web Audio errors when autoplay is blocked before gesture unlock.
+    }
+  };
+
+  playRingBurst();
+  const intervalId = window.setInterval(playRingBurst, 3000);
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    window.clearInterval(intervalId);
+    stopActiveNodes();
+    navigator.vibrate?.(0);
+  };
 }
 
 export function getArrivalSoundEnabled(): boolean {
@@ -255,6 +333,50 @@ export function processBookingSnapshot(bookings: CalendarBooking[]): CalendarBoo
     fingerprints: Array.from(allFingerprints),
   });
   return newlyCreated;
+}
+
+let bookingRescheduleFallback: Record<string, string> | null = null;
+
+function readBookingRescheduleSnapshot(): Record<string, string> | null {
+  try {
+    const raw = localStorage.getItem(BOOKING_RESCHEDULE_SNAPSHOT_KEY);
+    if (!raw) return bookingRescheduleFallback;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return bookingRescheduleFallback;
+    const record: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') record[key] = value;
+    }
+    bookingRescheduleFallback = record;
+    return record;
+  } catch {
+    return bookingRescheduleFallback;
+  }
+}
+
+export function processBookingRescheduleSnapshot(bookings: CalendarBooking[]): CalendarBooking[] {
+  const previous = readBookingRescheduleSnapshot();
+  const nextSnapshot: Record<string, string> = {};
+  const rescheduled: CalendarBooking[] = [];
+
+  bookings.forEach((booking) => {
+    const id = String(booking.id || '').trim();
+    if (!id) return;
+    const timeKey = `${booking.startTime || ''}|${booking.endTime || ''}`;
+    nextSnapshot[id] = timeKey;
+    const isScheduled = !booking.status || booking.status === 'scheduled';
+    if (previous && previous[id] && previous[id] !== timeKey && isScheduled) {
+      rescheduled.push(booking);
+    }
+  });
+
+  bookingRescheduleFallback = nextSnapshot;
+  try {
+    localStorage.setItem(BOOKING_RESCHEDULE_SNAPSHOT_KEY, JSON.stringify(nextSnapshot));
+  } catch {
+    // In-memory fallback still prevents repeats during this app session.
+  }
+  return previous ? rescheduled : [];
 }
 
 export function rememberDismissedBooking(booking: CalendarBooking) {

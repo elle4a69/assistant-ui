@@ -1,9 +1,26 @@
-import os
 import json
+import os
 import re
+import urllib.parse
+import uuid
+from typing import Any, Dict, List, Optional
+
 import requests
 from requests.auth import HTTPBasicAuth
-from typing import Optional, Dict, Any
+
+def redact_phone_numbers(text: Optional[str]) -> str:
+    """Lazy leaf delegator so mobilemessage_service never triggers circular service imports at load time."""
+    if not text:
+        return ""
+    try:
+        from backend.services.employee_service import redact_phone_numbers as _svc_redact
+        return _svc_redact(text)
+    except ImportError:
+        try:
+            from services.employee_service import redact_phone_numbers as _svc_redact
+            return _svc_redact(text)
+        except ImportError:
+            return re.sub(r"(?<!\w)\+?\d[\d\s().-]{6,14}\d(?!\w)", "[redacted-phone]", str(text))
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PERSIST_DIR = "/data" if os.path.exists("/data") else BASE_DIR
@@ -29,11 +46,75 @@ def normalize_sms_destination(to_phone: str) -> Optional[str]:
         return None
     return digits
 
+
+def _parse_gateway_seed_url(raw_url: str) -> tuple[str, str, str]:
+    """Extract clean base URL and optional embedded user:password credentials."""
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return "", "", ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        emb_user = urllib.parse.unquote(parsed.username) if parsed.username else ""
+        emb_pass = urllib.parse.unquote(parsed.password) if parsed.password else ""
+        netloc = parsed.hostname or ""
+        if parsed.port:
+            netloc += f":{parsed.port}"
+        path = parsed.path.rstrip("/")
+        for wakeup_suffix in ("/ping", "/wakeup", "/doorbell"):
+            if path.lower().endswith(wakeup_suffix):
+                path = path[: -len(wakeup_suffix)]
+                break
+        clean_url = urllib.parse.urlunsplit((parsed.scheme, netloc, path, "", "")) if parsed.scheme and netloc else cleaned
+        return clean_url, emb_user, emb_pass
+    except Exception:
+        return cleaned, "", ""
+
+
+def _normalize_sim_number(val: Any) -> Optional[int]:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        slot = int(val)
+        return slot if 1 <= slot <= 3 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _environment_config() -> Dict[str, Any]:
+    primary_agw_url = os.getenv("ANDROID_SMS_GATEWAY_URL", "").strip()
+    wakeup_seed_url = os.getenv("ANDROID_GATEWAY_WAKEUP_URL", "").strip()
+    seed_url_source = primary_agw_url or wakeup_seed_url
+    clean_url, emb_user, emb_pass = _parse_gateway_seed_url(seed_url_source)
+
+    agw_user = (
+        os.getenv("ANDROID_SMS_GATEWAY_USER", "").strip()
+        or emb_user
+        or os.getenv("ANDROID_GATEWAY_WAKEUP_USER", "").strip()
+    )
+    agw_pass = (
+        os.getenv("ANDROID_SMS_GATEWAY_PASSWORD", "").strip()
+        or emb_pass
+        or os.getenv("ANDROID_GATEWAY_WAKEUP_PASSWORD", "").strip()
+    )
+    sim_slot = _normalize_sim_number(os.getenv("ANDROID_SMS_GATEWAY_SIM_NUMBER"))
+    webhook_secret = os.getenv("ANDROID_SMS_GATEWAY_WEBHOOK_SECRET", "").strip()
+
+    mm_user = os.getenv("MOBILEMESSAGE_USERNAME") or os.getenv("SMS_API_KEY", "")
+    mm_pass = os.getenv("MOBILEMESSAGE_PASSWORD") or os.getenv("SMS_API_SECRET", "")
+    mm_sender = os.getenv("MOBILEMESSAGE_SENDER") or os.getenv("SMS_SENDER_NUMBER", "")
+
     return {
-        "username": os.getenv("MOBILEMESSAGE_USERNAME") or os.getenv("SMS_API_KEY", ""),
-        "password": os.getenv("MOBILEMESSAGE_PASSWORD") or os.getenv("SMS_API_SECRET", ""),
-        "sender": os.getenv("MOBILEMESSAGE_SENDER") or os.getenv("SMS_SENDER_NUMBER", ""),
+        "outboundProvider": "android_gateway",
+        "androidGatewayEnabled": True,
+        "androidGatewayUrl": clean_url,
+        "androidGatewayUsername": agw_user,
+        "androidGatewayPassword": agw_pass,
+        "androidGatewaySimNumber": sim_slot,
+        "androidGatewayWebhookSecret": webhook_secret,
+        "mobilemessageEnabled": True,
+        "username": mm_user,
+        "password": mm_pass,
+        "sender": mm_sender,
         "enabled": True,
     }
 
@@ -48,35 +129,58 @@ def load_config() -> Dict[str, Any]:
                 saved = saved["accounts"].get(SMS_ACCOUNT_KEY, {})
             if isinstance(saved, dict):
                 config.update(saved)
+                if "mobilemessageEnabled" not in saved and "enabled" in saved:
+                    config["mobilemessageEnabled"] = bool(saved["enabled"])
         except Exception as e:
             print(f"Error loading mobilemessage.json: {e}")
+
+    raw_provider = str(config.get("outboundProvider") or "android_gateway").strip().lower()
+    config["outboundProvider"] = "mobilemessage" if raw_provider == "mobilemessage" else "android_gateway"
+    config["androidGatewayEnabled"] = bool(config.get("androidGatewayEnabled", True))
+    clean_url, emb_user, emb_pass = _parse_gateway_seed_url(str(config.get("androidGatewayUrl") or ""))
+    config["androidGatewayUrl"] = clean_url
+    config["androidGatewayUsername"] = str(config.get("androidGatewayUsername") or emb_user or "").strip()
+    config["androidGatewayPassword"] = str(config.get("androidGatewayPassword") or emb_pass or "").strip()
+    config["androidGatewaySimNumber"] = _normalize_sim_number(config.get("androidGatewaySimNumber"))
+    config["androidGatewayWebhookSecret"] = str(config.get("androidGatewayWebhookSecret") or "").strip()
+
+    mm_flag = bool(config.get("mobilemessageEnabled", config.get("enabled", False)))
+    config["mobilemessageEnabled"] = mm_flag
     config["enabled"] = bool(
-        config.get("enabled", False)
+        mm_flag
         and config.get("username")
         and config.get("password")
     )
     return config
 
+
 def save_config(new_config: Dict[str, Any]) -> bool:
-    """Persist the one SMS gateway configuration."""
+    """Persist the unified single-line SMS gateway configuration."""
     global _resolved_sender
     try:
         os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        tmp_path = f"{CONFIG_PATH}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(new_config, f, indent=2)
+        os.replace(tmp_path, CONFIG_PATH)
         _resolved_sender = None
         return True
     except Exception as e:
         print(f"Error saving mobilemessage.json: {e}")
         return False
 
+
 def matched_account_key_for_inbound_number(to_phone: str) -> Optional[str]:
+    """Match MobileMessage inbound webhooks independently of outboundProvider."""
     destination = normalize_sms_destination(to_phone)
     if not destination:
         return None
     config = load_config()
+    mm_enabled = config.get("mobilemessageEnabled")
+    if mm_enabled is None:
+        mm_enabled = config.get("enabled", False)
     sender = normalize_sms_destination(str(config.get("sender", "")))
-    return SMS_ACCOUNT_KEY if config.get("enabled") and sender == destination else None
+    return SMS_ACCOUNT_KEY if bool(mm_enabled) and bool(sender) and sender == destination else None
 
 
 def account_key_for_inbound_number(to_phone: str) -> str:
@@ -114,6 +218,202 @@ def _resolve_sender(username: str, password: str, configured_sender: str) -> Opt
         return None
 
 
+def _normalize_gateway_message_id(idempotency_key: Optional[str]) -> Optional[str]:
+    """Normalize idempotency keys to a <=36-character canonical UUID for android-sms-gateway."""
+    raw = (idempotency_key or "").strip()
+    if not raw:
+        return None
+    if len(raw) <= 36:
+        try:
+            parsed = uuid.UUID(raw)
+            if str(parsed).lower() == raw.lower():
+                return str(parsed)
+        except ValueError:
+            pass
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, raw))
+
+
+def _resolve_android_gateway_endpoint(base_url: str) -> str:
+    trimmed = base_url.rstrip("/")
+    lower = trimmed.lower()
+    if lower.endswith("/message") or lower.endswith("/messages"):
+        return trimmed
+    if lower.endswith("/api/3rdparty/v1"):
+        return f"{trimmed}/message"
+    return f"{trimmed}/api/3rdparty/v1/message"
+
+
+def _send_via_android_gateway(
+    cfg: Dict[str, Any],
+    clean_to: str,
+    message: str,
+    idempotency_key: Optional[str],
+) -> Dict[str, Any]:
+    if not cfg.get("androidGatewayEnabled", True):
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "reason": "Android SMS Gateway is disabled",
+        }
+
+    raw_url = str(cfg.get("androidGatewayUrl") or "").strip()
+    clean_url, emb_user, emb_pass = _parse_gateway_seed_url(raw_url)
+    username = str(cfg.get("androidGatewayUsername") or emb_user or "").strip()
+    password = str(cfg.get("androidGatewayPassword") or emb_pass or "").strip()
+
+    if not clean_url or not username or not password:
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "reason": "Android SMS Gateway is not configured",
+        }
+
+    endpoint = _resolve_android_gateway_endpoint(clean_url)
+    payload: Dict[str, Any] = {
+        "message": message,
+        "phoneNumbers": [f"+{clean_to}"],
+    }
+    msg_id = _normalize_gateway_message_id(idempotency_key)
+    if msg_id:
+        payload["id"] = msg_id
+
+    sim_slot = _normalize_sim_number(cfg.get("androidGatewaySimNumber"))
+    if sim_slot is not None:
+        payload["simNumber"] = sim_slot
+
+    try:
+        resp = requests.post(
+            endpoint,
+            json=payload,
+            auth=HTTPBasicAuth(username, password),
+            timeout=15,
+        )
+        if resp.status_code in (200, 201, 202):
+            data: Dict[str, Any] = {}
+            try:
+                parsed_json = resp.json()
+                if isinstance(parsed_json, dict):
+                    data = parsed_json
+            except ValueError:
+                data = {}
+
+            top_state = str(data.get("state") or "").strip().lower()
+            recipients = data.get("recipients")
+            has_failed_recipient = isinstance(recipients, list) and any(
+                isinstance(item, dict) and str(item.get("state") or "").strip().lower() == "failed"
+                for item in recipients
+            )
+            if top_state == "failed" or has_failed_recipient:
+                detail = redact_phone_numbers(json.dumps(data, ensure_ascii=True))
+                return {
+                    "status": "error",
+                    "provider": "android_gateway",
+                    "code": resp.status_code,
+                    "detail": detail,
+                }
+            return {
+                "status": "success",
+                "provider": "android_gateway",
+                "data": data,
+            }
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "code": resp.status_code,
+            "detail": redact_phone_numbers(resp.text),
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "detail": redact_phone_numbers(str(exc)),
+        }
+
+
+def _send_via_mobilemessage(
+    cfg: Dict[str, Any],
+    clean_to: str,
+    message: str,
+    custom_sender: Optional[str],
+    idempotency_key: Optional[str],
+) -> Dict[str, Any]:
+    username = str(cfg.get("username") or "").strip()
+    password = str(cfg.get("password") or "").strip()
+    mm_enabled = cfg.get("mobilemessageEnabled")
+    if mm_enabled is None:
+        mm_enabled = cfg.get("enabled", False)
+
+    if not username or not password:
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "reason": "MobileMessage is not configured",
+        }
+    if not mm_enabled:
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "reason": "MobileMessage gateway is disabled",
+        }
+
+    configured_sender = str(cfg.get("sender", "")).strip()
+    if custom_sender and configured_sender:
+        requested_sender = normalize_sms_destination(custom_sender)
+        expected_sender = normalize_sms_destination(configured_sender)
+        if requested_sender != expected_sender:
+            return {
+                "status": "error",
+                "provider": "mobilemessage",
+                "reason": "Sender does not belong to the selected SMS account",
+            }
+    sender_id = _resolve_sender(
+        username,
+        password,
+        (custom_sender or configured_sender).strip(),
+    )
+    if not sender_id:
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "reason": "No registered sender available",
+        }
+
+    payload_msg: Dict[str, Any] = {
+        "to": clean_to,
+        "message": message,
+        "sender": sender_id,
+    }
+    headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+    try:
+        resp = requests.post(
+            f"{API_BASE_URL}/messages",
+            json={"messages": [payload_msg]},
+            auth=HTTPBasicAuth(username, password),
+            headers=headers,
+            timeout=10,
+        )
+        if resp.ok:
+            data = resp.json()
+            results = data.get("results", [])
+            accepted = bool(results) and all(item.get("status") == "success" for item in results)
+            if accepted:
+                return {"status": "success", "provider": "mobilemessage", "data": data}
+            detail = redact_phone_numbers(json.dumps(data, ensure_ascii=True))
+            return {"status": "error", "provider": "mobilemessage", "code": resp.status_code, "detail": detail}
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "code": resp.status_code,
+            "detail": redact_phone_numbers(resp.text),
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "detail": redact_phone_numbers(str(exc)),
+        }
+
+
 def send_sms(
     to_phone: str,
     message: str,
@@ -123,21 +423,9 @@ def send_sms(
 ) -> Dict[str, Any]:
     if account_key != SMS_ACCOUNT_KEY:
         return {"status": "error", "reason": "Unknown SMS account"}
-    cfg = load_config()
-    username = cfg.get("username", "").strip()
-    password = cfg.get("password", "").strip()
-    enabled = cfg.get("enabled", True)
-    
-    if not username or not password:
-        print("MobileMessage dispatch skipped (credentials missing).")
-        return {"status": "skipped", "reason": "Not configured"}
-    if not enabled:
-        print("MobileMessage dispatch skipped (gateway disabled).")
-        return {"status": "skipped", "reason": "Gateway disabled"}
 
     clean_to = normalize_sms_destination(to_phone)
     if not clean_to:
-        print("MobileMessage dispatch blocked (invalid destination phone number).")
         return {
             "status": "error",
             "reason": (
@@ -146,60 +434,142 @@ def send_sms(
             ),
         }
 
-    configured_sender = str(cfg.get("sender", "")).strip()
-    if custom_sender and configured_sender:
-        requested_sender = normalize_sms_destination(custom_sender)
-        expected_sender = normalize_sms_destination(configured_sender)
-        if requested_sender != expected_sender:
-            return {"status": "error", "reason": "Sender does not belong to the selected SMS account"}
-    sender_id = _resolve_sender(
-        username,
-        password,
-        (custom_sender or configured_sender).strip(),
-    )
-    if not sender_id:
-        print("MobileMessage dispatch failed (no registered sender available).")
-        return {"status": "error", "reason": "No registered sender available"}
-    
-    payload_msg: Dict[str, Any] = {
-        "to": clean_to,
-        "message": message
-    }
-    if sender_id:
-        payload_msg["sender"] = sender_id
+    cfg = load_config()
+    provider = str(cfg.get("outboundProvider") or "android_gateway").strip().lower()
+    if provider == "mobilemessage":
+        return _send_via_mobilemessage(cfg, clean_to, message, custom_sender, idempotency_key)
+    return _send_via_android_gateway(cfg, clean_to, message, idempotency_key)
 
-    headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+
+def _send_via_android_gateway_mms(
+    cfg: Dict[str, Any],
+    clean_to: str,
+    text: str,
+    attachments: List[Dict[str, str]],
+    idempotency_key: Optional[str],
+) -> Dict[str, Any]:
+    if not cfg.get("androidGatewayEnabled", True):
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "reason": "Android SMS Gateway is disabled",
+        }
+
+    raw_url = str(cfg.get("androidGatewayUrl") or "").strip()
+    clean_url, emb_user, emb_pass = _parse_gateway_seed_url(raw_url)
+    username = str(cfg.get("androidGatewayUsername") or emb_user or "").strip()
+    password = str(cfg.get("androidGatewayPassword") or emb_pass or "").strip()
+
+    if not clean_url or not username or not password:
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "reason": "Android SMS Gateway is not configured",
+        }
+
+    endpoint = _resolve_android_gateway_endpoint(clean_url)
+    payload: Dict[str, Any] = {
+        "phoneNumbers": [f"+{clean_to}"],
+        "mmsMessage": {
+            "text": text,
+            "attachments": attachments,
+        },
+    }
+    msg_id = _normalize_gateway_message_id(idempotency_key)
+    if msg_id:
+        payload["id"] = msg_id
+
+    sim_slot = _normalize_sim_number(cfg.get("androidGatewaySimNumber"))
+    if sim_slot is not None:
+        payload["simNumber"] = sim_slot
+
     try:
         resp = requests.post(
-            f"{API_BASE_URL}/messages",
-            json={"messages": [payload_msg]},
+            endpoint,
+            json=payload,
             auth=HTTPBasicAuth(username, password),
-            headers=headers,
-            timeout=10
+            timeout=30,
         )
-        if resp.ok:
-            data = resp.json()
-            results = data.get("results", [])
-            accepted = bool(results) and all(item.get("status") == "success" for item in results)
-            if accepted:
-                print(f"MobileMessage accepted SMS for {clean_to}.")
-                return {"status": "success", "data": data}
-            detail = json.dumps(data, ensure_ascii=True)
-            print(f"MobileMessage rejected SMS in response body: {detail}")
-            return {"status": "error", "code": resp.status_code, "detail": detail}
-        else:
-            print(f"MobileMessage API error ({resp.status_code}): {resp.text}")
-            return {"status": "error", "code": resp.status_code, "detail": resp.text}
-    except Exception as e:
-        print(f"MobileMessage request exception: {e}")
-        return {"status": "exception", "detail": str(e)}
+        if resp.status_code in (200, 201, 202):
+            data: Dict[str, Any] = {}
+            try:
+                parsed_json = resp.json()
+                if isinstance(parsed_json, dict):
+                    data = parsed_json
+            except ValueError:
+                data = {}
+
+            top_state = str(data.get("state") or "").strip().lower()
+            recipients = data.get("recipients")
+            has_failed_recipient = isinstance(recipients, list) and any(
+                isinstance(item, dict) and str(item.get("state") or "").strip().lower() == "failed"
+                for item in recipients
+            )
+            if top_state == "failed" or has_failed_recipient:
+                detail = redact_phone_numbers(json.dumps(data, ensure_ascii=True))
+                return {
+                    "status": "error",
+                    "provider": "android_gateway",
+                    "code": resp.status_code,
+                    "detail": detail,
+                }
+            return {
+                "status": "success",
+                "provider": "android_gateway",
+                "data": data,
+            }
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "code": resp.status_code,
+            "detail": redact_phone_numbers(resp.text),
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "provider": "android_gateway",
+            "detail": redact_phone_numbers(str(exc)),
+        }
+
+
+def send_mms(
+    to_phone: str,
+    text: str,
+    attachments: List[Dict[str, str]],
+    idempotency_key: Optional[str] = None,
+    account_key: str = "primary",
+) -> Dict[str, Any]:
+    if account_key != SMS_ACCOUNT_KEY:
+        return {"status": "error", "reason": "Unknown SMS account"}
+
+    clean_to = normalize_sms_destination(to_phone)
+    if not clean_to:
+        return {
+            "status": "error",
+            "reason": (
+                "Invalid destination phone number. Use an Australian mobile in "
+                "04xx xxx xxx or +614xx xxx xxx format."
+            ),
+        }
+
+    cfg = load_config()
+    provider = str(cfg.get("outboundProvider") or "android_gateway").strip().lower()
+    if provider == "mobilemessage":
+        return {
+            "status": "error",
+            "provider": "mobilemessage",
+            "reason": "MMS is not supported by MobileMessage; switch outbound provider to Android SMS Gateway.",
+        }
+    return _send_via_android_gateway_mms(cfg, clean_to, text, attachments, idempotency_key)
 
 
 def delivery_error(result: Dict[str, Any]) -> Optional[str]:
-    """Return a safe operator-facing error when the gateway did not accept the SMS."""
+    """Return a phone-scrubbed operator-facing error when the gateway did not accept the SMS."""
     if result.get("status") == "success":
         return None
     code = result.get("code")
+    provider = result.get("provider")
+    label = "Android SMS Gateway" if provider == "android_gateway" else "MobileMessage"
     reason = result.get("reason") or result.get("detail") or "Unknown gateway error"
-    prefix = f"MobileMessage HTTP {code}" if code else "MobileMessage"
-    return f"{prefix}: {reason}"
+    prefix = f"{label} HTTP {code}" if code else label
+    return redact_phone_numbers(f"{prefix}: {reason}")

@@ -90,7 +90,6 @@ def has_unsafe_literal_learning_detail(text: str) -> bool:
         r"\b(?:\+?61|0)4\d(?:[\s-]?\d){7}\b",
         r"\$\s*\d",
         r"\b(?:price|cost|rate)\s*(?:is|:|of)?\s*\$?\s*\d",
-        r"\b(?:cash|deposit)\b",
         r"\b(?:today|tomorrow)\b",
         r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
         r"\b(?:address|directions?)\s*(?:is|:)",
@@ -164,7 +163,7 @@ def sanitise_reusable_knowledge_template(text: str, account_key: str) -> Optiona
         ) else None
     context = _resolve_provider_context(account_key)
     if context.get("provider_name"):
-        value = re.sub(re.escape(context["provider_name"]), "{provider_name}", value, flags=re.IGNORECASE)
+        value = re.sub(r"\b" + re.escape(context["provider_name"]) + r"\b", "{provider_name}", value, flags=re.IGNORECASE)
     if context.get("information_url"):
         value = re.sub(re.escape(context["information_url"]), "{information_url}", value, flags=re.IGNORECASE)
     for service in _load_line_services(account_key):

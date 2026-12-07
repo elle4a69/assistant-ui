@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 try:
@@ -57,6 +58,12 @@ try:
         resolve_provider_context,
     )
     from backend.core.database import SessionLocal
+    from backend.core.state import CALENDAR_MUTATION_LOCK
+    from backend.services.employee_service import (
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+    )
     from backend.models import (
         CalendarEvent,
         Message,
@@ -88,6 +95,12 @@ except ImportError:
         resolve_provider_context,
     )
     from core.database import SessionLocal
+    from core.state import CALENDAR_MUTATION_LOCK
+    from services.employee_service import (
+        load_employee_app_config,
+        publish_employee_event,
+        redact_phone_numbers,
+    )
     from models import (
         CalendarEvent,
         Message,
@@ -229,6 +242,9 @@ def _add_structured_thread_event(
 
 def load_working_hours() -> List[Dict[str, Any]]:
     working_hours_path = _dyn("WORKING_HOURS_PATH", WORKING_HOURS_PATH)
+    dyn_data = _dyn("DATA_DIR", DATA_DIR)
+    if working_hours_path == WORKING_HOURS_PATH and dyn_data != DATA_DIR:
+        working_hours_path = os.path.join(dyn_data, "working_hours.json")
     if os.path.exists(working_hours_path):
         try:
             with open(working_hours_path, "r", encoding="utf-8") as f:
@@ -239,7 +255,11 @@ def load_working_hours() -> List[Dict[str, Any]]:
 
 def load_availability_config() -> Dict[str, Any]:
     avail_path = _dyn("AVAILABILITY_CONFIG_PATH", AVAILABILITY_CONFIG_PATH)
-    if os.path.exists(avail_path):
+    dyn_data = _dyn("DATA_DIR", DATA_DIR)
+    wh_loader = _dyn("load_working_hours", load_working_hours)
+    if avail_path == AVAILABILITY_CONFIG_PATH and dyn_data != DATA_DIR:
+        avail_path = os.path.join(dyn_data, "availability_config.json")
+    if not (avail_path == AVAILABILITY_CONFIG_PATH and wh_loader is not load_working_hours) and os.path.exists(avail_path):
         try:
             with open(avail_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -389,7 +409,68 @@ def asks_for_redundant_booking_confirmation(message: str) -> bool:
 # Backward-compatible alias
 asks_for_secondary_booking_confirmation = asks_for_redundant_booking_confirmation
 
-def booking_availability_error(start: datetime, duration: int, account_key: str = "primary") -> Optional[str]:
+def subtract_busy_interval(
+    busy_slots: List[Dict[str, datetime]],
+    exclude_start: datetime,
+    exclude_end: datetime,
+) -> List[Dict[str, datetime]]:
+    """Mathematically subtract [exclude_start, exclude_end) from each busy interval."""
+    if exclude_end <= exclude_start:
+        return list(busy_slots)
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    ex_s = exclude_start.astimezone(tz_hobart) if exclude_start.tzinfo else exclude_start.replace(tzinfo=tz_hobart)
+    ex_e = exclude_end.astimezone(tz_hobart) if exclude_end.tzinfo else exclude_end.replace(tzinfo=tz_hobart)
+    remaining: List[Dict[str, datetime]] = []
+    for slot in busy_slots:
+        b_s = slot["start"].astimezone(tz_hobart) if slot["start"].tzinfo else slot["start"].replace(tzinfo=tz_hobart)
+        b_e = slot["end"].astimezone(tz_hobart) if slot["end"].tzinfo else slot["end"].replace(tzinfo=tz_hobart)
+        if ex_e <= b_s or ex_s >= b_e:
+            remaining.append({"start": b_s, "end": b_e})
+        else:
+            if b_s < ex_s:
+                remaining.append({"start": b_s, "end": ex_s})
+            if ex_e < b_e:
+                remaining.append({"start": ex_e, "end": b_e})
+    return remaining
+
+
+def has_overlapping_other_booking(
+    exclude_booking_id: str,
+    interval_start: datetime,
+    interval_end: datetime,
+    db: Optional[Session] = None,
+) -> bool:
+    """Return True if any non-cancelled SQLite CalendarEvent other than exclude_booking_id overlaps [start, end)."""
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    s_naive = (interval_start.astimezone(tz_hobart) if interval_start.tzinfo else interval_start).replace(tzinfo=None)
+    e_naive = (interval_end.astimezone(tz_hobart) if interval_end.tzinfo else interval_end).replace(tzinfo=None)
+    owns_db = db is None
+    local_db = db or _dyn("SessionLocal", SessionLocal)()
+    try:
+        conflict = local_db.query(CalendarEvent.id).filter(
+            CalendarEvent.id != str(exclude_booking_id),
+            CalendarEvent.start_time < e_naive,
+            CalendarEvent.end_time > s_naive,
+            or_(
+                CalendarEvent.status.is_(None),
+                ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+            ),
+        ).first()
+        return conflict is not None
+    finally:
+        if owns_db:
+            local_db.close()
+
+
+def booking_availability_error(
+    start: datetime,
+    duration: int,
+    account_key: str = "primary",
+    *,
+    exclude_booking_id: Optional[str] = None,
+    exclude_interval: Optional[tuple[datetime, datetime]] = None,
+    db: Optional[Session] = None,
+) -> Optional[str]:
     """Return a customer-safe reason when an exact proposed slot cannot be booked."""
     now_fn = _dyn("current_business_time", current_business_time)
     now = now_fn()
@@ -469,6 +550,11 @@ def booking_availability_error(start: datetime, duration: int, account_key: str 
             busy_slots = authoritative_loader(start, end, account_key, require_authoritative=True)
         except (OSError, RuntimeError):
             return "Live calendar availability could not be verified. No booking was made."
+    if exclude_booking_id and exclude_interval is not None:
+        ex_start, ex_end = exclude_interval
+        if not has_overlapping_other_booking(exclude_booking_id, ex_start, ex_end, db=db):
+            busy_slots = subtract_busy_interval(busy_slots, ex_start, ex_end)
+
     if any(
         start < busy["end"] and end > busy["start"]
         for busy in busy_slots
@@ -633,8 +719,12 @@ def confirm_conversational_booking(
             pending_state={"proposal": booking_inputs["pending_before"], "accepted_slot": normalized_start},
             policy_inputs=_availability_policy_inputs(normalized_start[:10] if normalized_start else None),
         )
-    availability_error_fn = _dyn("booking_availability_error", booking_availability_error)
-    availability_error = availability_error_fn(start, duration, thread.sms_account_key)
+    cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
+    with cal_lock:
+        if hasattr(cs, "_cache"):
+            cs._cache.clear()
+        availability_error_fn = _dyn("booking_availability_error", booking_availability_error)
+        availability_error = availability_error_fn(start, duration, thread.sms_account_key)
     lookup_failed = bool(
         availability_error
         and availability_error.startswith("Live calendar availability could not be verified")
@@ -704,10 +794,11 @@ def confirm_conversational_booking(
         f"{proposal['customer_name']} - {proposal['service_name']} "
         f"({booking_provider_name})"
     )
-    booking_id = cs.create_booking(
-        summary=booking_summary, start=start, end=end,
-        customer_phone=thread.customer_phone, sms_account_key=thread.sms_account_key,
-    )
+    with cal_lock:
+        booking_id = cs.create_booking(
+            summary=booking_summary, start=start, end=end,
+            customer_phone=thread.customer_phone, sms_account_key=thread.sms_account_key,
+        )
     if not booking_id:
         if audit:
             _add_structured_thread_event(
@@ -766,8 +857,8 @@ def confirm_conversational_booking(
         prompts_dir = _dyn("PROMPTS_DIR", PROMPTS_DIR)
         template_path = os.path.join(prompts_dir, "sms_confirmation_template.txt")
         template = (
-            "Hi {name}, your booking for {service} on {time} is confirmed!\n\n"
-            "When you arrive, tap: {arrival_link}"
+            "Hey {name}, your booking for {service} at {time} is confirmed. "
+            "Please tap here for address & arrival instructions: {arrival_link}"
         )
         if os.path.exists(template_path):
             try:
@@ -796,7 +887,7 @@ def confirm_conversational_booking(
             "arrival_link": proposal["arrival_link"],
         })
         if "{arrival_link}" not in template:
-            confirmation_text = f"{confirmation_text.rstrip()}\n\nWhen you arrive, tap: {proposal['arrival_link']}"
+            confirmation_text = f"{confirmation_text.rstrip()}\n\nPlease tap here for address & arrival instructions: {proposal['arrival_link']}"
         confirmation_message = Message(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
@@ -811,10 +902,6 @@ def confirm_conversational_booking(
             account_key=thread.sms_account_key,
         )
         delivery_failure = mobilemessage_service.delivery_error(dispatch_result)
-        if dispatch_result.get("status") == "skipped" or (
-            delivery_failure and "skipped" in str(delivery_failure).lower()
-        ):
-            delivery_failure = None
         if delivery_failure:
             confirmation_message.role = "draft"
             thread.state = "needs-review"
@@ -846,6 +933,28 @@ def confirm_conversational_booking(
             pending_after=False,
             elapsed_ms=round((time.monotonic() - attempted_at) * 1000),
         )
+    try:
+        emp_cfg = load_employee_app_config()
+        publish_employee_event(
+            event_type="new_booking",
+            alert_id=f"booking:{booking_id}",
+            payload={
+                "category": "new_booking",
+                "behavior": "burst",
+                "burstCount": int(emp_cfg.get("newBookingChimeCount", 2)),
+                "forceMaxAlarmVolume": True,
+                "title": "New Booking Confirmed",
+                "bodyLines": [
+                    redact_phone_numbers(f"{proposal['customer_name']} · {proposal['service_name']}"),
+                    start.strftime("%a %d %b, %I:%M %p"),
+                ],
+                "ackEndpoint": None,
+                "deepLinkPath": "/bookings",
+                "bookingId": str(booking_id),
+            },
+        )
+    except Exception:
+        pass
     return {"status": "confirmed", "booking": proposal}, True
 
 
@@ -1553,6 +1662,8 @@ async def booking_reminder_worker() -> None:
 
 
 __all__ = [
+    "subtract_busy_interval",
+    "has_overlapping_other_booking",
     "booking_availability_error",
     "propose_conversational_booking",
     "confirm_conversational_booking",

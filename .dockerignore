@@ -34,3 +34,8 @@ docs/training-rag-replacement/
 *.jsonl
 !backend/data/approved_intent_examples.jsonl
 !backend/data/approved_knowledge_cards.jsonl
+
+# Secret keys and Android shell exclusions
+backend/data/*.key
+android/
+tmp/

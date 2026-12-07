@@ -57,7 +57,10 @@ def _fire_http_ping(url: str) -> None:
             "User-Agent": "AssistantUI-Relay-Doorbell/1.0",
         }
 
-        if username and password:
+        bearer_token = os.getenv("ANDROID_GATEWAY_TOKEN", "").strip()
+        if bearer_token:
+            headers["Authorization"] = f"Bearer {bearer_token}"
+        elif username and password:
             token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
             headers["Authorization"] = f"Basic {token}"
         elif username:
@@ -186,7 +189,7 @@ def check_stranded_and_retry_caps(db: Session) -> int:
                 )
             db.commit()
 
-    cutoff = datetime.utcnow() - timedelta(seconds=15)
+    cutoff = datetime.utcnow() - timedelta(seconds=60)
     stranded_count = (
         db.query(outbound_cls)
         .filter(
@@ -197,10 +200,10 @@ def check_stranded_and_retry_caps(db: Session) -> int:
     )
     if stranded_count > 0:
         logger.warning(
-            "Found %d stranded pending outbound message(s); forcing gateway wake-up.",
+            "Found %d stranded pending outbound message(s); triggering gateway wake-up.",
             stranded_count,
         )
-        trigger_gateway_wakeup(force=True)
+        trigger_gateway_wakeup(force=False, target_key="stranded_watchdog", cooldown_seconds=120.0)
     return stranded_count
 
 
@@ -256,7 +259,10 @@ async def start_gateway_heartbeat_worker(interval_seconds: int = 1800) -> None:
             headers = {
                 "User-Agent": "AssistantUI-Relay-Heartbeat/1.0",
             }
-            if username and password:
+            bearer_token = os.getenv("ANDROID_GATEWAY_TOKEN", "").strip()
+            if bearer_token:
+                headers["Authorization"] = f"Bearer {bearer_token}"
+            elif username and password:
                 token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
                 headers["Authorization"] = f"Basic {token}"
             elif username:

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.models.domain import ArrivalSession, BlockedContact, CalendarEvent, Message, Note, Thread, ThreadEvent
@@ -146,10 +147,10 @@ def migrate_database_state(db: Session) -> None:
         else:
             legacy.sms_account_key = SMS_ACCOUNT_KEY
 
-    db.query(CalendarEvent).filter(CalendarEvent.sms_account_key != SMS_ACCOUNT_KEY).update(
-        {CalendarEvent.sms_account_key: SMS_ACCOUNT_KEY}, synchronize_session=False
-    )
-    db.query(ArrivalSession).filter(ArrivalSession.sms_account_key != SMS_ACCOUNT_KEY).update(
-        {ArrivalSession.sms_account_key: SMS_ACCOUNT_KEY}, synchronize_session=False
-    )
+    db.query(CalendarEvent).filter(
+        or_(CalendarEvent.sms_account_key.is_(None), CalendarEvent.sms_account_key != SMS_ACCOUNT_KEY)
+    ).update({CalendarEvent.sms_account_key: SMS_ACCOUNT_KEY}, synchronize_session=False)
+    db.query(ArrivalSession).filter(
+        or_(ArrivalSession.sms_account_key.is_(None), ArrivalSession.sms_account_key != SMS_ACCOUNT_KEY)
+    ).update({ArrivalSession.sms_account_key: SMS_ACCOUNT_KEY}, synchronize_session=False)
     db.commit()

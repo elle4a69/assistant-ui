@@ -47,7 +47,7 @@ Customer / SMS provider                 Staff browser / public visitor
 | Persistence | SQLAlchemy with SQLite by default | SQLite WAL, FK enforcement and a 30-second busy timeout; can use `DATABASE_URL` for another SQLAlchemy-supported database. |
 | AI | OpenAI Responses API; Realtime session relay | Uses structured tool calls, `store=False`, and server-held credentials. No API key is sent to the browser. |
 | Calendar | Google Calendar API when service-account credentials are available; SQLite `calendar_events` fallback otherwise | A caller must not infer that a missing Google credential means live availability is empty; the service uses the local fallback. |
-| SMS | MobileMessage Australia adapter; admin simulator bypasses provider sending | Inbound webhook requires a configured destination line. Manual/bulk sends use idempotency keys. |
+| SMS | Unified single-line (`primary`) transport: `android-sms-gateway` (`sms-gateway-hub`) default outbound + dual-active inbound (`POST /webhook/inbound` & `POST /webhooks/sms`) | Outbound `send_sms()` routes 100% through `outboundProvider` (`android_gateway` default, or `mobilemessage`) and fails closed (`502`) on gateway errors. |
 | Hosting | Docker builds frontend then serves FastAPI; Fly configuration is included | The production process listens on `8080`; Fly mounts `/data` as durable storage. |
 
 ### State and persistence locations
@@ -69,6 +69,7 @@ At start-up, the service creates additive database schema, migrates persisted st
 |---|---|---|
 | Customer | SMS, public booking form/embed, an arrival invite route | No admin session. Can submit a customer message, use the booking UI, and activate/use their scoped arrival session token. |
 | Staff/operator | SMS Triage Dashboard, bookings, arrivals | Can take over/escalate/resolve threads, add notes, send replies, edit/approve/discard AI drafts, manage bookings and customer arrival chats. The current UI identifies the staff actor with a configured/static client-side agent identifier. |
+| Employee (`role="employee"`) | Scoped 3-tab web/Android shell (`/bookings`, `/availability`, `/arrivals`) | Separate PBKDF2-HMAC-SHA256 login + `authEpoch`-revocable session cookie. Default-deny `403 Forbidden` on all non-allowlisted routes (including `POST /api/calendar/bookings`, `/api/threads*`, and `/api/settings/mobilemessage`). All responses and `502` error details are scrubbed via `redact_phone_numbers()` and omit `customerPhone`, `notes`, and `threadId`. |
 | Owner/admin | All authenticated SPA workspaces, settings, operations chat and agent console | Can change business configuration, prompts/knowledge, review curator proposals, export messages, run operations investigations and explicitly approve protected actions. |
 | External system | Webhook/API caller, FastAPI Bookings discovery provider, GitHub worker | Uses server-side contracts only. It never receives application AI keys, booking tokens, SMS credentials, or persistent cookies. |
 
@@ -149,7 +150,8 @@ Settings is a collection of administrative controls rather than a generic key-va
 - add-on catalogue with price, extra time and compatible services;
 - weekly working-hours editor;
 - booking confirmation template and booking-reminder configuration;
-- MobileMessage credentials/status and inbound webhook guidance;
+- Unified SMS Transport & Android Gateway (`outboundProvider` selector defaulting to `android_gateway`, independent `androidGatewayEnabled` and `mobilemessageEnabled` inbound toggles, `androidGatewayUrl`/credentials/SIM `1..3`/webhook secret, and MobileMessage credentials);
+- Employee App, Arrival Window & Voice Calling (`employeeEnabled`, PBKDF2 credentials, `±30m` arrival window & self-service cutoff, offline Android SMS trigger numbers/keywords, `newBookingChimeCount`, and WebRTC STUN/TURN/`turns:...:443` + `webrtcForceRelay`);
 - manual Q&A rules and first-contact delayed responder settings;
 - quick replies and SMS line profile/autoreply configuration;
 - blocked contacts, bulk SMS with recipient validation/deduplication and a client request ID, plus message CSV export;
@@ -164,7 +166,7 @@ Changes to service data, prompts and many settings are file-backed. Updates need
 
 - **Public booking:** presents active services, pricing and configured duration; loads current availability and supports a native, non-iframe embedding build. The separate `booking-inline.js` entry is intended to render booking cards directly on a website.
 - **Calendar Manager:** day-oriented timeline respecting configured working hours; lists/edits/deletes/creates bookings and can create an arrival invite.
-- **Arrival client/provider:** an invitation becomes a customer-scoped session with idempotent activation, check-in status, a short-lived client token and two-way messages. Provider view lists waiting/active arrivals, acknowledges them, sends staff replies and closes sessions. The shell raises periodic visual/audio alerts for due customer arrivals.
+- **Arrival client/provider (`/arrival` & `/arrivals`):** `/a/{code}` redirects to `/arrival#invite={code}`, where `ArrivalClientView.tsx` persists `arrival.inviteToken` in `sessionStorage` strictly before `history.replaceState` clears the URL hash. Customers see Service Booked, `Australia/Hobart` Date & Time, and `$` Price at the top of the screen even days before check-in opens, can self-service reschedule (`POST /api/arrival/slots` -> `POST /api/arrival/reschedule`) or cancel (`POST /api/arrival/cancel`), unlock `"I've arrived"` inside `start_time ± 30m`, message two-way (mirrored to/from real SMS), and place anonymized browser-to-app WebRTC audio calls (`10s` fail-closed ICE watchdog). Provider `/arrivals` supports direct acknowledgement (`POST /api/arrival/admin/sessions/{id}/acknowledge`), fail-closed SMS replies, and two-way WebRTC calling (sending an automatic wake-up SMS link when calling an offline client).
 - **SMS Simulator:** sends simulated inbound messages through the same backend responder pipeline but reports zero provider sends. It is suitable for safe functional testing.
 - **Boot Camp:** runs simulated conversations against personas, lets an operator apply/undo a style profile and pause/resume/stop/reset a run. It is explicitly non-production: no SMS or bookings are made.
 - **Business Assistant:** is a persistent owner-only operations conversation with current system snapshot, constrained tools and optional realtime voice session. It is distinct from the autonomous coding agent.
@@ -174,7 +176,7 @@ Changes to service data, prompts and many settings are file-backed. Updates need
 ### 5.1 Inbound SMS processing
 
 1. The SMS provider calls `POST /webhooks/sms` with `from`, `to`, `body`, optional provider message ID and received time. Compatible aliases such as `sender`, `message`, `message_id` and `received_at` are normalised.
-2. The destination number must match an enabled/configured SMS account. Unknown/missing destinations fail with HTTP 422 rather than defaulting to a line.
+2. The destination number must match an enabled/configured SMS account. Unknown/missing destinations fail with HTTP 422 rather than defaulting to a line. Both `POST /webhook/inbound` and `POST /webhooks/sms` (and `process_inbound_sms`) also enforce three inbound safety guards that return HTTP `200 {"status": "ignored", "reason": ...}` without persisting messages or triggering AI replies: AU mobile sender prefix validation (`614`/`04` digits-only, `invalid_sender_prefix`), self-sender blocking (`sender == recipient` or configured own business number, `self_sender`), and a 5-minute (`300s`) outbound-echo check against recent `system`/`agent` messages on the thread (`outbound_echo`).
 3. The service atomically claims provider message IDs through `inbound_webhook_receipts` to prevent duplicate webhook processing.
 4. It obtains or creates the `(sms_account_key, customer_phone)` thread, records the customer message, increments relevant state, and emits thread events.
 5. It blocks auto-reply if the contact is blocked, the global/per-thread switch is off, human takeover/escalation is active, or safety/availability conditions demand review.
@@ -357,6 +359,8 @@ All JSON endpoints return standard FastAPI validation errors for malformed reque
 | `GET /api/auth/status` | Returns whether an admin session is authenticated. |
 | `POST /api/auth/login` | `{username,password}`; validates admin credentials and sets signed HttpOnly session cookie. |
 | `POST /api/auth/logout` | Deletes admin session cookie. |
+| `GET /api/auth/status` & `POST /api/auth/login` | Returns `{authenticated, role: "admin" | "employee" | null}`; sets role-isolated HMAC session cookie. |
+| `POST /webhook/inbound` | Android SMS Gateway inbound webhook (`androidGatewayEnabled`, optional `X-Webhook-Secret`/`?secret=`, `phoneNumber`/`messageId` normalization, arrival SMS tunnel). |
 | `POST /webhooks/sms` | Inbound provider webhook; validates destination/account, deduplicates and starts responder processing. |
 | `POST /api/admin/sms-simulator` | Authenticated simulation of inbound SMS, returns normal pipeline result and `provider_sends: 0`. |
 
@@ -403,6 +407,17 @@ All JSON endpoints return standard FastAPI validation errors for malformed reque
 | `GET /api/arrival/admin/sessions` | Admin arrival session list. |
 | `GET /api/arrival/admin/sessions/{session_id}` | Admin detail. |
 | `POST /api/arrival/admin/sessions/{session_id}/messages` | Admin arrival-chat message. |
+| `POST /api/arrival/slots` | Customer self-service reschedule availability (subtracts current booking interval when non-overlapping). |
+| `POST /api/arrival/reschedule` | Locked (`CALENDAR_MUTATION_LOCK`), fail-closed Google Calendar + SQLite self-service reschedule & reminder reset. |
+| `POST /api/arrival/cancel` | Locked, fail-closed Google Calendar + SQLite self-service cancellation. |
+| `POST /api/arrival/admin/sessions/for-booking/{booking_id}` | Idempotently fetches or initializes an `ArrivalSession` without revoking sent SMS links. |
+| `POST /api/arrival/admin/sessions/{session_id}/acknowledge` | Employee-safe arrival acknowledgement (no `threadId` required) + SSE silence event. |
+| `PUT /api/arrival/admin/quick-replies` | Persists customizable arrival-chat quick-reply presets accessible to `admin` and `employee` sessions. |
+| `GET /employee.apk` & `GET /static/employee.apk` | Public Android Employee shell APK download serving `/data/data/static/assistant-ui-employee.apk` from the persistent Fly volume (or local debug build), failing closed with `404` when absent. |
+| `GET/POST /api/arrival/{client|admin/sessions}/{session_id}/call*` | Anonymized WebRTC voice call signaling (`offer`, `{call_id}/answer`, `{call_id}/ice`, `{call_id}/hangup`) under `WEBRTC_SIGNAL_LOCK` with composite `(call_id, session_id)` check, `409` glare guard, `45s` ring timeout, and offline wake-up SMS. |
+| `GET /api/employee/app-config` | Runtime config, `frontendBuildId`, arrival window, SMS triggers, and WebRTC ICE servers for Employee web/Android shell. |
+| `GET /api/employee/events` | Pool-safe async SSE stream (`Last-Event-ID` replay, `15s` `: keepalive` heartbeats, phone-scrubbed envelopes, 7-day retention). |
+| `GET/POST /api/settings/employee-app` | Admin configuration for Employee RBAC, arrival windows, SMS alarm triggers, and WebRTC STUN/TURN/`webrtcForceRelay`. |
 | `POST /api/arrival/admin/sessions/{session_id}/close` | Close session. |
 | `POST /api/threads/{thread_id}/arrivals/{session_id}/acknowledge` | Mark an arrival alert acknowledged against a thread. |
 | `GET /api/push/config` | Push capability/public config. |
@@ -425,7 +440,7 @@ All JSON endpoints return standard FastAPI validation errors for malformed reque
 | `GET/POST /api/services` | Shared catalogue; `active_only=true` filters unavailable services. |
 | `GET/POST /api/service-addons` | Service add-on catalogue. |
 | `GET/POST /api/settings/sms-confirmation` | SMS confirmation template. |
-| `GET/POST /api/settings/learnings` and entry actions | Create/list/edit/delete/manual learning; approve, bulk approve, redraft, classify and move to review. |
+| `GET/POST /api/settings/learnings` and entry actions (including `POST /api/settings/learnings/{entry_id}/archive`) | Create/list/edit/delete/manual learning; approve, archive (`retrieval_enabled: false`), bulk approve, redraft, classify and move to review. |
 | `POST /api/settings/learnings/sms-pair-preview` | Safe preview of candidate learning from SMS pairs. |
 | `POST /api/settings/learnings/sms-pair-import` | Imports selected candidate pairs into review flow. |
 | `GET /api/settings/knowledge-curator` | Curator run/proposal state. |
@@ -478,7 +493,9 @@ There is also a legacy `POST /api/locanto/sync` adapter for external classified 
 | `Note` | thread, staff actor, text/time | Internal-only triage annotation. |
 | `ThreadEvent` | thread, type, actor, metadata/time | Immutable-style operational audit stream; metadata should be treated as event-specific. |
 | `CalendarEvent` | summary, customer/account/thread references, start/end, status, notes/amount | Local calendar fallback/mirror and appointment relation. |
-| `ArrivalSession` / `ArrivalChatMessage` | booking/thread links, hashed tokens, state/expiry/alerts/acknowledgment, messages | Customer-arrival token boundary and audit state. |
+| `ArrivalSession` / `ArrivalChatMessage` | booking/thread links, hashed tokens, `link_nonce` (16–17 char `/a/{code}` derivation), `client_last_seen_at`, state/expiry/alerts/acknowledgment, messages | Customer-arrival token boundary, online presence, and audit state. |
+| `ArrivalCallSession` (`arrival_call_sessions`) | `id`, `arrival_session_id`, `caller`, `status`, `offer_sdp`, `answer_sdp`, batched ICE candidate JSON arrays, `sms_wake_sent`, timestamps | Ephemeral anonymized WebRTC voice call signaling state. |
+| `EmployeeAppEvent` (`employee_app_events`) | autoincrement `id` (`Last-Event-ID`), `event_type`, `alert_id`, phone-scrubbed `payload_json`, `created_at` | Durable ledger backing connection-pool-safe Employee SSE replay and native Android alarms. |
 | `BlockedContact` | account/customer unique key | Customer suppression control. |
 | `PushSubscription` / `NotificationDelivery` | browser transport, delivery dedupe key | Operational alerts without storing message contents in delivery ledger. |
 | `OperationsChatMessage`, `OperationsMemory`, `OperationsAction`, `SupportTicket` | owner conversation, non-secret memory, audited action proposal, customer-safe ticket status | Operations conversational/control plane. |
@@ -497,6 +514,8 @@ There is also a legacy `POST /api/locanto/sync` adapter for external classified 
 8. **Use the authenticated operations protocol.** Do not connect arbitrary browsers/services to `/ws/agent`; it requires signed session and strict same-origin validation. Do not turn virtual operations tools into shell access.
 9. **Apply retention/minimisation.** Agent event history, scratch data and outcome signal buffers are deliberately bounded. New analytics should preserve redaction, retention and data-minimisation characteristics.
 10. **Do not rely on implicit defaults.** Unknown inbound SMS destination, unclear knowledge scope, stale curator proposal, ambiguous booking confirmation and unsafe AI output all intentionally require a controlled failure/review path.
+11. **WebRTC Peer IP Privacy (`webrtcForceRelay`) & CGNAT Traversal.** Direct peer-to-peer WebRTC ICE candidate exchange exposes endpoint IP addresses between peers unless relayed. Deployments requiring strict network IP masking between staff and customers (as well as reliable traversal across Australian mobile 4G/5G CGNAT) must configure `webrtcTurnUrls` (`turn:` on `:3478` and `turns:` on `:443?transport=tcp`) and enable `webrtcForceRelay: true` (`iceTransportPolicy: 'relay'`).
+12. **Additive SQLite Schema & Safe Rollback.** Schema additions (`arrival_sessions.link_nonce`, `arrival_sessions.client_last_seen_at`, `employee_app_events`, and `arrival_call_sessions`) are strictly additive and non-destructive. Rolling back application binaries requires zero data migration because legacy builds ignore nullable `link_nonce`/`client_last_seen_at` columns; if post-rollback table cleanup is desired after stopping the service and backing up `assistant.db`, run `DROP TABLE IF EXISTS arrival_call_sessions; DROP TABLE IF EXISTS employee_app_events;`.
 
 ## 12. Integration recommendations and non-goals
 

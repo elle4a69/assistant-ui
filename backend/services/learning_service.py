@@ -151,7 +151,7 @@ def save_learned_information(
     entry["retrieval_enabled"] = bool(
         classification.get("retrieval_enabled")
         and not unsafe
-        and entry["scope"] in {"primary", "secondary"}
+        and entry["scope"] == "primary"
     )
     upsert_fn = _dyn("_upsert_learned_information_entry", _upsert_learned_information_entry)
     if upsert_fn(entry) is False:
@@ -473,17 +473,21 @@ def generate_manual_learning(topic: str, owner_guidance: str) -> Dict[str, str]:
         )
 
     instructions = (
-        "You structure authoritative business-owner guidance for a customer-service AI knowledge base. "
+        "You structure authoritative owner guidance for Tori (sole operator) in her casual first-person texting voice. "
         "Preserve the owner's meaning and distinguish an operational action from suggested wording. "
         "Do not invent facts, prices, availability, policies, names, locations, promises, or steps. "
-        "Write instruction as a concise imperative describing what the AI should do. Only populate "
-        "example_reply when the owner supplied wording or clearly asked what to say; otherwise use an "
-        "empty string. Preserve useful reusable wording by replacing volatile details with only these approved "
-        "tokens: {line_provider_name}, {line_information_url}, {website}, {suburb}, {service}, {price}, "
-        "{date}, {time}. Never include a literal URL, booking link, phone number, price, payment term, deposit, "
-        "availability claim, address, arrival direction, or customer-specific detail in a learned record. A link "
-        "is dynamic line configuration, not learned knowledge. For availability, write an instruction to check "
-        "the live calendar rather than claiming a templated time is free. "
+        "Write instruction as a concise imperative describing what Tori should do (checking your availability, your services, "
+        "or my bio page and answering directly in the same message). Only populate example_reply when the owner supplied wording "
+        "or clearly asked what to say; otherwise use an empty string. When populated, write example_reply in Tori's casual "
+        "first-person texting voice (I/my, never we/our), and always refer to {line_information_url} as 'my bio page' rather "
+        "than 'a link' or 'my link'. Forbid stalling replies ('I'll check...', 'let me check and let you know', "
+        "'then confirm') and forbid backend jargon ('live calendar', 'service catalogue', 'service options', 'provider', "
+        "'line information link', 'booking system') in both instruction and example_reply. Preserve useful reusable wording by "
+        "replacing volatile details with only these approved tokens: {line_provider_name}, {line_information_url}, {website}, "
+        "{suburb}, {service}, {price}, {date}, {time}. Never include a literal URL, booking link, phone number, price, payment term, "
+        "deposit, availability claim, address, arrival direction, or customer-specific detail in a learned record. A link is dynamic "
+        "configuration, not learned knowledge. For availability, instruct checking your availability before confirming times and "
+        "answering directly rather than claiming a templated time is free. "
         "Make applies_when specific enough for retrieval but broadly reusable. Return only "
         "valid JSON with exactly these string fields: topic, applies_when, instruction, example_reply."
     )
