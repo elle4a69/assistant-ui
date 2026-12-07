@@ -650,13 +650,13 @@ export default function ArrivalClientView() {
 
   if (!inviteToken) {
     return (
-      <main className="flex min-h-0 flex-1 w-full items-center justify-center overflow-y-auto bg-slate-950 px-5 py-8 text-white">
-        <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-6 text-center shadow-2xl">
-          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-300">
+      <main className="flex min-h-0 flex-1 w-full items-center justify-center overflow-y-auto bg-black px-5 py-8 text-white">
+        <section className="w-full max-w-md rounded-3xl border border-white/15 bg-zinc-950 p-6 text-center shadow-2xl">
+          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/10 text-white">
             <MapPin className="h-8 w-8" />
           </div>
-          <h1 className="text-2xl font-black">Appointment Arrival</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-400">
+          <h1 className="text-2xl font-black text-white">Appointment Arrival</h1>
+          <p className="mt-2 text-sm leading-6 text-zinc-300">
             Open the private link sent in your booking confirmation SMS to view your appointment, manage your time, or check in when you arrive.
           </p>
         </section>
@@ -692,12 +692,12 @@ export default function ArrivalClientView() {
   );
 
   return (
-    <main className="flex min-h-0 flex-1 w-full flex-col overflow-y-auto bg-slate-100 text-slate-900">
+    <main className="flex min-h-0 flex-1 w-full flex-col overflow-y-auto bg-black text-white">
       {/* Persistent audio element unlocked synchronously inside Call / Answer click gesture */}
       <audio ref={voiceCall.remoteAudioRef} playsInline autoPlay className="hidden" />
 
       {/* Top Booking Summary Header — always prominent even days before check-in opens */}
-      <header className="shrink-0 bg-slate-950 px-4 py-3 text-white shadow-md">
+      <header className="shrink-0 bg-black border-b border-white/10 px-4 py-3 text-white shadow-md">
         <div className="mx-auto w-full max-w-2xl">
           <div className="flex items-start justify-between gap-3">
             {!avatarLoadFailed && (
@@ -720,7 +720,7 @@ export default function ArrivalClientView() {
                           ? 'bg-teal-500/20 text-teal-200 border border-teal-400/30'
                           : effectiveWindow.windowState === 'too_early'
                             ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/30'
-                            : 'bg-slate-700 text-slate-300'
+                            : 'bg-zinc-800 text-zinc-300 border border-white/10'
                   }`}
                 >
                   {isBookingCancelled
@@ -750,8 +750,8 @@ export default function ArrivalClientView() {
               </h1>
 
               {booking && (
-                <p data-testid="arrival-booking-datetime" className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-300 sm:text-sm">
-                  <Calendar className="h-4 w-4 shrink-0 text-indigo-300" />
+                <p data-testid="arrival-booking-datetime" className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-zinc-200 sm:text-sm">
+                  <Calendar className="h-4 w-4 shrink-0 text-zinc-300" />
                   <span>{formatHobartDateTimeRange(booking.startTime, booking.endTime)}</span>
                 </p>
               )}
@@ -761,7 +761,7 @@ export default function ArrivalClientView() {
               <button
                 type="button"
                 onClick={() => setSpeakReplies(prev => !prev)}
-                className="shrink-0 rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200 hover:bg-white/10"
+                className="shrink-0 rounded-xl border border-white/15 bg-white/5 p-2.5 text-zinc-200 hover:bg-white/10"
                 title="Read replies aloud"
                 aria-label="Read replies aloud"
               >
@@ -774,40 +774,40 @@ export default function ArrivalClientView() {
 
       <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col space-y-3 px-4 pt-1.5 pb-4">
         {loadingInitial && (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600 shadow-sm">
-            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+          <div className="flex items-center justify-center gap-2 rounded-2xl border border-white/15 bg-zinc-950 p-6 text-sm font-bold text-zinc-300 shadow-sm">
+            <Loader2 className="h-5 w-5 animate-spin text-amber-300" />
             <span>Loading your booking details…</span>
           </div>
         )}
 
         {notice && (
-          <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+          <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-950/60 px-4 py-3 text-xs font-bold text-emerald-200">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
               <span>{notice}</span>
             </div>
-            <button type="button" onClick={() => setNotice('')} className="text-emerald-700 hover:text-emerald-950">Dismiss</button>
+            <button type="button" onClick={() => setNotice('')} className="text-emerald-300 hover:text-white">Dismiss</button>
           </div>
         )}
 
         {error && (
-          <div role="alert" className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+          <div role="alert" className="flex items-center justify-between gap-2 rounded-2xl border border-rose-500/30 bg-rose-950/60 px-4 py-3 text-xs font-bold text-rose-200">
             <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
               <span>{error}</span>
             </div>
-            <button type="button" onClick={() => setError('')} className="text-rose-600 hover:text-rose-900">Dismiss</button>
+            <button type="button" onClick={() => setError('')} className="text-rose-300 hover:text-white">Dismiss</button>
           </div>
         )}
 
         {/* Cancelled Booking Clean Confirmation Card */}
         {!loadingInitial && isBookingCancelled && (
-          <div data-testid="arrival-cancelled-card" className="rounded-3xl border border-rose-200 bg-white p-6 text-center shadow-sm">
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+          <div data-testid="arrival-cancelled-card" className="rounded-3xl border border-rose-500/30 bg-zinc-950 p-6 text-center shadow-sm">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
               <XCircle className="h-8 w-8" />
             </div>
-            <h2 className="text-xl font-black text-slate-900">Booking Cancelled</h2>
-            <p className="mt-2 text-sm text-slate-600">
+            <h2 className="text-xl font-black text-white">Booking Cancelled</h2>
+            <p className="mt-2 text-sm text-zinc-300">
               Your appointment{booking ? ` for ${summaryParts.serviceName}` : ''} has been cancelled. Check-in, chat, and calling are closed for this link.
             </p>
           </div>
@@ -819,13 +819,13 @@ export default function ArrivalClientView() {
             {arrivalAddress && (
               <div
                 data-testid="arrival-address-card"
-                className="rounded-2xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm"
+                className="rounded-2xl border border-white/10 bg-black px-2.5 py-1.5 shadow-sm"
               >
                 <div className="flex items-center gap-2">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white">
                     <MapPin className="h-4 w-4" />
                   </div>
-                  <p className="whitespace-pre-line text-sm font-bold text-slate-900">{arrivalAddress}</p>
+                  <p className="whitespace-pre-line text-sm font-bold text-white">{arrivalAddress}</p>
                 </div>
               </div>
             )}
@@ -836,10 +836,10 @@ export default function ArrivalClientView() {
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="arrival-maps-button"
-                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 text-sm font-black text-indigo-800 shadow-sm transition hover:bg-indigo-100"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/70 bg-gradient-to-b from-zinc-100 via-zinc-300 to-zinc-400 px-4 py-3.5 text-sm font-black tracking-wide text-zinc-950 shadow-[0_6px_24px_rgba(255,255,255,0.12)] transition hover:brightness-105 active:scale-[0.98]"
               >
                 <MapPin className="h-4 w-4 shrink-0" />
-                <span>Google Maps Navigation</span>
+                <span>Tap here for Google Maps navigation</span>
               </a>
             )}
 
@@ -851,7 +851,7 @@ export default function ArrivalClientView() {
               }}
               disabled={activating}
               data-testid="arrival-checkin-button"
-              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 hover:bg-amber-300 py-3.5 px-4 text-base sm:text-xl font-semibold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-amber-200/80 bg-gradient-to-b from-amber-200 via-yellow-400 to-amber-500 py-3.5 px-4 text-base sm:text-xl font-black tracking-wide text-zinc-950 shadow-[0_8px_28px_rgba(245,158,11,0.28)] transition hover:brightness-105 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {activating && <Loader2 className="h-5 w-5 animate-spin" />}
               <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
@@ -860,9 +860,9 @@ export default function ArrivalClientView() {
             {Boolean((parkingImageUrl && !parkingImageLoadFailed) || arrivalParkingInstructions) && (
               <div
                 data-testid="arrival-parking-card"
-                className="rounded-2xl border border-slate-200 bg-white px-3 py-2 shadow-sm"
+                className="rounded-2xl border border-white/10 bg-black px-3 py-1.5"
               >
-                <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">Parking Instructions</p>
+                <p className="text-xs font-black uppercase tracking-widest text-white">Parking Instructions</p>
               </div>
             )}
 
@@ -872,14 +872,14 @@ export default function ArrivalClientView() {
                 alt="Parking instructions"
                 data-testid="arrival-parking-image"
                 onError={() => setParkingImageLoadFailed(true)}
-                className="w-full max-w-sm mx-auto aspect-square rounded-2xl object-cover shadow-sm"
+                className="w-full max-w-sm mx-auto h-auto rounded-2xl object-contain shadow-sm"
               />
             )}
 
             {/* Subtle Self-Service Reschedule & Cancel Links */}
             {canSelfManage && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div className="flex flex-col items-center gap-2 text-center text-xs text-slate-500">
+              <div className="rounded-2xl border border-white/15 bg-zinc-950 p-4 shadow-sm">
+                <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
                   {!alreadyRescheduled && (
                     <button
                       type="button"
@@ -891,7 +891,7 @@ export default function ArrivalClientView() {
                         }
                       }}
                       data-testid="arrival-reschedule-toggle"
-                      className="font-semibold text-indigo-600 underline underline-offset-2 hover:text-indigo-800"
+                      className="font-semibold text-zinc-200 underline underline-offset-2 hover:text-white"
                     >
                       {rescheduleOpen ? 'Close time picker' : 'If you need to reschedule your appointment, tap here.'}
                     </button>
@@ -903,27 +903,27 @@ export default function ArrivalClientView() {
                       setCancelConfirmOpen(prev => !prev);
                     }}
                     data-testid="arrival-cancel-toggle"
-                    className="font-semibold text-rose-600 underline underline-offset-2 hover:text-rose-800"
+                    className="font-semibold text-rose-400 underline underline-offset-2 hover:text-rose-300"
                   >
                     If you need to cancel it, tap here.
                   </button>
                 </div>
 
                 {rescheduleOpen && (
-                  <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
+                  <div className="mt-4 rounded-2xl border border-white/15 bg-black p-4 text-left">
                     {loadingSlots ? (
-                      <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-slate-600">
-                        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-zinc-300">
+                        <Loader2 className="h-4 w-4 animate-spin text-amber-300" />
                         <span>Checking live availability…</span>
                       </div>
                     ) : dateKeys.length === 0 ? (
-                      <p className="py-4 text-center text-xs font-semibold text-slate-500">
+                      <p className="py-4 text-center text-xs font-semibold text-zinc-400">
                         No alternative slots are currently open online.
                       </p>
                     ) : (
                       <div className="space-y-4">
                         <div>
-                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">1. Choose Date</p>
+                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-zinc-400">1. Choose Date</p>
                           <div className="flex gap-2 overflow-x-auto pb-1">
                             {dateKeys.map(dateKey => (
                               <button
@@ -935,8 +935,8 @@ export default function ArrivalClientView() {
                                 }}
                                 className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                                   selectedDateKey === dateKey
-                                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
+                                    ? 'border-amber-300 bg-amber-400 text-zinc-950'
+                                    : 'border-white/15 bg-zinc-950 text-zinc-200 hover:border-white/40'
                                 }`}
                               >
                                 {formatHobartDateChip(dateKey)}
@@ -946,7 +946,7 @@ export default function ArrivalClientView() {
                         </div>
 
                         <div>
-                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">2. Choose New Time</p>
+                          <p className="mb-2 text-[11px] font-black uppercase tracking-wider text-zinc-400">2. Choose New Time</p>
                           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                             {slotsForSelectedDate.map(slot => (
                               <button
@@ -955,8 +955,8 @@ export default function ArrivalClientView() {
                                 onClick={() => setSelectedSlotStart(slot.startTime)}
                                 className={`rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
                                   selectedSlotStart === slot.startTime
-                                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                                    : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-400'
+                                    ? 'border-amber-300 bg-amber-400 text-zinc-950'
+                                    : 'border-white/15 bg-zinc-950 text-zinc-200 hover:border-white/40'
                                 }`}
                               >
                                 {formatHobartSlotTime(slot.startTime)}
@@ -965,11 +965,11 @@ export default function ArrivalClientView() {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                        <div className="flex items-center justify-end gap-2 border-t border-white/15 pt-3">
                           <button
                             type="button"
                             onClick={() => setRescheduleOpen(false)}
-                            className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                            className="rounded-xl border border-white/15 bg-zinc-900 px-3.5 py-2 text-xs font-bold text-zinc-200 hover:bg-zinc-800"
                           >
                             Cancel
                           </button>
@@ -978,7 +978,7 @@ export default function ArrivalClientView() {
                             disabled={!selectedSlotStart || rescheduling}
                             onClick={() => void handleConfirmReschedule()}
                             data-testid="arrival-reschedule-confirm"
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-black text-black hover:bg-zinc-200 disabled:opacity-50"
                           >
                             {rescheduling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                             {rescheduling ? 'Updating…' : 'Confirm New Time'}
@@ -990,11 +990,11 @@ export default function ArrivalClientView() {
                 )}
 
                 {cancelConfirmOpen && (
-                  <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left">
-                    <p className="text-xs font-black text-rose-900">
+                  <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-950/40 p-4 text-left">
+                    <p className="text-xs font-black text-rose-200">
                       Are you sure you want to cancel this appointment?
                     </p>
-                    <p className="mt-1 text-xs text-rose-800">
+                    <p className="mt-1 text-xs text-rose-300">
                       This immediately releases your booked time slot and cannot be undone.
                     </p>
                     <div className="mt-3 flex items-center justify-end gap-2">
@@ -1002,7 +1002,7 @@ export default function ArrivalClientView() {
                         type="button"
                         onClick={() => setCancelConfirmOpen(false)}
                         disabled={cancelling}
-                        className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+                        className="rounded-xl border border-white/15 bg-zinc-900 px-3.5 py-2 text-xs font-bold text-zinc-200 hover:bg-zinc-800"
                       >
                         Keep Booking
                       </button>
@@ -1011,7 +1011,7 @@ export default function ArrivalClientView() {
                         disabled={cancelling}
                         onClick={() => void handleConfirmCancel()}
                         data-testid="arrival-cancel-confirm"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-500 disabled:opacity-50"
                       >
                         {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                         {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
@@ -1026,12 +1026,12 @@ export default function ArrivalClientView() {
 
         {/* Expired / Closed Window Card */}
         {showWindowClosedCard && (
-          <div data-testid="arrival-window-closed" className="rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-            <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+          <div data-testid="arrival-window-closed" className="rounded-3xl border border-white/15 bg-zinc-950 p-6 text-center shadow-sm">
+            <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-zinc-300">
               <Clock3 className="h-6 w-6" />
             </div>
-            <h2 className="text-base font-black text-slate-800">Arrival Window Closed</h2>
-            <p className="mt-1 text-xs text-slate-500">
+            <h2 className="text-base font-black text-white">Arrival Window Closed</h2>
+            <p className="mt-1 text-xs text-zinc-300">
               Check-in, chat, and browser voice calling are no longer active for this appointment window.
             </p>
           </div>
@@ -1043,24 +1043,24 @@ export default function ArrivalClientView() {
             data-testid="arrival-voice-call-bar"
             className={`rounded-3xl border p-4 shadow-sm ${
               voiceCall.phase === 'incoming'
-                ? 'border-emerald-400 bg-emerald-50'
+                ? 'border-emerald-400/50 bg-emerald-950/50'
                 : voiceCall.phase === 'connected'
-                  ? 'border-teal-300 bg-teal-50'
-                  : 'border-slate-200 bg-white'
+                  ? 'border-teal-400/50 bg-teal-950/50'
+                  : 'border-white/15 bg-zinc-950'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-100 text-teal-700">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-500/15 text-teal-300">
                   <PhoneCall className="h-5 w-5" />
                 </div>
                 <div>
-                  <p className="text-sm font-black text-slate-900">
+                  <p className="text-sm font-black text-white">
                     {voiceCall.phase === 'connected'
                       ? `Connected · ${voiceCall.formattedDuration}`
                       : voiceCall.statusLabel}
                   </p>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-zinc-300">
                     {!canVoiceCall
                       ? "Tap 'I've arrived' above to enable calling"
                       : 'Private browser audio call — no phone number shared'}
@@ -1114,8 +1114,8 @@ export default function ArrivalClientView() {
                       onClick={voiceCall.toggleMute}
                       className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold ${
                         voiceCall.isMuted
-                          ? 'border-amber-300 bg-amber-100 text-amber-900'
-                          : 'border-slate-300 bg-white text-slate-700'
+                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                          : 'border-white/15 bg-black text-zinc-200'
                       }`}
                     >
                       {voiceCall.isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -1126,8 +1126,8 @@ export default function ArrivalClientView() {
                       onClick={voiceCall.toggleSpeaker}
                       className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold ${
                         voiceCall.speakerEnabled
-                          ? 'border-indigo-300 bg-indigo-100 text-indigo-900'
-                          : 'border-slate-300 bg-white text-slate-700'
+                          ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200'
+                          : 'border-white/15 bg-black text-zinc-200'
                       }`}
                     >
                       {voiceCall.speakerEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
@@ -1147,9 +1147,9 @@ export default function ArrivalClientView() {
             </div>
 
             {voiceCall.error && (
-              <div role="alert" className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+              <div role="alert" className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-950/50 px-3 py-2 text-xs font-bold text-rose-200">
                 <span>{voiceCall.error}</span>
-                <button type="button" onClick={voiceCall.clearError} className="text-rose-600 hover:text-rose-900">
+                <button type="button" onClick={voiceCall.clearError} className="text-rose-300 hover:text-white">
                   Dismiss
                 </button>
               </div>
@@ -1161,26 +1161,26 @@ export default function ArrivalClientView() {
         {!loadingInitial && !isBookingCancelled && isCheckedIn && !canMessage && !canVoiceCall && (
           <div
             data-testid="arrival-checkedin-fallback"
-            className="rounded-3xl border border-emerald-200 bg-white p-5 text-center shadow-sm"
+            className="rounded-3xl border border-emerald-500/30 bg-zinc-950 p-5 text-center shadow-sm"
           >
-            <p className="text-sm font-black text-slate-900">You&apos;re checked in. Your provider has been notified.</p>
+            <p className="text-sm font-black text-white">You&apos;re checked in. Your provider has been notified.</p>
           </div>
         )}
 
         {/* Stage 2: Live Two-Way Arrival Chat */}
         {!loadingInitial && !isBookingCancelled && isCheckedIn && canMessage && (
-          <div className="flex min-h-[280px] flex-1 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-100 px-4 py-3">
-              <p className="text-xs font-black uppercase tracking-wider text-slate-500">Live Arrival Chat</p>
+          <div className="flex min-h-[280px] flex-1 flex-col overflow-hidden rounded-3xl border border-white/15 bg-zinc-950 shadow-sm">
+            <div className="border-b border-white/10 px-4 py-3">
+              <p className="text-xs font-black uppercase tracking-wider text-zinc-300">Live Arrival Chat</p>
             </div>
-            <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/70 p-4">
+            <div className="flex-1 space-y-3 overflow-y-auto bg-black/60 p-4">
               {visibleMessages.map(message => (
                 <div key={message.id} className={`flex ${message.sender === 'client' ? 'justify-end' : 'justify-start'}`}>
                   <div
                     className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-5 shadow-sm ${
                       message.sender === 'client'
                         ? 'rounded-br-md bg-indigo-600 text-white'
-                        : 'rounded-bl-md bg-white text-slate-800 border border-slate-200/70'
+                        : 'rounded-bl-md bg-zinc-900 text-zinc-100 border border-white/15'
                     }`}
                   >
                     {Boolean(message.imageUrl?.trim()) && (
@@ -1197,12 +1197,12 @@ export default function ArrivalClientView() {
               {visibleMessages.length === 0 && (
                 arrivalWelcomeMessage ? (
                   <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-slate-200/70 bg-white px-4 py-3 text-sm leading-5 text-slate-800 shadow-sm">
+                    <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-white/15 bg-zinc-900 px-4 py-3 text-sm leading-5 text-zinc-100 shadow-sm">
                       {arrivalWelcomeMessage}
                     </div>
                   </div>
                 ) : (
-                  <p className="px-4 py-8 text-center text-sm text-slate-400">
+                  <p className="px-4 py-8 text-center text-sm text-zinc-400">
                     Send a message here if you need entry instructions or want to let us know where you parked.
                   </p>
                 )
@@ -1210,19 +1210,19 @@ export default function ArrivalClientView() {
             </div>
             <form
               onSubmit={handleSendMessage}
-              className="flex gap-2 border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+              className="flex gap-2 border-t border-white/15 bg-zinc-950 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
             >
               <input
                 value={text}
                 onChange={event => setText(event.target.value)}
                 maxLength={2000}
                 placeholder="Type a message…"
-                className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base outline-none focus:border-indigo-400"
+                className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-black px-4 py-3 text-base text-white placeholder:text-zinc-500 outline-none focus:border-amber-400/60"
               />
               <button
                 type="submit"
                 disabled={!text.trim() || sending}
-                className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 font-bold text-white disabled:bg-slate-300"
+                className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 font-bold text-white disabled:bg-zinc-800 disabled:text-zinc-500"
               >
                 {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                 <span>Send</span>
@@ -1235,23 +1235,23 @@ export default function ArrivalClientView() {
       {arrivalConfirmOpen && (
         <div
           data-testid="arrival-confirm-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="arrival-confirm-title"
           onClick={() => !activating && setArrivalConfirmOpen(false)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            className="w-full max-w-sm rounded-3xl border border-white/15 bg-zinc-950 p-6 text-center shadow-2xl"
             onClick={event => event.stopPropagation()}
           >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-300">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h2 id="arrival-confirm-title" className="mt-3 text-lg font-black text-slate-900">
+            <h2 id="arrival-confirm-title" className="mt-3 text-lg font-black text-white">
               Confirm Arrival
             </h2>
-            <p className="mt-2 text-sm text-slate-600">
+            <p className="mt-2 text-sm text-zinc-300">
               {isBeforeCheckInWindow
                 ? `Your appointment is scheduled for ${formatHobartDateTimeRange(booking?.startTime, booking?.endTime)}. Are you actually parked and ready now? This will alert your provider and lock online rescheduling.`
                 : 'Are you actually parked and ready now? This will notify your provider immediately.'}
@@ -1262,7 +1262,7 @@ export default function ArrivalClientView() {
                 disabled={activating}
                 onClick={() => void handleActivate()}
                 data-testid="arrival-confirm-submit"
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 {activating && <Loader2 className="h-4 w-4 animate-spin" />}
                 {activating ? 'Checking in…' : "Yes, I'm here and ready"}
@@ -1271,7 +1271,7 @@ export default function ArrivalClientView() {
                 type="button"
                 disabled={activating}
                 onClick={() => setArrivalConfirmOpen(false)}
-                className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="w-full rounded-2xl border border-white/15 bg-black px-4 py-3 text-sm font-bold text-zinc-200 hover:bg-zinc-900 disabled:opacity-50"
               >
                 Not yet
               </button>
@@ -1282,29 +1282,29 @@ export default function ArrivalClientView() {
 
       {rescheduleLimitOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="reschedule-limit-title"
           onClick={() => setRescheduleLimitOpen(false)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            className="w-full max-w-sm rounded-3xl border border-white/15 bg-zinc-950 p-6 text-center shadow-2xl"
             onClick={event => event.stopPropagation()}
           >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-300">
               <CalendarClock className="h-6 w-6" />
             </div>
-            <h2 id="reschedule-limit-title" className="mt-3 text-lg font-black text-slate-900">
+            <h2 id="reschedule-limit-title" className="mt-3 text-lg font-black text-white">
               Booking Already Changed
             </h2>
-            <p className="mt-2 text-sm text-slate-600">
+            <p className="mt-2 text-sm text-zinc-300">
               You have already changed your booking time once and cannot move it again online. Please message directly if you need further help.
             </p>
             <button
               type="button"
               onClick={() => setRescheduleLimitOpen(false)}
-              className="mt-5 w-full rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-black text-white hover:bg-indigo-700"
+              className="mt-5 w-full rounded-2xl bg-white px-4 py-3 text-sm font-black text-black hover:bg-zinc-200"
             >
               OK
             </button>
@@ -1314,26 +1314,26 @@ export default function ArrivalClientView() {
 
       {rescheduleSuccessModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="reschedule-success-title"
           onClick={() => setRescheduleSuccessModal(null)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-emerald-200 bg-white p-6 text-center shadow-2xl"
+            className="w-full max-w-sm rounded-3xl border border-emerald-500/30 bg-zinc-950 p-6 text-center shadow-2xl"
             onClick={event => event.stopPropagation()}
           >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-300">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h2 id="reschedule-success-title" className="mt-3 text-lg font-black text-slate-900">
+            <h2 id="reschedule-success-title" className="mt-3 text-lg font-black text-white">
               Booking Time Updated
             </h2>
-            <p className="mt-2 text-sm font-bold text-indigo-700">
+            <p className="mt-2 text-sm font-bold text-amber-300">
               {rescheduleSuccessModal.formattedTime}
             </p>
-            <p className="mt-2 text-sm text-slate-600">
+            <p className="mt-2 text-sm text-zinc-300">
               {rescheduleSuccessModal.smsSent
                 ? 'An SMS confirmation has been sent to your phone.'
                 : 'Your updated booking time is confirmed above.'}
@@ -1341,7 +1341,7 @@ export default function ArrivalClientView() {
             <button
               type="button"
               onClick={() => setRescheduleSuccessModal(null)}
-              className="mt-5 w-full rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-700"
+              className="mt-5 w-full rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-black text-white hover:bg-emerald-500"
             >
               Done
             </button>

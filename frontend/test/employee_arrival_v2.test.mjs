@@ -245,7 +245,9 @@ test('parking image URL helpers, status normalization, and streamlined Stage 1 l
 
   const clientSrc = await readFile(new URL('../src/ArrivalClientView.tsx', import.meta.url), 'utf8');
   assert.match(clientSrc, /data-testid="arrival-parking-image"/);
-  assert.match(clientSrc, /bg-amber-400/);
+  assert.match(clientSrc, /from-amber-200 via-yellow-400 to-amber-500/);
+  assert.match(clientSrc, /Tap here for Google Maps navigation/);
+  assert.match(clientSrc, /object-contain/);
   assert.match(clientSrc, /whitespace-nowrap/);
   assert.doesNotMatch(clientSrc, /Tap once when you arrive outside or downstairs/);
 
