@@ -3,7 +3,9 @@ import {
   listThreads,
   getThread,
   takeOverThread,
+  sendThreadMmsReply,
   sendThreadReply,
+  getApiAssetUrl,
   addThreadNote,
   escalateThread,
   resolveThread,
@@ -48,7 +50,8 @@ import {
   FlagOff,
   Trash2,
   X,
-  DoorOpen
+  DoorOpen,
+  ImagePlus
 } from 'lucide-react';
 import { formatMessageTimestamp } from './messageTimestamp';
 import { getDeliveryStatusBadge } from './deliveryStatus';
@@ -214,7 +217,16 @@ function SmsAssistantThread({
                     )}
                   </div>
                 </div>
-                <p className="whitespace-pre-wrap font-medium leading-relaxed mt-0.5">{m.text}</p>
+                {Boolean(m.imageUrl?.trim()) && (
+                  <img
+                    src={getApiAssetUrl(m.imageUrl)}
+                    alt="MMS attachment"
+                    className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
+                  />
+                )}
+                {m.text ? (
+                  <p className="whitespace-pre-wrap font-medium leading-relaxed mt-0.5">{m.text}</p>
+                ) : null}
                 {onDeleteMessage && confirmDeleteId === m.id && (
                   <div className={`mt-1.5 flex items-center justify-end gap-1.5 border-t pt-1.5 ${
                     isCustomer ? 'border-slate-200' : isDraft ? 'border-amber-200' : 'border-white/20'
@@ -424,7 +436,42 @@ export default function SmsTriageDashboard() {
 
   // Form Inputs
   const [replyText, setReplyText] = useState('');
+  const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null);
+  const [selectedPhotoPreviewUrl, setSelectedPhotoPreviewUrl] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (selectedPhotoPreviewUrl) {
+        URL.revokeObjectURL(selectedPhotoPreviewUrl);
+      }
+    };
+  }, [selectedPhotoPreviewUrl]);
+
+  const clearSelectedPhoto = useCallback(() => {
+    setSelectedPhoto(null);
+    setSelectedPhotoPreviewUrl(null);
+  }, []);
+
+  const handlePhotoSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const materialized = new globalThis.File([buffer], file.name || 'upload.jpg', {
+        type: file.type || 'image/jpeg',
+        lastModified: file.lastModified || Date.now(),
+      });
+      const previewUrl = URL.createObjectURL(materialized);
+      setSelectedPhoto(materialized);
+      setSelectedPhotoPreviewUrl(previewUrl);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not read selected photo');
+    } finally {
+      input.value = '';
+    }
+  };
   const [noteText, setNoteText] = useState('');
   const [requestedInformation, setRequestedInformation] = useState('');
   const [submittingInformation, setSubmittingInformation] = useState(false);
@@ -645,14 +692,24 @@ export default function SmsTriageDashboard() {
   };
 
   const handleSendReply = async (text: string) => {
-    if (!selectedThreadId || !text.trim() || sendingReplyRef.current) return;
+    const trimmed = text.trim();
+    if (!selectedThreadId || (!trimmed && !selectedPhoto) || sendingReplyRef.current) return;
+    const photoToSend = selectedPhoto;
     sendingReplyRef.current = true;
     setSendingReply(true);
     try {
       if (selectedThread && selectedThread.state !== 'taken-over' && selectedThread.state !== 'escalated') {
         await takeOverThread(selectedThreadId, CURRENT_AGENT_ID);
       }
-      await sendThreadReply(selectedThreadId, CURRENT_AGENT_ID, text, crypto.randomUUID());
+      if (photoToSend) {
+        await sendThreadMmsReply(selectedThreadId, photoToSend, trimmed, {
+          agentId: CURRENT_AGENT_ID,
+          clientRequestId: crypto.randomUUID(),
+        });
+        clearSelectedPhoto();
+      } else {
+        await sendThreadReply(selectedThreadId, CURRENT_AGENT_ID, text, crypto.randomUUID());
+      }
       setReplyText('');
       await Promise.all([fetchThreadsList(), fetchThreadDetail(selectedThreadId, true)]);
     } catch (err) {
@@ -1349,7 +1406,45 @@ export default function SmsTriageDashboard() {
                         : 'Takeover thread or escalate to compose'}
                     </span>
                   </div>
+                  {selectedPhotoPreviewUrl && (
+                    <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <img
+                        src={selectedPhotoPreviewUrl}
+                        alt="Selected MMS preview"
+                        className="h-10 w-10 rounded object-cover"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700">
+                        {selectedPhoto?.name || 'Photo attachment'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={clearSelectedPhoto}
+                        disabled={sendingReply}
+                        aria-label="Remove attached photo"
+                        className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                   <div className="flex gap-2">
+                    <label
+                      htmlFor="triage-mms-input"
+                      data-testid="triage-mms-attach-btn"
+                      aria-label="Attach photo"
+                      title="Attach photo"
+                      className={`flex items-center justify-center px-2.5 rounded-md border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 cursor-pointer transition-colors ${!isReplyEnabled || sendingReply ? 'pointer-events-none opacity-50' : ''}`}
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <input
+                        id="triage-mms-input"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={!isReplyEnabled || sendingReply}
+                        onChange={handlePhotoSelect}
+                      />
+                    </label>
                     <textarea
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
@@ -1363,7 +1458,7 @@ export default function SmsTriageDashboard() {
                     />
                     <button
                       onClick={() => handleSendReply(replyText)}
-                      disabled={!isReplyEnabled || !replyText.trim() || sendingReply}
+                      disabled={!isReplyEnabled || (!replyText.trim() && !selectedPhoto) || sendingReply}
                       className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm px-3.5 sm:px-4 rounded-md font-semibold flex items-center gap-1.5 transition-colors disabled:bg-slate-300 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Send className="w-3.5 sm:w-4 sm:h-4 h-3.5" />

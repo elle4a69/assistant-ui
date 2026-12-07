@@ -148,6 +148,7 @@ def ensure_additive_schema(target_engine=None) -> None:
                 for col_name, col_type in (
                     ("delivery_status", "VARCHAR"),
                     ("gateway_message_id", "VARCHAR"),
+                    ("image_url", "VARCHAR"),
                 ):
                     if col_name not in msg_cols:
                         conn.exec_driver_sql(f'ALTER TABLE messages ADD COLUMN "{col_name}" {col_type}')

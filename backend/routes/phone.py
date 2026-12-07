@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone, timedelta
 import json
 import logging
@@ -11,7 +12,8 @@ import re
 from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, and_
 from sqlalchemy.orm import Session
 
@@ -54,6 +56,12 @@ try:
     from backend.services.booking_service import current_business_time, validate_calendar_only_reply
     from backend.services.arrival_service import customer_arrival_has_been_recorded
     from backend.services.learning_service import save_learned_information
+    from backend.services.media_asset_service import (
+        MAX_IMAGE_ASSET_BYTES,
+        detect_image_asset,
+        save_thread_mms_image,
+        get_thread_mms_image_state,
+    )
 except ImportError:
     from core.database import get_db
     from core.clients import canonical_phone_number, mobilemessage_service, openai_client
@@ -92,6 +100,12 @@ except ImportError:
     from services.booking_service import current_business_time, validate_calendar_only_reply
     from services.arrival_service import customer_arrival_has_been_recorded
     from services.learning_service import save_learned_information
+    from services.media_asset_service import (
+        MAX_IMAGE_ASSET_BYTES,
+        detect_image_asset,
+        save_thread_mms_image,
+        get_thread_mms_image_state,
+    )
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -406,6 +420,7 @@ def get_thread_detail(thread_id: str, db: Session = Depends(get_db)):
             "text": m.text,
             "at": format_dt(m.at),
             "deliveryStatus": m.delivery_status,
+            "imageUrl": m.image_url or "",
         })
         
     notes_list = []
@@ -600,6 +615,105 @@ def reply_thread(thread_id: str, payload: ReplyInput, db: Session = Depends(get_
         thread.unread_count = 0
         db.commit()
         return _manual_reply_response(agent_message)
+
+
+@router.post("/api/threads/{thread_id}/reply-mms")
+async def reply_thread_mms(
+    thread_id: str,
+    file: UploadFile = File(...),
+    text: str = Form(""),
+    agentId: Optional[str] = Form(None),
+    clientRequestId: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    data = await file.read(MAX_IMAGE_ASSET_BYTES + 1)
+    await file.close()
+    if len(data) > MAX_IMAGE_ASSET_BYTES:
+        raise HTTPException(status_code=413, detail="MMS image must be no larger than 5 MB.")
+    detected = detect_image_asset(data)
+    if not detected:
+        raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP image.")
+    ext, media_type = detected
+
+    clean_text = text.strip()
+    if len(clean_text) > 1600:
+        raise HTTPException(status_code=422, detail="Message caption must be 1600 characters or fewer.")
+
+    with OUTBOUND_SMS_SEND_LOCK:
+        db.expire_all()
+        thread = db.query(Thread).filter(Thread.id == thread_id).first()
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found")
+
+        request_marker = f"manual-reply:{clientRequestId}" if clientRequestId else None
+        if request_marker:
+            existing_request = db.query(Message).filter(
+                Message.thread_id == thread.id,
+                Message.role == "agent",
+                Message.provider_message_id == request_marker,
+            ).first()
+            if existing_request:
+                return _manual_reply_response(existing_request, duplicate=True)
+
+        now = datetime.utcnow()
+        message_id = str(uuid.uuid4())
+        attachment = {
+            "contentType": media_type,
+            "name": f"mms_{message_id}.{ext}",
+            "data": base64.b64encode(data).decode("ascii"),
+        }
+        dispatch_result = mobilemessage_service.send_mms(
+            thread.customer_phone,
+            clean_text,
+            [attachment],
+            idempotency_key=message_id,
+            account_key=thread.sms_account_key,
+        )
+        delivery_failure = mobilemessage_service.delivery_error(dispatch_result)
+        if delivery_failure:
+            raise HTTPException(status_code=502, detail=f"MMS was not sent. {delivery_failure[:500]}")
+
+        save_thread_mms_image(message_id, data)
+        agent_message = Message(
+            id=message_id,
+            thread_id=thread.id,
+            role="agent",
+            text=clean_text or "[MMS Photo]",
+            provider_message_id=request_marker,
+            image_url=f"/api/settings/thread-mms/{message_id}",
+            at=now,
+        )
+        mobilemessage_service.apply_gateway_dispatch_metadata(agent_message, dispatch_result)
+        db.add(agent_message)
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="human-reply-sent",
+            agent_id=agentId,
+            meta=json.dumps({"message_id": agent_message.id}),
+            at=now,
+        ))
+        thread.updated_at = now
+        thread.unread_count = 0
+        db.commit()
+        return _manual_reply_response(agent_message)
+
+
+@router.api_route("/api/settings/thread-mms/{message_id}", methods=["GET", "HEAD"])
+def get_thread_mms_image(message_id: str):
+    """Serve an admin-only thread MMS image snapshot with Cache-Control: no-store."""
+    try:
+        state = get_thread_mms_image_state(message_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Thread MMS image not found") from exc
+    file_path = state.get("filePath")
+    if state.get("hasImage") and file_path:
+        return FileResponse(
+            file_path,
+            media_type=state.get("mediaType"),
+            headers={"Cache-Control": "no-store"},
+        )
+    raise HTTPException(status_code=404, detail="Thread MMS image not found")
 
 
 @router.post("/api/threads/{thread_id}/information-request/respond")
@@ -853,6 +967,7 @@ def respond_to_information_request(
             "text": outbound.text,
             "at": format_dt(outbound.at),
             "deliveryStatus": outbound.delivery_status,
+            "imageUrl": outbound.image_url or "",
         },
         "knowledgeSource": knowledge_source,
         "knowledgeSummary": knowledge_summary,
@@ -1024,6 +1139,8 @@ __all__ = [
     "clear_thread_review_flags",
     "takeover_thread",
     "reply_thread",
+    "reply_thread_mms",
+    "get_thread_mms_image",
     "respond_to_information_request",
     "dismiss_information_request",
     "add_thread_note",

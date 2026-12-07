@@ -77,6 +77,7 @@ class Message(Base):
     provider_message_id = Column(String, nullable=True)
     delivery_status = Column(String, nullable=True)
     gateway_message_id = Column(String, nullable=True)
+    image_url = Column(String, nullable=True)
     at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     thread = relationship("Thread", back_populates="messages")

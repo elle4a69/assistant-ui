@@ -89,6 +89,10 @@ export function getArrivalAssetUrl(pathOrUrl?: string): string {
   return `${API_BASE}${normalizedPath}`;
 }
 
+export function getApiAssetUrl(pathOrUrl?: string | null): string {
+  return getArrivalAssetUrl(pathOrUrl ?? undefined);
+}
+
 
 
 export function extractApiErrorMessage(payload: unknown, fallback: string): string {
@@ -267,6 +271,7 @@ export interface Message {
   text: string;
   at: string;
   deliveryStatus?: string | null;
+  imageUrl?: string | null;
 }
 
 
@@ -934,6 +939,35 @@ export async function sendThreadReply(
 
   return response.json();
 
+}
+
+export async function sendThreadMmsReply(
+  threadId: string,
+  file: File,
+  text: string,
+  options?: { agentId?: string; clientRequestId?: string },
+): Promise<{ status: string; duplicate?: boolean; message: Message }> {
+  const formData = new FormData();
+  formData.append('file', file, file.name?.trim() ? file.name : 'upload.jpg');
+  formData.append('text', text);
+  if (options?.agentId) {
+    formData.append('agentId', options.agentId);
+  }
+  if (options?.clientRequestId) {
+    formData.append('clientRequestId', options.clientRequestId);
+  }
+  const response = await apiFetch(
+    `${API_BASE}/api/threads/${encodeURIComponent(threadId)}/reply-mms`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Could not send MMS photo.'));
+  }
+  return response.json();
 }
 
 

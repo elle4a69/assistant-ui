@@ -38,6 +38,7 @@ The `backend/` package implements the FastAPI composition root, SQLite persisten
 - **Dual-Active Inbound SMS -> Unified `android-sms-gateway` Outbound**:
   - Inbound SMS messages from both `POST /webhook/inbound` (`androidGatewayEnabled`, optional `androidGatewayWebhookSecret`, `phoneNumber`/`sender` normalization, `messageId` deduplication) and `POST /webhooks/sms` (`mobilemessageEnabled`) route into the single `"primary"` line and enforce three inbound safety guards (returning HTTP `200 {"status": "ignored", "reason": ...}` to prevent gateway retry storms): (1) AU mobile prefix validation (`is_allowed_au_mobile_sender`: digits-only `614`/`04` after stripping formatting and one optional `+`, reason `invalid_sender_prefix`), (2) self-sender blocking when `sender == recipient` or `sender` matches a configured own business line (`mobilemessage.json` `sender`, `ANDROID_GATEWAY_WAKEUP_PHONE`, `MOBILEMESSAGE_SENDER`, reason `self_sender`), and (3) a 5-minute (`300s`) outbound-echo guard against recent `system`/`agent` thread messages (reason `outbound_echo`).
   - All outbound calls to `mobilemessage_service.send_sms()` route through `outboundProvider` (`"android_gateway"` by default) and fail closed (`status="error"`, HTTP `502` on interactive replies and wake-up links) whenever delivery is unconfigured, disabled, or rejected.
+  - `POST /api/threads/{thread_id}/reply-mms` (admin-only, multipart `file` + optional `text`, `agentId`, `clientRequestId`) validates image size (`<= 5 MB`, `413`), magic bytes (`JPEG`/`PNG`/`WebP`, `415`), and caption length (`<= 1600`, `422`) before acquiring `OUTBOUND_SMS_SEND_LOCK`, deduplicates solely on `clientRequestId` (`manual-reply:{clientRequestId}`), dispatches via `mobilemessage_service.send_mms()`, fails closed (`502`) before writing any snapshot or DB row, and persists an immutable snapshot under `DATA_DIR/static/thread_mms/{message_id}.{ext}` with `messages.image_url = "/api/settings/thread-mms/{message_id}"`; admin-only `GET/HEAD /api/settings/thread-mms/{message_id}` serves snapshots with `Cache-Control: no-store`.
 - **Customer `/arrival` Window, Reschedule/Cancel & Two-Way Tunnel**:
   - `POST /api/arrival/status` returns `200 OK` with `windowState: "too_early" | "open" | "expired" | "closed"`, `canCheckIn`, `canModifyBooking`, `canMessage`, `canVoiceCall`, `parkingImageUrl` (`""` when unset or `/api/public/parking-image?v={updatedAt}`), and sanitized booking details.
   - Admin-only `GET/POST/DELETE /api/settings/parking-image` manages the arrival parking photo (`5 MB` max, `413`/`415` validation), while public `GET/HEAD /api/public/parking-image` serves the image with `Cache-Control: no-store` (`404` when absent).
@@ -59,7 +60,7 @@ The `backend/` package implements the FastAPI composition root, SQLite persisten
   - `redact_phone_numbers()` scrubs Australian (`04xx`, `02/03/07/08`, `+61`, `614`) and international phone patterns (`[redacted-phone]`) across `delivery_error()`, employee-facing `502` error details, booking `summary`/`clientName`/`serviceName`, arrival chat messages, and `EmployeeAppEvent.payload_json`.
   - `customerPhone`, `notes`, `threadId`, and `smsAccountKey` are stripped from all `employee` responses and all public `/api/arrival/*` payloads.
 - **Secret Protection**: `GET /api/settings/mobilemessage` and `GET /api/settings/employee-app` never return plaintext passwords, PBKDF2 hashes, TURN credentials, or webhook secrets.
-- **Additive Non-Destructive Persistence**: SQLite migrations in `ensure_additive_schema()` and `init_db()` strictly add columns/tables (`link_nonce`, `client_last_seen_at`, `arrival_chat_messages.image_url`, `messages.delivery_status`, `messages.gateway_message_id`, `employee_app_events`, `arrival_call_sessions`) without dropping or rewriting existing data.
+- **Additive Non-Destructive Persistence**: SQLite migrations in `ensure_additive_schema()` and `init_db()` strictly add columns/tables (`link_nonce`, `client_last_seen_at`, `arrival_chat_messages.image_url`, `messages.delivery_status`, `messages.gateway_message_id`, `messages.image_url`, `employee_app_events`, `arrival_call_sessions`) without dropping or rewriting existing data.
 
 ## 6. Known Issues, Edge Cases & Outstanding Work
 
@@ -77,7 +78,7 @@ Run the backend automated verification suites from the repository root (`f:\Proj
 python -m pytest backend/test_route_parity.py -q
 
 # Targeted Employee RBAC, SSE, Unified SMS Gateway, Arrival Window & WebRTC suites
-python -m pytest backend/test_employee_rbac_and_events.py backend/test_employee_and_arrival_v2.py backend/test_mobilemessage_service.py backend/test_pending_gateway_sms.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_iphone_webhook.py -q
+python -m pytest backend/test_employee_rbac_and_events.py backend/test_employee_and_arrival_v2.py backend/test_mobilemessage_service.py backend/test_pending_gateway_sms.py backend/test_thread_mms_reply.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_iphone_webhook.py -q
 
 # Full backend pytest suite
 python -m pytest backend/ -q

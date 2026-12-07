@@ -370,20 +370,26 @@ def read_quick_reply_image_bytes(slot: int) -> Optional[Tuple[bytes, str, str]]:
     return raw_bytes, media_type, filename
 
 
-def _arrival_chat_image_paths(message_id: str) -> Tuple[str, str, str]:
+def _message_image_paths(subdir: str, message_id: str) -> Tuple[str, str, str]:
     canonical_id = _validate_message_id(message_id)
     data_dir = str(_dyn("DATA_DIR", DATA_DIR))
-    chat_dir = os.path.join(data_dir, "static", "arrival_chat")
-    meta_path = os.path.join(chat_dir, f"{canonical_id}.json")
-    return canonical_id, chat_dir, meta_path
+    image_dir = os.path.join(data_dir, "static", subdir)
+    meta_path = os.path.join(image_dir, f"{canonical_id}.json")
+    return canonical_id, image_dir, meta_path
 
 
-def save_arrival_chat_image(message_id: str, data: bytes) -> Dict[str, Any]:
-    """Validate and atomically persist an arrival chat image snapshot and its metadata."""
-    canonical_id, chat_dir, meta_path = _arrival_chat_image_paths(message_id)
-    ext, media_type = _validate_image_bytes(data, "Arrival chat image must be no larger than 5 MB.")
+def _save_message_image_snapshot(
+    subdir: str,
+    url_prefix: str,
+    message_id: str,
+    data: bytes,
+    too_large_message: str = "Image must be no larger than 5 MB.",
+) -> Dict[str, Any]:
+    """Validate and atomically persist a message image snapshot and its metadata."""
+    canonical_id, image_dir, meta_path = _message_image_paths(subdir, message_id)
+    ext, media_type = _validate_image_bytes(data, too_large_message)
     filename = f"{canonical_id}.{ext}"
-    dest_path = os.path.join(chat_dir, filename)
+    dest_path = os.path.join(image_dir, filename)
     updated_at = str(int(datetime.now(timezone.utc).timestamp() * 1000))
 
     write_bytes_atomic(dest_path, data)
@@ -406,26 +412,30 @@ def save_arrival_chat_image(message_id: str, data: bytes) -> Dict[str, Any]:
 
     return {
         "hasImage": True,
-        "url": f"/api/public/arrival-chat-image/{canonical_id}",
+        "url": f"{url_prefix}/{canonical_id}",
         "filePath": dest_path,
         "mediaType": media_type,
     }
 
 
-def get_arrival_chat_image_state(message_id: str) -> Dict[str, Any]:
-    """Return arrival chat image snapshot state including public URL, file path, and media type."""
-    canonical_id, chat_dir, meta_path = _arrival_chat_image_paths(message_id)
+def _get_message_image_state(
+    subdir: str,
+    url_prefix: str,
+    message_id: str,
+) -> Dict[str, Any]:
+    """Return message image snapshot state including URL, file path, and media type."""
+    canonical_id, image_dir, meta_path = _message_image_paths(subdir, message_id)
     meta = load_image_asset_meta(meta_path)
     if meta:
         filename = str(meta.get("filename") or "")
         match = _ARRIVAL_CHAT_FILENAME_RE.fullmatch(filename)
         if match and match.group(1) == canonical_id:
-            file_path = os.path.join(chat_dir, filename)
+            file_path = os.path.join(image_dir, filename)
             if os.path.isfile(file_path):
                 media_type = str(meta.get("mediaType") or "").strip() or None
                 return {
                     "hasImage": True,
-                    "url": f"/api/public/arrival-chat-image/{canonical_id}",
+                    "url": f"{url_prefix}/{canonical_id}",
                     "filePath": file_path,
                     "mediaType": media_type,
                 }
@@ -435,6 +445,46 @@ def get_arrival_chat_image_state(message_id: str) -> Dict[str, Any]:
         "filePath": None,
         "mediaType": None,
     }
+
+
+def save_arrival_chat_image(message_id: str, data: bytes) -> Dict[str, Any]:
+    """Validate and atomically persist an arrival chat image snapshot and its metadata."""
+    return _save_message_image_snapshot(
+        "arrival_chat",
+        "/api/public/arrival-chat-image",
+        message_id,
+        data,
+        too_large_message="Arrival chat image must be no larger than 5 MB.",
+    )
+
+
+def get_arrival_chat_image_state(message_id: str) -> Dict[str, Any]:
+    """Return arrival chat image snapshot state including public URL, file path, and media type."""
+    return _get_message_image_state(
+        "arrival_chat",
+        "/api/public/arrival-chat-image",
+        message_id,
+    )
+
+
+def save_thread_mms_image(message_id: str, data: bytes) -> Dict[str, Any]:
+    """Validate and atomically persist a thread MMS image snapshot and its metadata."""
+    return _save_message_image_snapshot(
+        "thread_mms",
+        "/api/settings/thread-mms",
+        message_id,
+        data,
+        too_large_message="MMS image must be no larger than 5 MB.",
+    )
+
+
+def get_thread_mms_image_state(message_id: str) -> Dict[str, Any]:
+    """Return thread MMS image snapshot state including URL, file path, and media type."""
+    return _get_message_image_state(
+        "thread_mms",
+        "/api/settings/thread-mms",
+        message_id,
+    )
 
 
 __all__ = [
@@ -455,4 +505,6 @@ __all__ = [
     "read_quick_reply_image_bytes",
     "save_arrival_chat_image",
     "get_arrival_chat_image_state",
+    "save_thread_mms_image",
+    "get_thread_mms_image_state",
 ]

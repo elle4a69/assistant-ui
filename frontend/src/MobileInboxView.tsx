@@ -1,4 +1,4 @@
-import { FormEvent, TouchEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChangeEvent, FormEvent, TouchEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -6,6 +6,7 @@ import {
   ChevronDown,
   DoorOpen,
   Flag,
+  ImagePlus,
   MessageCircle,
   Ban,
   Pin,
@@ -17,10 +18,12 @@ import {
   X,
 } from 'lucide-react'
 import {
+  getApiAssetUrl,
   getSettings,
   getThread,
   listArrivalSessions,
   listThreads,
+  sendThreadMmsReply,
   sendThreadReply,
   toggleAutoresponder,
   setThreadBlocked,
@@ -82,6 +85,8 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
   const [thread, setThread] = useState<ThreadDetail | null>(null)
   const [query, setQuery] = useState('')
   const [composer, setComposer] = useState('')
+  const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null)
+  const [selectedPhotoPreviewUrl, setSelectedPhotoPreviewUrl] = useState<string | null>(null)
   const [aiEnabled, setAiEnabled] = useState(true)
   const [trainingEnabled, setTrainingEnabled] = useState(false)
   const [showAvatars, setShowAvatars] = useState<boolean | null>(null)
@@ -132,6 +137,40 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
     textarea.style.height = `${Math.min(textarea.scrollHeight, maximumHeight)}px`
     textarea.style.overflowY = textarea.scrollHeight > maximumHeight ? 'auto' : 'hidden'
   }, [composer])
+
+  useEffect(() => {
+    return () => {
+      if (selectedPhotoPreviewUrl) {
+        URL.revokeObjectURL(selectedPhotoPreviewUrl)
+      }
+    }
+  }, [selectedPhotoPreviewUrl])
+
+  const clearSelectedPhoto = useCallback(() => {
+    setSelectedPhoto(null)
+    setSelectedPhotoPreviewUrl(null)
+  }, [])
+
+  const handlePhotoSelect = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    if (!file) return
+    try {
+      const buffer = await file.arrayBuffer()
+      const materialized = new globalThis.File([buffer], file.name || 'upload.jpg', {
+        type: file.type || 'image/jpeg',
+        lastModified: file.lastModified || Date.now(),
+      })
+      const previewUrl = URL.createObjectURL(materialized)
+      setSelectedPhoto(materialized)
+      setSelectedPhotoPreviewUrl(previewUrl)
+      setError('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read selected photo')
+    } finally {
+      input.value = ''
+    }
+  }
 
   const loadThreads = useCallback(async () => {
     const requestId = ++threadsRequestRef.current
@@ -527,12 +566,22 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault()
     const text = composer.trim()
-    if (!selectedId || !text || sendingRef.current) return
+    if (!selectedId || (!text && !selectedPhoto) || sendingRef.current) return
+    const photoToSend = selectedPhoto
     sendingRef.current = true
     setComposer('')
     setSending(true)
     try {
-      await sendThreadReply(selectedId, 'mobile-inbox', text, crypto.randomUUID())
+      if (photoToSend) {
+        const targetThreadId = thread?.id ?? selectedId
+        await sendThreadMmsReply(targetThreadId, photoToSend, text, {
+          agentId: 'mobile-inbox',
+          clientRequestId: crypto.randomUUID(),
+        })
+        clearSelectedPhoto()
+      } else {
+        await sendThreadReply(selectedId, 'mobile-inbox', text, crypto.randomUUID())
+      }
       await Promise.all([loadThread(), loadThreads()])
       setError('')
     } catch (err) {
@@ -919,7 +968,18 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                           aria-label="Edit draft reply"
                         />
                       ) : (
-                        <p className="whitespace-pre-wrap break-words text-[15px] leading-snug">{message.text}</p>
+                        <>
+                          {Boolean(message.imageUrl?.trim()) && (
+                            <img
+                              src={getApiAssetUrl(message.imageUrl)}
+                              alt="MMS attachment"
+                              className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
+                            />
+                          )}
+                          {message.text ? (
+                            <p className="whitespace-pre-wrap break-words text-[15px] leading-snug">{message.text}</p>
+                          ) : null}
+                        </>
                       )}
                       <div className={`mt-1 flex items-center justify-end gap-1.5 text-[9px] ${
                         incoming ? 'text-slate-400' : isDraft ? 'text-blue-700' : isAiMessage ? 'text-blue-100' : 'text-slate-200'
@@ -1086,7 +1146,45 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
             )}
 
             <form onSubmit={sendMessage} className="shrink-0 border-t border-slate-200 bg-white px-3 pt-1 pb-0">
+              {selectedPhotoPreviewUrl && (
+                <div className="mb-2 flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <img
+                    src={selectedPhotoPreviewUrl}
+                    alt="Selected MMS preview"
+                    className="h-10 w-10 rounded-lg object-cover"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700">
+                    {selectedPhoto?.name || 'Photo attachment'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearSelectedPhoto}
+                    disabled={sending}
+                    aria-label="Remove attached photo"
+                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-50"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
               <div className="flex items-end gap-2">
+                <label
+                  htmlFor="mobile-inbox-mms-input"
+                  data-testid="inbox-mms-attach-btn"
+                  aria-label="Attach photo"
+                  title="Attach photo"
+                  className={`grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-full border border-slate-300 bg-slate-50 text-slate-600 transition hover:bg-slate-100 ${sending ? 'pointer-events-none opacity-50' : ''}`}
+                >
+                  <ImagePlus className="h-5 w-5" />
+                  <input
+                    id="mobile-inbox-mms-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={sending}
+                    onChange={handlePhotoSelect}
+                  />
+                </label>
                 <textarea
                   ref={composerRef}
                   data-testid="message-composer"
@@ -1099,7 +1197,7 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                 />
                 <button
                   type="submit"
-                  disabled={!composer.trim() || sending}
+                  disabled={(!composer.trim() && !selectedPhoto) || sending}
                   className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-emerald-600 text-white shadow-sm disabled:bg-slate-300"
                   aria-label="Send message"
                 >
