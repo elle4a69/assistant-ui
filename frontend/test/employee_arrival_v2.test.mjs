@@ -315,6 +315,8 @@ test('arrival quick-reply image upload helpers, asset URL resolution, and chat i
   assert.match(providerSrc, /const canSendQuickReply = Boolean\(selected && canMessageSelected && selected\.status === 'active'\);/);
   assert.match(providerSrc, /data-testid="arrival-quick-replies-edit-hint"/);
   assert.match(providerSrc, /if \(canSendQuickReply\) \{\s*void sendQuickReply\(preset\);\s*\} else \{\s*openQuickReplyEditor\(preset\.slot\);\s*\}/);
+  assert.match(providerSrc, /userClearedSelectionRef/);
+  assert.doesNotMatch(providerSrc, /next\[0\]\?\.id/);
   assert.match(clientSrc, /getArrivalAssetUrl\(message\.imageUrl\)/);
 });
 

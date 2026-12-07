@@ -157,6 +157,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const pressTimerRef = useRef<number | null>(null);
   const longPressedSlotRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const userClearedSelectionRef = useRef(false);
 
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 15_000);
@@ -202,12 +203,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     try {
       const next = await listArrivalSessions();
       setSessions(next);
-      setSelectedId(current => (
-        current
-        || next.find(item => item.status === 'active' && !item.acknowledgedAt)?.id
-        || next[0]?.id
-        || null
-      ));
+      setSelectedId(current => {
+        if (current) return current;
+        if (userClearedSelectionRef.current) return null;
+        return next.find(item => item.status === 'active' && !item.acknowledgedAt)?.id || null;
+      });
     } catch {
       setError('Could not refresh arrival chats.');
     }
@@ -535,6 +535,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   };
 
   const selectSession = (id: string | null) => {
+    userClearedSelectionRef.current = (id === null);
     setSelectedId(id);
     setDeepLinkCallId(null);
     if (id) {
@@ -918,46 +919,46 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               </>
             );
           })()}
-
-          <div className="min-w-0 border-t border-slate-200 bg-slate-50/70 p-0.5 pt-0.5">
-            {!canSendQuickReply && (
-              <div
-                data-testid="arrival-quick-replies-edit-hint"
-                className="px-1.5 py-0.5 text-center text-[10px] font-medium text-slate-500"
-              >
-                Quick Replies — tap any button to edit text &amp; image
-              </div>
-            )}
-            <div className="grid min-w-0 grid-cols-3 gap-0.5">
-              {quickReplies.slice(0, 6).map(preset => (
-                <button
-                  key={preset.slot}
-                  type="button"
-                  disabled={canSendQuickReply && (sending || acknowledging)}
-                  onPointerDown={event => startLongPress(event, preset.slot)}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={clearPressTimer}
-                  onPointerCancel={clearPressTimer}
-                  onPointerLeave={clearPressTimer}
-                  onContextMenu={event => {
-                    event.preventDefault();
-                    clearPressTimer();
-                    longPressedSlotRef.current = preset.slot;
-                    openQuickReplyEditor(preset.slot);
-                  }}
-                  onClick={() => handleQuickReplyClick(preset)}
-                  style={{ touchAction: 'manipulation', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
-                  className={`h-7 min-h-7 min-w-0 w-full select-none rounded-md border px-1 py-0.5 text-center text-[11px] font-black shadow-sm transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${QUICK_REPLY_COLOR_CLASSES[preset.slot] ?? ''}`}
-                >
-                  <span className="flex items-center justify-center gap-1 truncate">
-                    {preset.imageUrl && <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />}
-                    <span className="truncate">{preset.label}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
         </section>
+      </div>
+
+      <div className="min-w-0 shrink-0 border-t border-slate-200 bg-slate-50/70 p-0.5 pt-0.5 sm:mt-3 sm:rounded-2xl sm:border sm:shadow-sm">
+        {!canSendQuickReply && (
+          <div
+            data-testid="arrival-quick-replies-edit-hint"
+            className="px-1.5 py-0.5 text-center text-[10px] font-medium text-slate-500"
+          >
+            Quick Replies — tap any button to edit text &amp; image
+          </div>
+        )}
+        <div className="grid min-w-0 grid-cols-3 gap-0.5">
+          {quickReplies.slice(0, 6).map(preset => (
+            <button
+              key={preset.slot}
+              type="button"
+              disabled={canSendQuickReply && (sending || acknowledging)}
+              onPointerDown={event => startLongPress(event, preset.slot)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={clearPressTimer}
+              onPointerCancel={clearPressTimer}
+              onPointerLeave={clearPressTimer}
+              onContextMenu={event => {
+                event.preventDefault();
+                clearPressTimer();
+                longPressedSlotRef.current = preset.slot;
+                openQuickReplyEditor(preset.slot);
+              }}
+              onClick={() => handleQuickReplyClick(preset)}
+              style={{ touchAction: 'manipulation', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+              className={`h-7 min-h-7 min-w-0 w-full select-none rounded-md border px-1 py-0.5 text-center text-[11px] font-black shadow-sm transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${QUICK_REPLY_COLOR_CLASSES[preset.slot] ?? ''}`}
+            >
+              <span className="flex items-center justify-center gap-1 truncate">
+                {preset.imageUrl && <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                <span className="truncate">{preset.label}</span>
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {editingSlot !== null && (
