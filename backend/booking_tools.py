@@ -293,12 +293,13 @@ class LegacyCalendarDiscoveryProvider:
         if not service:
             raise BookingToolError("That service is not available.")
         duration = timedelta(minutes=max(1, int(service.get("duration", 60))))
+        buffer_delta = timedelta(minutes=max(0, int(service.get("bufferMinutes") or 0)))
         hours = {
             item.get("day"): item
             for item in self.working_hours_loader()
             if isinstance(item, dict) and item.get("day")
         }
-        busy = self.busy_slots_loader(start, end)
+        busy = self.busy_slots_loader(start, end + buffer_delta)
         cursor = self._round_up(start)
         slots: list[dict[str, Any]] = []
         while cursor < end and len(slots) < limit:
@@ -319,7 +320,7 @@ class LegacyCalendarDiscoveryProvider:
                             for k in range(k_min, k_max + 1)
                         ):
                             if not any(
-                                candidate < item["end"] and candidate_end > item["start"]
+                                candidate < item["end"] and (candidate_end + buffer_delta) > item["start"]
                                 for item in busy
                             ):
                                 slots.append({
@@ -336,7 +337,7 @@ class LegacyCalendarDiscoveryProvider:
                     candidate_end = candidate + duration
                     if candidate_end <= closing and candidate_end <= end:
                         if not any(
-                            candidate < item["end"] and candidate_end > item["start"]
+                            candidate < item["end"] and (candidate_end + buffer_delta) > item["start"]
                             for item in busy
                         ):
                             slots.append({

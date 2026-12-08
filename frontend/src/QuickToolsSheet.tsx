@@ -119,7 +119,7 @@ export default function QuickToolsSheet({ open, accountKey, onClose, onInsert, o
     setCalendarLoading(true)
     setError('')
     setAvailability([])
-    getFreeBusy(selectedService.duration)
+    getFreeBusy(selectedService.duration, selectedService.bufferMinutes ?? 0)
       .then(slots => {
         if (active) setAvailability(slots)
       })

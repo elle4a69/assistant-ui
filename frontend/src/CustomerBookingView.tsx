@@ -321,7 +321,10 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
     if (step !== 2) return;
     setLoading(true);
     setError(null);
-    getFreeBusy((selectedService?.duration ?? 0) + selectedAddons.reduce((sum, addon) => sum + addon.extraTime, 0))
+    getFreeBusy(
+      (selectedService?.duration ?? 0) + selectedAddons.reduce((sum, addon) => sum + addon.extraTime, 0),
+      selectedService?.bufferMinutes ?? 0,
+    )
       .then(data => {
         setFreeSlots(data);
         if (data.length > 0) {
@@ -336,7 +339,7 @@ export default function CustomerBookingView({ embedded = false }: { embedded?: b
       })
       .catch(() => setError('Failed to fetch availability. Please try again.'))
       .finally(() => setLoading(false));
-  }, [step, selectedService?.duration, selectedAddonIds]);
+  }, [step, selectedService?.duration, selectedService?.bufferMinutes, selectedAddonIds]);
 
   // Validate name
   useEffect(() => {

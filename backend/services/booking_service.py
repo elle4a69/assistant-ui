@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -435,6 +436,21 @@ def subtract_busy_interval(
     return remaining
 
 
+def _call_booking_availability_error(fn, *args, buffer_minutes: int = 0, **kwargs):
+    if buffer_minutes > 0:
+        kwargs["buffer_minutes"] = buffer_minutes
+    else:
+        try:
+            sig = inspect.signature(fn)
+            if "buffer_minutes" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["buffer_minutes"] = buffer_minutes
+        except (TypeError, ValueError):
+            pass
+    return fn(*args, **kwargs)
+
+
 def has_overlapping_other_booking(
     exclude_booking_id: str,
     interval_start: datetime,
@@ -448,16 +464,19 @@ def has_overlapping_other_booking(
     owns_db = db is None
     local_db = db or _dyn("SessionLocal", SessionLocal)()
     try:
-        conflict = local_db.query(CalendarEvent.id).filter(
+        others = local_db.query(CalendarEvent).filter(
             CalendarEvent.id != str(exclude_booking_id),
             CalendarEvent.start_time < e_naive,
-            CalendarEvent.end_time > s_naive,
+            CalendarEvent.end_time > s_naive - timedelta(minutes=240),
             or_(
                 CalendarEvent.status.is_(None),
                 ~CalendarEvent.status.in_(["cancelled", "canceled"]),
             ),
-        ).first()
-        return conflict is not None
+        ).all()
+        return any(
+            other.end_time + timedelta(minutes=max(0, int(getattr(other, "buffer_minutes", 0) or 0))) > s_naive
+            for other in others
+        )
     finally:
         if owns_db:
             local_db.close()
@@ -468,6 +487,7 @@ def booking_availability_error(
     duration: int,
     account_key: str = "primary",
     *,
+    buffer_minutes: int = 0,
     exclude_booking_id: Optional[str] = None,
     exclude_interval: Optional[tuple[datetime, datetime]] = None,
     db: Optional[Session] = None,
@@ -476,6 +496,8 @@ def booking_availability_error(
     now_fn = _dyn("current_business_time", current_business_time)
     now = now_fn()
     end = start + timedelta(minutes=duration)
+    buf = max(0, int(buffer_minutes or 0))
+    effective_end = end + timedelta(minutes=buf)
     if start < now:
         return "Bookings cannot be made in the past."
     if start > now + timedelta(days=180):
@@ -543,12 +565,12 @@ def booking_availability_error(
             return "Live calendar availability could not be verified. No booking was made."
         authoritative_loader = getattr(cs, "get_busy_slots_authoritative", cs.get_busy_slots)
         try:
-            busy_slots = authoritative_loader(start, end)
+            busy_slots = authoritative_loader(start, effective_end)
         except (OSError, RuntimeError):
             return "Live calendar availability could not be verified. No booking was made."
     else:
         try:
-            busy_slots = authoritative_loader(start, end, account_key, require_authoritative=True)
+            busy_slots = authoritative_loader(start, effective_end, account_key, require_authoritative=True)
         except (OSError, RuntimeError):
             return "Live calendar availability could not be verified. No booking was made."
     if exclude_booking_id and exclude_interval is not None:
@@ -557,7 +579,7 @@ def booking_availability_error(
             busy_slots = subtract_busy_interval(busy_slots, ex_start, ex_end)
 
     if any(
-        start < busy["end"] and end > busy["start"]
+        start < busy["end"] and effective_end > busy["start"]
         for busy in busy_slots
     ):
         return "That time overlaps another booking."
@@ -585,8 +607,11 @@ def propose_conversational_booking(
     except (TypeError, ValueError):
         return {"status": "rejected", "reason": "The appointment time or duration is invalid."}
 
+    buffer_minutes = max(0, int(service.get("bufferMinutes") or 0))
     avail_fn = _dyn("booking_availability_error", booking_availability_error)
-    availability_err = avail_fn(start, duration, thread.sms_account_key)
+    availability_err = _call_booking_availability_error(
+        avail_fn, start, duration, thread.sms_account_key, buffer_minutes=buffer_minutes
+    )
     if availability_err:
         return {"status": "rejected", "reason": availability_err}
 
@@ -641,6 +666,7 @@ def confirm_conversational_booking(
         proposal["duration"] = max(1, min(1440, int(service.get("duration", 60))))
         proposal["price"] = int(service.get("price", 0) or 0)
         proposal["show_duration"] = service.get("showDuration", True) is not False
+        buffer_minutes = max(0, int(service.get("bufferMinutes") or 0))
         proposed_at = datetime.fromisoformat(proposal["created_at"])
         start = parse_business_datetime(proposal["start_time"])
         duration = int(proposal["duration"])
@@ -725,7 +751,9 @@ def confirm_conversational_booking(
         if hasattr(cs, "_cache"):
             cs._cache.clear()
         availability_error_fn = _dyn("booking_availability_error", booking_availability_error)
-        availability_error = availability_error_fn(start, duration, thread.sms_account_key)
+        availability_error = _call_booking_availability_error(
+            availability_error_fn, start, duration, thread.sms_account_key, buffer_minutes=buffer_minutes
+        )
     lookup_failed = bool(
         availability_error
         and availability_error.startswith("Live calendar availability could not be verified")
@@ -842,6 +870,7 @@ def confirm_conversational_booking(
     local_booking = arrival_booking_fn(db, str(booking_id))
     if local_booking:
         local_booking.amount = int(proposal.get("price", 0) or 0)
+        local_booking.buffer_minutes = buffer_minutes
 
     arrival_link_fn = _dyn("_arrival_public_link", None)
     if arrival_link_fn is None:

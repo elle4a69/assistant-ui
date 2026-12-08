@@ -644,27 +644,32 @@ class GoogleCalendarService:
                     raise OSError("Live calendar availability could not be verified.") from e
                 print(f"Error querying Google Calendar freebusy: {e}. Falling back to SQLite.")
 
-        if not google_success:
-            CalendarEvent = self._get_calendar_event_model()
-            if CalendarEvent is not None:
-                db = self._get_db_session()
+        CalendarEvent = self._get_calendar_event_model()
+        if CalendarEvent is not None:
+            db = self._get_db_session()
+            if db is not None:
                 try:
                     start_naive = start_aware.replace(tzinfo=None)
                     end_naive = end_aware.replace(tzinfo=None)
-                    events = db.query(CalendarEvent).filter(
-                        (CalendarEvent.start_time < end_naive) & (CalendarEvent.end_time > start_naive),
+                    query = db.query(CalendarEvent).filter(
+                        (CalendarEvent.start_time < end_naive)
+                        & (CalendarEvent.end_time > start_naive - timedelta(minutes=240)),
                         or_(
                             CalendarEvent.status.is_(None),
                             ~CalendarEvent.status.in_(["cancelled", "canceled"]),
                         ),
-                    ).all()
-                    parsed_busy = [
-                        {
-                            "start": e.start_time.replace(tzinfo=tz_hobart),
-                            "end": e.end_time.replace(tzinfo=tz_hobart),
-                        }
-                        for e in events
-                    ]
+                    )
+                    if google_success:
+                        query = query.filter(CalendarEvent.buffer_minutes > 0)
+                    events = query.all()
+                    for e in events:
+                        buf = max(0, int(getattr(e, "buffer_minutes", 0) or 0))
+                        effective_end = e.end_time.replace(tzinfo=tz_hobart) + timedelta(minutes=buf)
+                        if effective_end > start_aware:
+                            parsed_busy.append({
+                                "start": e.start_time.replace(tzinfo=tz_hobart),
+                                "end": effective_end,
+                            })
                 finally:
                     db.close()
 

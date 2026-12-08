@@ -139,6 +139,7 @@ def ensure_additive_schema(target_engine=None) -> None:
             if cal_cols:
                 for col_name, col_type in (
                     ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("buffer_minutes", "INTEGER NOT NULL DEFAULT 0"),
                 ):
                     if col_name not in cal_cols:
                         conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
@@ -185,6 +186,7 @@ def init_db():
                     conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN thread_id VARCHAR")
                 for col_name, col_type in (
                     ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("buffer_minutes", "INTEGER NOT NULL DEFAULT 0"),
                 ):
                     if col_name not in col_names:
                         conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')

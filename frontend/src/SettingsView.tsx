@@ -246,6 +246,7 @@ export default function SettingsView() {
   const [newServiceDesc, setNewServiceDesc] = useState('');
   const [newServicePrice, setNewServicePrice] = useState(100);
   const [newServiceDuration, setNewServiceDuration] = useState(60);
+  const [newServiceBufferMinutes, setNewServiceBufferMinutes] = useState(0);
   const [newServiceShowDuration, setNewServiceShowDuration] = useState(true);
   const [newServiceAddonIds, setNewServiceAddonIds] = useState<string[]>([]);
 
@@ -262,6 +263,7 @@ export default function SettingsView() {
   const [editServiceDesc, setEditServiceDesc] = useState('');
   const [editServicePrice, setEditServicePrice] = useState(100);
   const [editServiceDuration, setEditServiceDuration] = useState(60);
+  const [editServiceBufferMinutes, setEditServiceBufferMinutes] = useState(0);
   const [editServiceShowDuration, setEditServiceShowDuration] = useState(true);
   const [editServiceAddonIds, setEditServiceAddonIds] = useState<string[]>([]);
 
@@ -1335,6 +1337,7 @@ export default function SettingsView() {
       description: newServiceDesc,
       price: newServicePrice,
       duration: newServiceDuration,
+      bufferMinutes: Math.max(0, Math.min(240, Math.round(Number(newServiceBufferMinutes) || 0))),
       showDuration: newServiceShowDuration,
       isActive: true,
       addonIds: newServiceAddonIds,
@@ -1347,6 +1350,7 @@ export default function SettingsView() {
     setNewServiceDesc('');
     setNewServicePrice(100);
     setNewServiceDuration(60);
+    setNewServiceBufferMinutes(0);
     setNewServiceShowDuration(true);
     setNewServiceAddonIds([]);
     triggerBanner('success', 'Service added. Click Save Services to apply.');
@@ -1403,6 +1407,7 @@ export default function SettingsView() {
     setEditServiceDesc(srv.description);
     setEditServicePrice(srv.price);
     setEditServiceDuration(srv.duration);
+    setEditServiceBufferMinutes(srv.bufferMinutes ?? 0);
     setEditServiceShowDuration(srv.showDuration !== false);
     setEditServiceAddonIds(srv.addonIds || []);
   };
@@ -1419,6 +1424,7 @@ export default function SettingsView() {
           description: editServiceDesc,
           price: editServicePrice,
           duration: editServiceDuration,
+          bufferMinutes: Math.max(0, Math.min(240, Math.round(Number(editServiceBufferMinutes) || 0))),
           showDuration: editServiceShowDuration,
           addonIds: editServiceAddonIds,
         };
@@ -2935,7 +2941,7 @@ export default function SettingsView() {
                         if (editingServiceId === srv.id) {
                           return (
                             <form key={srv.id} onSubmit={handleUpdateService} className="p-3 bg-indigo-50/50 flex flex-col gap-2.5 font-sans">
-                              <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                              <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
                                 <input
                                   type="text"
                                   value={editServiceName}
@@ -2962,6 +2968,18 @@ export default function SettingsView() {
                                   min="5"
                                   required
                                 />
+                                <label className="flex flex-col gap-1 text-[10px] font-semibold text-slate-600">
+                                  Buffer After (mins)
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={240}
+                                    step={5}
+                                    value={editServiceBufferMinutes}
+                                    onChange={(e) => setEditServiceBufferMinutes(Math.max(0, Math.min(240, parseInt(e.target.value) || 0)))}
+                                    className="text-xs font-normal border border-slate-300 rounded p-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
+                                  />
+                                </label>
                               </div>
                               <textarea
                                 value={editServiceDesc}
@@ -3024,6 +3042,11 @@ export default function SettingsView() {
                                       {srv.duration} mins
                                     </span>
                                   )}
+                                  {(srv.bufferMinutes ?? 0) > 0 && (
+                                    <span className="text-[9px] bg-indigo-50 text-indigo-700 font-semibold px-1.5 py-0.5 rounded border border-indigo-200">
+                                      +{srv.bufferMinutes}m buffer
+                                    </span>
+                                  )}
                                   {srv.showDuration === false && (
                                     <span className="text-[9px] bg-amber-100 text-amber-700 font-bold px-1.5 py-0.5 rounded border border-amber-200">
                                       duration hidden
@@ -3082,7 +3105,7 @@ export default function SettingsView() {
                       <Plus className="w-3.5 h-3.5 text-slate-400" />
                       Add New Service
                     </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
                       <input
                         type="text"
                         value={newServiceName}
@@ -3109,6 +3132,18 @@ export default function SettingsView() {
                         min="5"
                         required
                       />
+                      <label className="flex flex-col gap-1 text-[10px] font-semibold text-slate-600">
+                        Buffer After (mins)
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          step={5}
+                          value={newServiceBufferMinutes}
+                          onChange={(e) => setNewServiceBufferMinutes(Math.max(0, Math.min(240, parseInt(e.target.value) || 0)))}
+                          className="text-xs font-normal border border-slate-300 rounded p-2 focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
+                        />
+                      </label>
                     </div>
                     <textarea
                       value={newServiceDesc}

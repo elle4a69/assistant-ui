@@ -446,7 +446,11 @@ def delete_booking_endpoint(
 
 
 @router.get("/api/calendar/freebusy")
-def get_free_slots_endpoint(duration: int = Query(30), db: Session = Depends(get_db)):
+def get_free_slots_endpoint(
+    duration: int = Query(30),
+    buffer_minutes: int = Query(0, alias="bufferMinutes", ge=0, le=240),
+    db: Session = Depends(get_db),
+):
     avail_loader = _dyn("load_availability_config", load_availability_config)
     avail_config = avail_loader() if callable(avail_loader) else {}
     max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
@@ -474,7 +478,7 @@ def get_free_slots_endpoint(duration: int = Query(30), db: Session = Depends(get
     dt = dt.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
 
     limit_dt = dt + timedelta(days=max_days_ahead)
-    busy_slots = calendar_service.get_busy_slots(dt, limit_dt)
+    busy_slots = calendar_service.get_busy_slots(dt, limit_dt + timedelta(minutes=buffer_minutes))
     free_slots = []
 
     while dt < limit_dt and len(free_slots) < 500:
@@ -522,9 +526,10 @@ def get_free_slots_endpoint(duration: int = Query(30), db: Session = Depends(get
                 slot_available = False
 
         if slot_available:
+            effective_slot_end = slot_end + timedelta(minutes=buffer_minutes)
             overlap = False
             for busy in busy_slots:
-                if slot_start < busy["end"] and slot_end > busy["start"]:
+                if slot_start < busy["end"] and effective_slot_end > busy["start"]:
                     overlap = True
                     break
             if not overlap:
@@ -607,12 +612,20 @@ def create_manual_booking(
         total_price = int(service.get("price", 0) or 0) + sum(
             int(addon.get("price", 0) or 0) for addon in selected_addons
         )
+        buffer_minutes = max(0, int(service.get("bufferMinutes") or 0))
         end_dt = start_dt + timedelta(minutes=duration)
         summary = f"{payload.name} - {service_label} ({provider['name']})"
         cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
         with cal_lock:
             avail_err_fn = _dyn("booking_availability_error", booking_availability_error)
-            availability_error = avail_err_fn(start_dt, duration, sms_account_key)
+            try:
+                availability_error = avail_err_fn(
+                    start_dt, duration, sms_account_key, buffer_minutes=buffer_minutes
+                )
+            except TypeError:
+                if buffer_minutes > 0:
+                    raise
+                availability_error = avail_err_fn(start_dt, duration, sms_account_key)
             if availability_error:
                 raise HTTPException(status_code=409, detail=availability_error)
             cal_service = _dyn("calendar_service", calendar_service)
@@ -638,6 +651,7 @@ def create_manual_booking(
         local_booking = _arrival_booking(db, str(booking_id))
         if local_booking:
             local_booking.amount = total_price
+            local_booking.buffer_minutes = buffer_minutes
         arrival_link = _arrival_public_link(arrival_token)
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")

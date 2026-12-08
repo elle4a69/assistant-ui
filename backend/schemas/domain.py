@@ -549,6 +549,7 @@ class ServiceItem(BaseModel):
     duration: int
     showDuration: Optional[bool] = True
     isActive: Optional[bool] = True
+    bufferMinutes: int = Field(default=0, ge=0, le=240)
     addonIds: List[str] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")

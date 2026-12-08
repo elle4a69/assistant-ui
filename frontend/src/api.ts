@@ -1411,13 +1411,19 @@ export async function deleteBooking(id: string): Promise<{ status: string }> {
 
 
 
-export async function getFreeBusy(duration?: number): Promise<FreeBusySlot[]> {
+export async function getFreeBusy(duration?: number, bufferMinutes = 0): Promise<FreeBusySlot[]> {
 
   const url = new URL(`${API_BASE}/api/calendar/freebusy`);
 
   if (duration !== undefined) {
 
     url.searchParams.append('duration', String(duration));
+
+  }
+
+  if (bufferMinutes > 0) {
+
+    url.searchParams.append('bufferMinutes', String(Math.max(0, Math.round(bufferMinutes))));
 
   }
 
@@ -3532,6 +3538,8 @@ export interface Service {
   price: number;
 
   duration: number;
+
+  bufferMinutes?: number;
 
   showDuration?: boolean;
 

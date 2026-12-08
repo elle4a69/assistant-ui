@@ -563,6 +563,7 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
         raise HTTPException(status_code=409, detail="This booking can no longer be changed online.")
 
     duration = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+    old_buffer = max(0, int(getattr(booking, "buffer_minutes", 0) or 0))
     account_key = session.sms_account_key or booking.sms_account_key or "primary"
     tz_hobart = ZoneInfo("Australia/Hobart")
 
@@ -590,16 +591,19 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
     cs = _dyn("calendar_service", calendar_service)
     try:
         if hasattr(cs, "get_busy_slots_for_account"):
-            busy_slots = cs.get_busy_slots_for_account(cursor, limit_dt, account_key, require_authoritative=True)
+            busy_slots = cs.get_busy_slots_for_account(
+                cursor, limit_dt + timedelta(minutes=old_buffer), account_key, require_authoritative=True
+            )
         else:
-            busy_slots = cs.get_busy_slots(cursor, limit_dt)
+            busy_slots = cs.get_busy_slots(cursor, limit_dt + timedelta(minutes=old_buffer))
     except OSError as exc:
         raise HTTPException(status_code=502, detail="Live calendar availability could not be verified.") from exc
 
     old_start_aware = booking.start_time.replace(tzinfo=tz_hobart)
     old_end_aware = booking.end_time.replace(tzinfo=tz_hobart)
-    if not has_overlapping_other_booking(booking.id, old_start_aware, old_end_aware, db=db):
-        busy_slots = subtract_busy_interval(busy_slots, old_start_aware, old_end_aware)
+    old_effective_end = old_end_aware + timedelta(minutes=old_buffer)
+    if not has_overlapping_other_booking(booking.id, old_start_aware, old_effective_end, db=db):
+        busy_slots = subtract_busy_interval(busy_slots, old_start_aware, old_effective_end)
 
     free_slots: List[Dict[str, str]] = []
     dt = cursor
@@ -640,7 +644,10 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
             except Exception:
                 slot_available = False
 
-        if slot_available and not any(slot_start < b["end"] and slot_end > b["start"] for b in busy_slots):
+        if slot_available and not any(
+            slot_start < b["end"] and (slot_end + timedelta(minutes=old_buffer)) > b["start"]
+            for b in busy_slots
+        ):
             free_slots.append({
                 "startTime": slot_start.isoformat(),
                 "endTime": slot_end.isoformat(),
@@ -687,9 +694,11 @@ def reschedule_arrival_booking(
 
         tz_hobart = ZoneInfo("Australia/Hobart")
         duration = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+        old_buffer = max(0, int(getattr(booking, "buffer_minutes", 0) or 0))
         new_end = new_start + timedelta(minutes=duration)
         old_start_aware = booking.start_time.replace(tzinfo=tz_hobart)
         old_end_aware = booking.end_time.replace(tzinfo=tz_hobart)
+        old_effective_end = old_end_aware + timedelta(minutes=old_buffer)
         account_key = session.sms_account_key or booking.sms_account_key or "primary"
 
         cs = _dyn("calendar_service", calendar_service)
@@ -701,8 +710,9 @@ def reschedule_arrival_booking(
             new_start,
             duration,
             account_key,
+            buffer_minutes=old_buffer,
             exclude_booking_id=booking.id,
-            exclude_interval=(old_start_aware, old_end_aware),
+            exclude_interval=(old_start_aware, old_effective_end),
             db=db,
         )
         if avail_err:

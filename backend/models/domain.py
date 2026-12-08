@@ -132,6 +132,7 @@ class CalendarEvent(Base):
     notes = Column(Text, nullable=True)
     amount = Column(Integer, nullable=True)
     reschedule_count = Column(Integer, nullable=False, default=0)
+    buffer_minutes = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
