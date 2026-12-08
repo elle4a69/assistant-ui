@@ -6,8 +6,10 @@ import android.content.SharedPreferences
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class VoiceTriggerTest {
 
@@ -195,5 +197,56 @@ class VoiceTriggerTest {
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_PHRASE, store.voiceTriggerPhrase)
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_1, store.voiceTriggerMessage1)
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_2, store.voiceTriggerMessage2)
+    }
+
+    @Test
+    fun selectStrongMaleVoiceNamePrefersEnAuMaleOverFemale() {
+        val enAu = Locale("en", "AU")
+        val candidates = listOf(
+            VoiceCandidate("en-au-x-aua-local", enAu, isNetworkConnectionRequired = false, features = emptySet()),
+            VoiceCandidate("en-au-x-aub-local", enAu, isNetworkConnectionRequired = false, features = emptySet()),
+            VoiceCandidate("en-au-x-auc-network", enAu, isNetworkConnectionRequired = true, features = emptySet())
+        )
+        assertEquals("en-au-x-aub-local", selectStrongMaleVoiceName(candidates, enAu))
+    }
+
+    @Test
+    fun selectStrongMaleVoiceNameFallsBackToEnUsMaleWhenNoEnAuMaleExists() {
+        val enAu = Locale("en", "AU")
+        val enUs = Locale("en", "US")
+        val candidates = listOf(
+            VoiceCandidate("en-au-x-aua-local", enAu, isNetworkConnectionRequired = false, features = emptySet()),
+            VoiceCandidate("en-us-x-tpf-local", enUs, isNetworkConnectionRequired = false, features = emptySet()),
+            VoiceCandidate("en-us-x-tpd-local", enUs, isNetworkConnectionRequired = false, features = emptySet())
+        )
+        assertEquals("en-us-x-tpd-local", selectStrongMaleVoiceName(candidates, enAu))
+    }
+
+    @Test
+    fun selectStrongMaleVoiceNamePrefersOfflineOverNetworkWhenMaleScoreMatches() {
+        val enAu = Locale("en", "AU")
+        val candidates = listOf(
+            VoiceCandidate("en-au-x-aud-network", enAu, isNetworkConnectionRequired = true, features = emptySet()),
+            VoiceCandidate("en-au-x-aub-local", enAu, isNetworkConnectionRequired = false, features = emptySet())
+        )
+        assertEquals("en-au-x-aub-local", selectStrongMaleVoiceName(candidates, enAu))
+    }
+
+    @Test
+    fun selectStrongMaleVoiceNameHandlesEmptyNullNonEnglishAndFemaleOnly() {
+        val enAu = Locale("en", "AU")
+        assertNull(selectStrongMaleVoiceName(null, enAu))
+        assertNull(selectStrongMaleVoiceName(emptyList(), enAu))
+
+        val nonEnglish = listOf(
+            VoiceCandidate("fr-fr-x-frb-local", Locale("fr", "FR"), isNetworkConnectionRequired = false, features = setOf("gender=male"))
+        )
+        assertNull(selectStrongMaleVoiceName(nonEnglish, enAu))
+
+        val femaleOnly = listOf(
+            VoiceCandidate("en-au-x-aua-local", enAu, isNetworkConnectionRequired = false, features = emptySet()),
+            VoiceCandidate("en-us-x-sfg-local", Locale("en", "US"), isNetworkConnectionRequired = false, features = setOf("gender=female"))
+        )
+        assertNull(selectStrongMaleVoiceName(femaleOnly, enAu))
     }
 }

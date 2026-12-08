@@ -36,7 +36,94 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
+
+internal data class VoiceCandidate(
+    val name: String,
+    val locale: Locale?,
+    val isNetworkConnectionRequired: Boolean,
+    val features: Set<String>?
+)
+
+private val KNOWN_MALE_VOICE_IDS = setOf(
+    "en-au-x-aub",
+    "en-au-x-aud",
+    "en-us-x-tpd",
+    "en-us-x-iom",
+    "en-us-x-iol",
+    "en-gb-x-gbb",
+    "en-gb-x-gbd"
+)
+
+private val KNOWN_FEMALE_VOICE_IDS = setOf(
+    "en-au-x-aua",
+    "en-au-x-auc",
+    "en-us-x-tpf",
+    "en-us-x-sfg",
+    "en-us-x-iog",
+    "en-gb-x-gba",
+    "en-gb-x-gbc"
+)
+
+internal fun selectStrongMaleVoiceName(
+    candidates: Collection<VoiceCandidate>?,
+    preferredLocale: Locale = Locale.getDefault()
+): String? {
+    if (candidates.isNullOrEmpty()) return null
+
+    val englishCandidates = candidates.filter {
+        it.locale?.language?.equals("en", ignoreCase = true) == true
+    }
+    if (englishCandidates.isEmpty()) return null
+
+    val preferredCountry = preferredLocale.country
+
+    var bestName: String? = null
+    var bestScore = Int.MIN_VALUE
+
+    for (candidate in englishCandidates) {
+        val lowerName = candidate.name.lowercase(Locale.US)
+        val features = candidate.features.orEmpty()
+        val hasFemaleFeature = features.any { it.equals("gender=female", ignoreCase = true) }
+        val hasMaleFeature = features.any { it.equals("gender=male", ignoreCase = true) }
+
+        val isFemale = KNOWN_FEMALE_VOICE_IDS.any { lowerName.contains(it) } ||
+            lowerName.contains("female") ||
+            lowerName.contains("woman") ||
+            lowerName.contains("_f_") ||
+            hasFemaleFeature
+
+        if (isFemale) {
+            continue
+        }
+
+        val isMale = KNOWN_MALE_VOICE_IDS.any { lowerName.contains(it) } ||
+            hasMaleFeature ||
+            lowerName.contains("male") ||
+            lowerName.contains("_m_") ||
+            lowerName.contains("man")
+
+        var score = 0
+        if (isMale) score += 100
+        if (!candidate.isNetworkConnectionRequired) score += 50
+
+        val candidateCountry = candidate.locale?.country.orEmpty()
+        if (preferredCountry.isNotEmpty() && candidateCountry.equals(preferredCountry, ignoreCase = true)) {
+            score += 20
+        }
+        if (candidateCountry.equals("AU", ignoreCase = true)) {
+            score += 10
+        }
+
+        if (score > bestScore) {
+            bestScore = score
+            bestName = candidate.name
+        }
+    }
+
+    return bestName
+}
 
 class AlarmEngine private constructor(context: Context) {
 
@@ -231,13 +318,13 @@ class AlarmEngine private constructor(context: Context) {
 
                 track.play()
 
-                // 1) 2-second wailing siren
-                val sirenPcm = synthesizeContinuousSirenPcm(sampleRate, "customer_arrival")
-                playPcmForDuration(track, sirenPcm, 2_000L, gen)
+                // 1) 2-second sharp police siren
+                val siren2s = synthesizePoliceSirenPcm(sampleRate, 2000)
+                writeSamplesInterruptibly(track, siren2s, 2048, gen, System.currentTimeMillis(), null)
 
                 if (playbackGeneration.get() != gen) return@Thread
 
-                // 2) Initialize TTS and speak message1
+                // 2) Initialize TTS with strong loud male voice and speak message1
                 val initLatch = CountDownLatch(1)
                 val initStatus = AtomicInteger(TextToSpeech.ERROR)
                 tts = TextToSpeech(appContext) { status ->
@@ -253,7 +340,31 @@ class AlarmEngine private constructor(context: Context) {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
-                    tts.language = Locale.getDefault()
+                    val preferredLocale = Locale.getDefault()
+                    tts.language = preferredLocale
+                    try {
+                        val availableVoices = tts.voices
+                        val candidates = availableVoices?.map { voice ->
+                            VoiceCandidate(
+                                name = voice.name,
+                                locale = voice.locale,
+                                isNetworkConnectionRequired = voice.isNetworkConnectionRequired,
+                                features = voice.features
+                            )
+                        }
+                        val selectedVoiceName = selectStrongMaleVoiceName(candidates, preferredLocale)
+                        if (selectedVoiceName != null) {
+                            val matchedVoice = availableVoices?.firstOrNull { it.name == selectedVoiceName }
+                            if (matchedVoice != null) {
+                                tts.voice = matchedVoice
+                                Log.i(TAG, "Selected strong male TTS voice: ${matchedVoice.name}")
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Unable to query or assign strong male TTS voice", t)
+                    }
+                    tts.setPitch(0.82f)
+                    tts.setSpeechRate(0.95f)
                     synchronized(playbackLock) {
                         if (playbackGeneration.get() == gen) {
                             activeTts = tts
@@ -266,9 +377,14 @@ class AlarmEngine private constructor(context: Context) {
 
                 if (playbackGeneration.get() != gen) return@Thread
 
-                // 3) 2-second burst alarm
-                val burstPcm = synthesizeBurstChimePcm(sampleRate)
-                playPcmForDuration(track, burstPcm, 2_000L, gen)
+                // 3) Two sharp, short police siren bursts in between (850ms -> 220ms silence -> 850ms)
+                val burst850 = synthesizePoliceSirenPcm(sampleRate, 850)
+                val silence220 = ShortArray((sampleRate * 220) / 1000)
+                writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
+                if (playbackGeneration.get() != gen) return@Thread
+                writeSamplesInterruptibly(track, silence220, 2048, gen, System.currentTimeMillis(), null)
+                if (playbackGeneration.get() != gen) return@Thread
+                writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
 
                 if (playbackGeneration.get() != gen) return@Thread
 
@@ -361,6 +477,7 @@ class AlarmEngine private constructor(context: Context) {
 
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         val speakResult = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (speakResult != TextToSpeech.SUCCESS) {
@@ -783,6 +900,38 @@ class AlarmEngine private constructor(context: Context) {
             enableVibration(false)
         }
         notificationManager.createNotificationChannel(channel)
+    }
+
+    private fun synthesizePoliceSirenPcm(
+        sampleRate: Int,
+        durationMs: Int,
+        yelpHz: Double = 3.2
+    ): ShortArray {
+        val totalSamples = (sampleRate * durationMs) / 1000
+        if (totalSamples <= 0) return ShortArray(0)
+        val buffer = ShortArray(totalSamples)
+        val fadeSamples = (sampleRate * 8) / 1000 // ~8ms de-click envelope
+        var phase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / sampleRate.toDouble()
+            val sweep = 0.5 - 0.5 * cos(2.0 * PI * yelpHz * t)
+            val freq = 900.0 + (1950.0 - 900.0) * sweep
+            phase += 2.0 * PI * freq / sampleRate.toDouble()
+
+            val wave = sin(phase) + 0.32 * sin(3.0 * phase) + 0.14 * sin(5.0 * phase)
+            val env = when {
+                fadeSamples > 0 && i < fadeSamples -> i.toDouble() / fadeSamples.toDouble()
+                fadeSamples > 0 && i > totalSamples - fadeSamples -> (totalSamples - i).toDouble() / fadeSamples.toDouble()
+                else -> 1.0
+            }.coerceIn(0.0, 1.0)
+
+            val sampleVal = (wave * 26000.0 * env)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buffer[i] = sampleVal.toShort()
+        }
+        return buffer
     }
 
     private fun synthesizeBurstChimePcm(sampleRate: Int): ShortArray {
