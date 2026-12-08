@@ -175,7 +175,7 @@ jobs:
       - name: Verify production health
         shell: bash
         run: |
-          curl --fail --silent --show-error             --retry 12 --retry-delay 5 --retry-all-errors             https://assistant-ui-hub.fly.dev/api/health
+          curl --fail --silent --show-error             --retry 12 --retry-delay 5 --retry-all-errors             https://tori.passistant.biz/api/health
 
       - name: Remove promoted review branch
         if: success()

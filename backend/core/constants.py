@@ -5,9 +5,13 @@ import re
 # ===========================================================================
 
 URL_TRAILING_PUNCTUATION_RE = re.compile(
-    r"(https?://[^\s<>\"']*?)[.,!?;:]+(?=\s|$)", re.IGNORECASE
+    r"((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>\"']*?)?)[.,!?;:]+(?=\s|$)",
+    re.IGNORECASE,
 )
-OUTGOING_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+OUTGOING_URL_RE = re.compile(
+    r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>\"']*)?",
+    re.IGNORECASE,
+)
 
 AVAILABILITY_REQUEST_RE = re.compile(
     r"\b(?:available|availability|free|opening|openings|slot|slots|"
@@ -297,6 +301,7 @@ PUBLIC_EXACT_PATHS = {
     "/openapi.json",
     "/api/health",
     "/booking",
+    "/b",
     "/booking-inline.js",
     "/landing.html",
     "/widget.js",

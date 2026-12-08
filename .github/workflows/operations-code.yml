@@ -36,7 +36,7 @@ jobs:
       - name: Claim one audited action
         shell: bash
         env:
-          CLAIM_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-claim
+          CLAIM_ENDPOINT: https://tori.passistant.biz/api/internal/operations/worker-claim
           INPUT_TASK_ID: ${{ inputs.task_id }}
           INPUT_KIND: ${{ inputs.kind }}
         run: |
@@ -345,7 +345,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
+          REPORT_ENDPOINT: https://tori.passistant.biz/api/internal/operations/worker-report
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$OPERATIONS_REVIEW_BASE"
@@ -391,7 +391,7 @@ jobs:
         if: env.WORK_KIND == 'coding'
         shell: bash
         env:
-          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
+          REPORT_ENDPOINT: https://tori.passistant.biz/api/internal/operations/worker-report
         run: |
           set -euo pipefail
           check_log="$RUNNER_TEMP/operations-final-checks.log"
@@ -523,7 +523,7 @@ jobs:
         if: env.WORK_KIND == 'coding'
         shell: bash
         env:
-          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
+          REPORT_ENDPOINT: https://tori.passistant.biz/api/internal/operations/worker-report
         run: |
           set -euo pipefail
           commit_sha=$(git rev-parse HEAD)
@@ -639,15 +639,15 @@ jobs:
         run: |
           curl --fail --silent --show-error \
             --retry 12 --retry-delay 5 --retry-all-errors \
-            https://assistant-ui-hub.fly.dev/api/health
+            https://tori.passistant.biz/api/health
 
       - name: Report deployment outcome
         if: always() && env.WORK_KIND == 'deployment'
         shell: bash
         env:
           JOB_STATUS: ${{ job.status }}
-          REPORT_ENDPOINT: https://assistant-ui-hub.fly.dev/api/internal/operations/worker-report
-          HEALTH_URL: https://assistant-ui-hub.fly.dev/api/health
+          REPORT_ENDPOINT: https://tori.passistant.biz/api/internal/operations/worker-report
+          HEALTH_URL: https://tori.passistant.biz/api/health
         run: |
           set -euo pipefail
           outcome="deployed"

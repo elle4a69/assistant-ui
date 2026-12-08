@@ -204,15 +204,15 @@ def _base62_encode(value: int) -> str:
 
 
 def _derive_arrival_short_code(session_id: str, link_nonce: str) -> str:
-    """Deterministically derive an exact 16-17 character base-62 short code."""
+    """Deterministically derive an exact 8-character base-62 short code."""
     secret = _arrival_link_secret()
     digest = hmac.new(
         secret,
         f"arrival:{session_id}:{link_nonce}".encode("utf-8"),
         hashlib.sha256,
     ).digest()
-    low = 62 ** 15
-    span = (62 ** 17) - low
+    low = 62 ** 7
+    span = (62 ** 8) - low
     numeric = low + (int.from_bytes(digest[:16], "big") % span)
     return _base62_encode(numeric)
 
@@ -815,7 +815,22 @@ def _require_arrival_client(
     raise HTTPException(status_code=410, detail="This arrival session is closed.")
 
 
-def _arrival_public_link(invite_token: str, base_url: Optional[str] = None) -> str:
+def strip_url_scheme_for_message(url: str) -> str:
+    """Strip http(s):// and trailing slash on a bare host for SMS/AI messages."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+    if stripped.count("/") == 1 and stripped.endswith("/"):
+        return stripped[:-1]
+    return stripped
+
+
+def _arrival_public_link(
+    invite_token: str,
+    base_url: Optional[str] = None,
+    include_scheme: bool = True,
+) -> str:
     configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
     if configured:
         origin = configured
@@ -824,7 +839,8 @@ def _arrival_public_link(invite_token: str, base_url: Optional[str] = None) -> s
     else:
         fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
         origin = f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190"
-    return f"{origin}/a/{invite_token}"
+    full_url = f"{origin}/a/{invite_token}"
+    return full_url if include_scheme else strip_url_scheme_for_message(full_url)
 
 
 def _arrival_thread_for_invite(
@@ -1326,7 +1342,7 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
             return
         vapid_key_fn = _dyn("_vapid_private_key", _vapid_private_key)
         private_key = vapid_key_fn() if callable(vapid_key_fn) else None
-        vapid_contact = os.getenv("VAPID_CONTACT", "mailto:admin@assistant-ui-hub.fly.dev")
+        vapid_contact = os.getenv("VAPID_CONTACT", "mailto:admin@tori.passistant.biz")
         now = datetime.utcnow()
         for subscription in db.query(PushSubscription).filter(PushSubscription.active.is_(True)).all():
             if not clear:

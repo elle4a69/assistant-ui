@@ -17,8 +17,8 @@ const viteSource = await readFile(new URL('../vite.config.ts', import.meta.url),
 
 test('production websocket URL is same-origin and never exposes Fly port 8080', () => {
   assert.equal(
-    protocol.buildAgentWebSocketUrl({ protocol: 'https:', host: 'assistant-ui-hub.fly.dev' }),
-    'wss://assistant-ui-hub.fly.dev/ws/agent',
+    protocol.buildAgentWebSocketUrl({ protocol: 'https:', host: 'tori.passistant.biz' }),
+    'wss://tori.passistant.biz/ws/agent',
   );
   assert.equal(
     protocol.buildAgentWebSocketUrl({ protocol: 'http:', host: 'localhost:5190' }),

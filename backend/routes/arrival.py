@@ -845,7 +845,7 @@ def reschedule_arrival_booking(
     )
 
     formatted_time = new_start.astimezone(tz_hobart).strftime("%a %d %b, %I:%M %p")
-    arrival_link = _arrival_public_link(payload.inviteToken, str(request.base_url))
+    arrival_link = _arrival_public_link(payload.inviteToken, str(request.base_url), include_scheme=False)
     sms_text = (
         f"Your appointment has been rescheduled to {formatted_time}. "
         f"View your updated booking & arrival link: {arrival_link}"
@@ -1930,7 +1930,7 @@ def create_admin_call_offer(
                 db.rollback()
                 raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for wake-up link.")
             invite_token = ensure_arrival_invite_token(db, session)
-            public_link = _arrival_public_link(invite_token, str(request.base_url))
+            public_link = _arrival_public_link(invite_token, str(request.base_url), include_scheme=False)
             account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
             profile = get_line_profile(account_key)
             provider_name = str(profile.get("providerName") or "Tori").strip() or "Tori"

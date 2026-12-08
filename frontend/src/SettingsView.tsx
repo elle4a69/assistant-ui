@@ -1738,7 +1738,7 @@ export default function SettingsView() {
   };
 
   const widgetBaseUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-    ? 'https://assistant-ui-hub.fly.dev'
+    ? 'https://tori.passistant.biz'
     : window.location.origin;
   const bookingInlineScriptUrl = `${widgetBaseUrl}/booking-inline.js`;
 

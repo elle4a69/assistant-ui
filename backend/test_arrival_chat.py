@@ -88,7 +88,7 @@ def test_arrival_link_reopens_without_duplicate_check_in_and_omits_pii_on_public
         invite_body = invite_response.json()
         short_link = invite_body["link"]
         invite = urlparse(short_link).path.rsplit("/", 1)[1]
-        assert 16 <= len(invite) <= 17
+        assert len(invite) == 8
         thread_id = invite_body["session"]["threadId"]
         assert invite_body["session"]["smsAccountKey"] == "primary"
 
@@ -323,7 +323,7 @@ def test_reopened_legacy_active_link_is_safely_bound_and_preserves_original_toke
             sess = db.query(ArrivalSession).filter(ArrivalSession.id == "arrival-legacy-session").one()
             minted_token = main.ensure_arrival_invite_token(db, sess)
             db.commit()
-            assert 16 <= len(minted_token) <= 17
+            assert len(minted_token) == 8
         finally:
             db.close()
 

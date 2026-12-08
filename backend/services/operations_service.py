@@ -3905,7 +3905,7 @@ def _operations_deployment_status(db: Session, limit: int) -> Dict[str, Any]:
         return {"status": "unavailable", "reason": redact_sensitive_text(str(exc), limit=500)}
 
     health = {"status": "unknown"}
-    public_url = os.getenv("PUBLIC_APP_URL", "https://assistant-ui-hub.fly.dev").rstrip("/")
+    public_url = os.getenv("PUBLIC_APP_URL", "https://tori.passistant.biz").rstrip("/")
     try:
         request = url_request.Request(
             f"{public_url}/api/health",

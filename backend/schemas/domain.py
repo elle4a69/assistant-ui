@@ -294,15 +294,15 @@ class ArrivalInviteInput(BaseModel):
 
 
 class ArrivalActivateInput(BaseModel):
-    inviteToken: str = Field(min_length=16, max_length=200)
+    inviteToken: str = Field(min_length=6, max_length=200)
 
 
 class ArrivalTokenInput(BaseModel):
-    inviteToken: str = Field(min_length=16, max_length=200)
+    inviteToken: str = Field(min_length=6, max_length=200)
 
 
 class ArrivalRescheduleInput(BaseModel):
-    inviteToken: str = Field(min_length=16, max_length=200)
+    inviteToken: str = Field(min_length=6, max_length=200)
     startTime: str = Field(min_length=10, max_length=100)
 
 

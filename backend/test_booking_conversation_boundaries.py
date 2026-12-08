@@ -149,8 +149,10 @@ def test_secondary_account_receives_its_own_services_but_not_primary_knowledge_o
     assert "Private Line Two Service" in str(calls[0]["input"])
     assert "Scalp Care" not in str(calls[0]["input"])
     assert "Tori" not in calls[0]["instructions"]
-    assert "https://line-two.example/info" in calls[0]["instructions"]
-    assert "https://line-one.example/info" not in calls[0]["instructions"]
+    assert "line-two.example/info" in calls[0]["instructions"]
+    assert "https://line-two.example/info" not in calls[0]["instructions"]
+    assert "line-one.example/info" not in calls[0]["instructions"]
+    assert "tori.passistant.biz" not in calls[0]["instructions"]
     assert "https://assistant-ui-hub.fly.dev/" not in calls[0]["instructions"]
     # The shared system fallback must stay identity-neutral. The selected line's
     # identity belongs to its separately persisted line prompt/profile, not here.

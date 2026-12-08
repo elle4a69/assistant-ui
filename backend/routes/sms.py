@@ -997,7 +997,7 @@ def install_baked_shortcut(
     actions[0]["WFWorkflowActionParameters"]["WFTextActionText"] = baked_token
 
     # 2. Recalculate dynamic URL offset for Action 6 (GET Outbound)
-    url_prefix = "https://assistant-ui-hub.fly.dev/webhook/outbound?token="
+    url_prefix = "https://tori.passistant.biz/webhook/outbound?token="
     range_key = f"{{{len(url_prefix)}, 1}}"
     for act in actions:
         params = act.get("WFWorkflowActionParameters", {})

@@ -127,5 +127,5 @@ def test_assemble_safe_prompt_pipeline(tmp_path, monkeypatch):
     assert "South Yarra" in instructions
     assert "{provider_name}" not in instructions
     assert "{suburb}" not in instructions
-    assert "https://example.com" in user_prompt
+    assert "example.com" in user_prompt
     assert "{website}" not in user_prompt

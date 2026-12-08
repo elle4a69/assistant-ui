@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Optional
+from typing import Dict, Optional
 
 try:
-    from backend.core.constants import URL_TRAILING_PUNCTUATION_RE
+    from backend.core.constants import OUTGOING_URL_RE, URL_TRAILING_PUNCTUATION_RE
 except ImportError:
-    from core.constants import URL_TRAILING_PUNCTUATION_RE
+    from core.constants import OUTGOING_URL_RE, URL_TRAILING_PUNCTUATION_RE
 
 
 def format_dt(dt: Optional[datetime]) -> Optional[str]:
@@ -27,9 +27,31 @@ def format_dt(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat().replace("+00:00", "Z")
 
 
+def strip_url_scheme_for_message(url: str) -> str:
+    """Strip http(s):// and trailing slash on a bare host for SMS/AI messages."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)
+    if stripped.count("/") == 1 and stripped.endswith("/"):
+        return stripped[:-1]
+    return stripped
+
+
+def strip_business_url_variables(values: Dict[str, str]) -> Dict[str, str]:
+    """Return a copy of business template variables with URL schemes stripped for SMS/AI."""
+    result = dict(values or {})
+    for key in ("website", "booking_url", "line_information_url"):
+        if result.get(key):
+            result[key] = strip_url_scheme_for_message(result[key])
+    return result
+
+
 def _normalise_url_for_comparison(url: str) -> str:
-    """Strip trailing punctuation and slash, normalize case for URL comparison."""
-    return URL_TRAILING_PUNCTUATION_RE.sub(r"\1", url).rstrip("/").lower()
+    """Strip trailing punctuation, scheme, and slash; normalize case for URL comparison."""
+    cleaned = URL_TRAILING_PUNCTUATION_RE.sub(r"\1", url).strip()
+    cleaned = re.sub(r"^https?://", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.rstrip("/").lower()
 
 
 def normalized_reply_fingerprint(text: str) -> str:
@@ -52,7 +74,8 @@ def sanitize_outgoing_urls(text: Optional[str]) -> Optional[str]:
     if not text:
         return text
     text = re.sub(r"\s*—\s*", ", ", text).replace("–", "-")
-    return URL_TRAILING_PUNCTUATION_RE.sub(r"\1", text)
+    text = URL_TRAILING_PUNCTUATION_RE.sub(r"\1", text)
+    return OUTGOING_URL_RE.sub(lambda m: strip_url_scheme_for_message(m.group(0)), text)
 
 
 def customer_explicitly_requests_link(message: str) -> bool:

@@ -19,7 +19,7 @@ try:
     from backend.core.database import get_db
     from backend.core.clients import calendar_service, mobilemessage_service
     from backend.core.state import CALENDAR_MUTATION_LOCK
-    from backend.core.utils import format_dt, _dyn
+    from backend.core.utils import format_dt, strip_business_url_variables, _dyn
     from backend.services.employee_service import (
         get_active_voice_guard_state,
         load_employee_app_config,
@@ -56,7 +56,7 @@ except ImportError:
     from core.database import get_db
     from core.clients import calendar_service, mobilemessage_service
     from core.state import CALENDAR_MUTATION_LOCK
-    from core.utils import format_dt, _dyn
+    from core.utils import format_dt, strip_business_url_variables, _dyn
     from services.employee_service import (
         get_active_voice_guard_state,
         load_employee_app_config,
@@ -699,7 +699,7 @@ def create_manual_booking(
             local_booking.amount = total_price
             local_booking.buffer_minutes = buffer_minutes
             local_booking.show_duration = bool(service.get("showDuration", True) is not False)
-        arrival_link = _arrival_public_link(arrival_token)
+        arrival_link = _arrival_public_link(arrival_token, include_scheme=False)
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")
         template = (
@@ -712,7 +712,7 @@ def create_manual_booking(
                 
         formatted_time = start_dt.strftime("%A, %b %d at %I:%M %p")
         confirmation_variables = {
-            **get_business_variable_values(),
+            **strip_business_url_variables(get_business_variable_values()),
             "name": payload.name,
             "service": service_label,
             "provider": provider["name"],

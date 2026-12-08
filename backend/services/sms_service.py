@@ -68,6 +68,7 @@ try:
     )
     from backend.core.database import SessionLocal
     from backend.core.state import OUTBOUND_SMS_SEND_LOCK, SMS_REPLY_THREAD_LOCKS
+    from backend.core.utils import strip_business_url_variables, strip_url_scheme_for_message
     from backend.services.ai_photo_service import load_ai_photo_attachments, load_ai_photos
     from backend.models import (
         ArrivalSession,
@@ -123,6 +124,7 @@ except ImportError:
     )
     from core.database import SessionLocal
     from core.state import OUTBOUND_SMS_SEND_LOCK, SMS_REPLY_THREAD_LOCKS
+    from core.utils import strip_business_url_variables, strip_url_scheme_for_message
     from services.ai_photo_service import load_ai_photo_attachments, load_ai_photos
     from models import (
         ArrivalSession,
@@ -162,12 +164,16 @@ def sanitize_outgoing_urls(text: Optional[str]) -> Optional[str]:
         return text
     text = re.sub(r"\s*—\s*", ", ", text).replace("–", "-")
     url_re = _dyn("URL_TRAILING_PUNCTUATION_RE", URL_TRAILING_PUNCTUATION_RE)
-    return url_re.sub(r"\1", text)
+    outgoing_re = _dyn("OUTGOING_URL_RE", OUTGOING_URL_RE)
+    text = url_re.sub(r"\1", text)
+    return outgoing_re.sub(lambda m: strip_url_scheme_for_message(m.group(0)), text)
 
 
 def _normalise_url_for_comparison(url: str) -> str:
     url_re = _dyn("URL_TRAILING_PUNCTUATION_RE", URL_TRAILING_PUNCTUATION_RE)
-    return url_re.sub(r"\1", url).rstrip("/").lower()
+    cleaned = url_re.sub(r"\1", url).strip()
+    cleaned = re.sub(r"^https?://", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.rstrip("/").lower()
 
 
 def customer_explicitly_requests_link(message: str) -> bool:
@@ -465,7 +471,7 @@ def assemble_safe_prompt(
             get_vars_fn = lambda: get_line_business_variable_values("primary")
         except ImportError:
             get_vars_fn = lambda: {}
-    business_variables = get_vars_fn() if callable(get_vars_fn) else {}
+    business_variables = strip_business_url_variables(get_vars_fn() if callable(get_vars_fn) else {})
     business_variables["current_time"] = now_local.strftime("%A %d %B %Y, %I:%M %p %Z")
 
     render_fn = _dyn("render_template_variables", None)
@@ -1842,7 +1848,7 @@ def run_sms_reply_logic(
     user_prompt_tmpl = line_prompt_fn(thread.sms_account_key, user_prompt_tmpl)
 
     biz_vars_fn = _dyn("get_line_business_variable_values", get_line_business_variable_values)
-    business_variables = biz_vars_fn(thread.sms_account_key)
+    business_variables = strip_business_url_variables(biz_vars_fn(thread.sms_account_key))
 
     render_fn = _dyn("render_template_variables", None)
     if render_fn is None:
@@ -2637,7 +2643,8 @@ def run_sms_reply_logic(
             _send_confirmed_booking_notification(thread, created_booking)
         return booking_confirmed, slots_presented
 
-    if booking_confirmed and booking_arrival_link and assistant_reply and booking_arrival_link not in assistant_reply:
+    schemeless_arrival_link = strip_url_scheme_for_message(booking_arrival_link) if booking_arrival_link else ""
+    if booking_confirmed and booking_arrival_link and assistant_reply and schemeless_arrival_link not in assistant_reply:
         assistant_reply = f"{assistant_reply.rstrip()}\n\nPlease tap here for address & arrival instructions: {booking_arrival_link}"
 
     rejected_reply_reason = rejected_reply_reason or unsafe_ai_reply_reason(

@@ -215,11 +215,11 @@ def test_bootcamp_calendar_context_is_current_read_only_and_uses_busy_periods(mo
 
 def test_outgoing_url_punctuation_is_removed_without_changing_the_url():
     assert sanitize_outgoing_urls(
-        "Book here https://assistant-ui-hub.fly.dev/."
-    ) == "Book here https://assistant-ui-hub.fly.dev/"
+        "Book here https://tori.passistant.biz/."
+    ) == "Book here tori.passistant.biz"
     assert sanitize_outgoing_urls(
-        "Try https://assistant-ui-hub.fly.dev/, then message me."
-    ) == "Try https://assistant-ui-hub.fly.dev/ then message me."
+        "Try https://tori.passistant.biz/, then message me."
+    ) == "Try tori.passistant.biz then message me."
 
 
 def test_outgoing_sms_never_contains_em_or_en_dashes():
@@ -277,4 +277,3 @@ def test_per_thread_flag_cannot_silently_override_global_ai():
     assert "not thread.auto_reply_enabled or not AUTO_REPLY_GLOBAL_ENABLED" not in source
     assert 'thread.state != "taken-over" and AUTO_REPLY_GLOBAL_ENABLED' not in source
     assert 'thread.state == "taken-over" or not AUTO_REPLY_GLOBAL_ENABLED' not in source
-

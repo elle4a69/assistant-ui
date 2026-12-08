@@ -66,7 +66,7 @@ def test_redact_phone_numbers_scrubs_au_and_intl_while_preserving_dates_uuids_an
     sample = (
         "Client +61 412 345 678 / 0412-345-678 / 61498765432 / +1 (555) 234-5678 "
         "booked 2026-11-26T14:30:00+11:00 id 123e4567-e89b-12d3-a456-426614174000 "
-        "link https://example.com/a/1234567890AbCdEf for $250"
+        "link https://example.com/a/1234567890AbCdEf and tori.passistant.biz/a/12345678 for $250"
     )
     scrubbed = redact_phone_numbers(sample)
     assert "+61 412" not in scrubbed
@@ -77,6 +77,7 @@ def test_redact_phone_numbers_scrubs_au_and_intl_while_preserving_dates_uuids_an
     assert "2026-11-26T14:30:00+11:00" in scrubbed
     assert "123e4567-e89b-12d3-a456-426614174000" in scrubbed
     assert "/a/1234567890AbCdEf" in scrubbed
+    assert "/a/12345678" in scrubbed
     assert "$250" in scrubbed
 
 

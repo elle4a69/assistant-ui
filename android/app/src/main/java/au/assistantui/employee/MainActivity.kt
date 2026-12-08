@@ -344,7 +344,7 @@ class MainActivity : AppCompatActivity() {
             hintText = "https://your-server.fly.dev",
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         ).apply {
-            setText(configStore.serverOrigin.ifEmpty { "https://assistant-ui-hub.fly.dev" })
+            setText(configStore.serverOrigin.ifEmpty { "https://tori.passistant.biz" })
         }
         container.addView(
             serverUrlInput,

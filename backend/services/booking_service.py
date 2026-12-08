@@ -60,6 +60,7 @@ try:
     )
     from backend.core.database import SessionLocal
     from backend.core.state import CALENDAR_MUTATION_LOCK
+    from backend.core.utils import strip_business_url_variables
     from backend.services.employee_service import (
         load_employee_app_config,
         publish_employee_event,
@@ -97,6 +98,7 @@ except ImportError:
     )
     from core.database import SessionLocal
     from core.state import CALENDAR_MUTATION_LOCK
+    from core.utils import strip_business_url_variables
     from services.employee_service import (
         load_employee_app_config,
         publish_employee_event,
@@ -880,7 +882,7 @@ def confirm_conversational_booking(
         except ImportError:
             from services.arrival_service import _arrival_public_link as arrival_link_fn
 
-    proposal["arrival_link"] = arrival_link_fn(arrival_token)
+    proposal["arrival_link"] = arrival_link_fn(arrival_token, include_scheme=False)
     proposal["arrival_session_id"] = arrival_session.id
     proposal["booking_id"] = str(booking_id)
 
@@ -907,7 +909,7 @@ def confirm_conversational_booking(
                 from knowledge import render_template_variables as render_fn
 
         get_vars_fn = _dyn("get_business_variable_values", None)
-        biz_vars = get_vars_fn() if callable(get_vars_fn) else {}
+        biz_vars = strip_business_url_variables(get_vars_fn() if callable(get_vars_fn) else {})
 
         confirmation_text = render_fn(template, {
             **biz_vars,
@@ -1628,7 +1630,7 @@ def process_due_booking_reminders() -> None:
                 formatted_time = booking.start_time.strftime("%A, %b %d at %I:%M %p")
 
                 get_vars_fn = _dyn("get_business_variable_values", None)
-                biz_vars = get_vars_fn() if callable(get_vars_fn) else {}
+                biz_vars = strip_business_url_variables(get_vars_fn() if callable(get_vars_fn) else {})
 
                 variables = {
                     **biz_vars,

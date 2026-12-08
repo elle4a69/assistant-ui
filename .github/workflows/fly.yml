@@ -48,7 +48,7 @@ jobs:
         run: |
           curl --fail --silent --show-error \
             --retry 12 --retry-delay 5 --retry-all-errors \
-            https://assistant-ui-hub.fly.dev/api/health
+            https://tori.passistant.biz/api/health
 
       - name: Report deployment result
         if: always()

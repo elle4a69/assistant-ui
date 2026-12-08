@@ -173,9 +173,18 @@ def delete_push_subscription(payload: PushSubscriptionInput, db: Session = Depen
     return {"status": "unsubscribed"}
 
 
+@router.get("/b", include_in_schema=False)
+def redirect_booking_short_link():
+    return RedirectResponse(
+        url="/booking",
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 @router.get("/a/{invite_token}", include_in_schema=False)
 def follow_arrival_short_link(invite_token: str, db: Session = Depends(get_db)):
-    if not re.fullmatch(r"[0-9A-Za-z]{16,17}", invite_token):
+    if not re.fullmatch(r"[0-9A-Za-z]{6,17}", invite_token):
         raise HTTPException(status_code=404, detail="Arrival link not found.")
     token_hash = _hash_arrival_token(invite_token)
     session = db.query(ArrivalSession).filter(

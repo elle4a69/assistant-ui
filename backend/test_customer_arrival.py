@@ -192,12 +192,20 @@ def test_arrival_public_link_prefers_public_app_url_and_falls_back(monkeypatch):
     assert _arrival_public_link("tok-1", base_url="https://internal.example/") == (
         "https://tori.passistant.biz/a/tok-1"
     )
+    assert _arrival_public_link("tok-1", base_url="https://internal.example/", include_scheme=False) == (
+        "tori.passistant.biz/a/tok-1"
+    )
 
     monkeypatch.delenv("PUBLIC_APP_URL", raising=False)
     assert _arrival_public_link("tok-2", base_url="https://internal.example/") == (
         "https://internal.example/a/tok-2"
     )
+    assert _arrival_public_link("tok-2", base_url="https://internal.example/", include_scheme=False) == (
+        "internal.example/a/tok-2"
+    )
     assert _arrival_public_link("tok-3") == "https://assistant-ui-hub.fly.dev/a/tok-3"
+    assert _arrival_public_link("tok-3", include_scheme=False) == "assistant-ui-hub.fly.dev/a/tok-3"
 
     monkeypatch.delenv("FLY_APP_NAME", raising=False)
     assert _arrival_public_link("tok-4") == "http://localhost:5190/a/tok-4"
+    assert _arrival_public_link("tok-4", include_scheme=False) == "localhost:5190/a/tok-4"
