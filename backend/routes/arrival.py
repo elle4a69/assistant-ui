@@ -100,6 +100,7 @@ try:
     from backend.services.employee_service import (
         build_webrtc_ice_servers,
         compute_frontend_build_id,
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
@@ -201,6 +202,7 @@ except ImportError:
     from services.employee_service import (
         build_webrtc_ice_servers,
         compute_frontend_build_id,
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
@@ -773,6 +775,8 @@ def reschedule_arrival_booking(
         session.booking_end_alarm_active = False
         session.booking_end_alarm_acked_at = None
         session.booking_end_alarm_count = 0
+        had_voice_guard = bool(session.voice_guard_until and session.voice_guard_until > now_utc)
+        session.voice_guard_until = None
         session.expires_at = min(
             max(new_end_utc + timedelta(hours=6), now_utc + timedelta(hours=1)),
             now_utc + timedelta(days=30),
@@ -795,6 +799,11 @@ def reschedule_arrival_booking(
     _clear_booking_reminder_marker(booking.id)
     emit_arrival_silence_event(session.id, booking.id)
     emit_booking_end_silence_event(session.id, booking.id)
+    if had_voice_guard:
+        publish_employee_event(
+            event_type="config_updated",
+            payload=get_active_voice_guard_state(db),
+        )
     for cid in closed_call_ids:
         publish_employee_event(
             event_type="call_ended",
@@ -983,6 +992,8 @@ def cancel_arrival_booking(
         session.followup_alert_active = False
         session.booking_end_alarm_at = None
         session.booking_end_alarm_active = False
+        had_voice_guard = bool(session.voice_guard_until and session.voice_guard_until > now_utc)
+        session.voice_guard_until = None
         session.last_activity_at = now_utc
         session.client_last_seen_at = now_utc
         closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now_utc)
@@ -993,6 +1004,11 @@ def cancel_arrival_booking(
     _clear_booking_reminder_marker(booking.id)
     emit_arrival_silence_event(session.id, booking.id)
     emit_booking_end_silence_event(session.id, booking.id)
+    if had_voice_guard:
+        publish_employee_event(
+            event_type="config_updated",
+            payload=get_active_voice_guard_state(db),
+        )
     for cid in closed_call_ids:
         publish_employee_event(
             event_type="call_ended",
@@ -1507,16 +1523,17 @@ def send_admin_arrival_message(
                     if session.expires_at
                     else fifteen_min_cap
                 )
+            duration_mins = (
+                max(1, int((booking.end_time - booking.start_time).total_seconds() // 60))
+                if booking and booking.start_time and booking.end_time
+                else 60
+            )
+            session.voice_guard_until = now + timedelta(minutes=duration_mins)
             if (
                 _resolve_booking_show_duration(booking)
                 and not session.booking_end_alarm_at
                 and not session.booking_end_alarm_acked_at
             ):
-                duration_mins = (
-                    max(1, int((booking.end_time - booking.start_time).total_seconds() // 60))
-                    if booking and booking.start_time and booking.end_time
-                    else 60
-                )
                 session.booking_end_alarm_at = now + timedelta(minutes=max(1, duration_mins - 5))
         if session.acknowledged_at is None:
             session.acknowledged_at = now
@@ -1548,10 +1565,19 @@ def send_admin_arrival_message(
         db.commit()
 
     emit_arrival_silence_event(session.id, session.booking_id)
+    if payload.quickReplySlot == 3 and session.voice_guard_until:
+        publish_employee_event(
+            event_type="config_updated",
+            payload={
+                "voiceGuardActive": True,
+                "voiceGuardUntil": session.voice_guard_until.isoformat() + "Z",
+            },
+        )
     background_tasks.add_task(send_arrival_clear_notifications, session.id)
 
     return {
-        "message": _arrival_messages(db, session.id, scrub_phones=(viewer == "employee"))[-1]
+        "message": _arrival_messages(db, session.id, scrub_phones=(viewer == "employee"))[-1],
+        "voiceGuardUntil": session.voice_guard_until.isoformat() + "Z" if session.voice_guard_until else None,
     }
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
 try:
+    from backend.core.database import get_db
     from backend.schemas.domain import VoiceTriggerSettingsInput
     from backend.services.employee_service import (
         build_employee_app_config_response,
@@ -16,6 +18,7 @@ try:
         stream_employee_events,
     )
 except ImportError:
+    from core.database import get_db
     from schemas.domain import VoiceTriggerSettingsInput
     from services.employee_service import (
         build_employee_app_config_response,
@@ -28,9 +31,9 @@ router = APIRouter()
 
 
 @router.get("/api/employee/app-config")
-def get_employee_app_config():
+def get_employee_app_config(db: Session = Depends(get_db)):
     """Return thin-shell bootstrap config, build hash, SMS trigger rules, and ICE servers."""
-    return build_employee_app_config_response()
+    return build_employee_app_config_response(db=db)
 
 
 @router.get("/api/employee/events")

@@ -35,6 +35,7 @@ export interface EmployeeHardwareBridge {
   triggerTestAlarm?: () => void;
   onWebLogout?: () => void;
   getNativeStatusJson?: () => string;
+  refreshVoiceTrigger?: (voiceGuardUntilIso?: string | null) => void;
 }
 
 declare global {

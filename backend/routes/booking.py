@@ -21,11 +21,12 @@ try:
     from backend.core.state import CALENDAR_MUTATION_LOCK
     from backend.core.utils import format_dt, _dyn
     from backend.services.employee_service import (
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
     )
-    from backend.models.domain import CalendarEvent, Thread, Message, ThreadEvent
+    from backend.models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
     from backend.schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from backend.services.booking_service import (
         BOOKING_PROVIDERS,
@@ -57,11 +58,12 @@ except ImportError:
     from core.state import CALENDAR_MUTATION_LOCK
     from core.utils import format_dt, _dyn
     from services.employee_service import (
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
     )
-    from models.domain import CalendarEvent, Thread, Message, ThreadEvent
+    from models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
     from schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from services.booking_service import (
         BOOKING_PROVIDERS,
@@ -279,6 +281,24 @@ def get_bookings(
     return results
 
 
+def _clear_booking_voice_guard(db: Session, booking_id: str, now_utc: Optional[datetime] = None) -> bool:
+    """Clear voice_guard_until on all arrival sessions for booking_id; return True if an active guard was cleared."""
+    eff_now = now_utc or datetime.utcnow()
+    cleared_active = False
+    for arr_sess in (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.booking_id == booking_id,
+            ArrivalSession.voice_guard_until.isnot(None),
+        )
+        .all()
+    ):
+        if arr_sess.voice_guard_until and arr_sess.voice_guard_until > eff_now:
+            cleared_active = True
+        arr_sess.voice_guard_until = None
+    return cleared_active
+
+
 @router.put("/api/calendar/bookings/{booking_id}")
 def update_booking_endpoint(
     booking_id: str,
@@ -341,8 +361,17 @@ def update_booking_endpoint(
         except Exception:
             pass
 
+    cancelled = str(booking.status or "").casefold() in {"cancelled", "canceled"}
+    cleared_voice_guard = _clear_booking_voice_guard(db, booking_id) if cancelled else False
+
     db.commit()
     db.refresh(booking)
+
+    if cleared_voice_guard:
+        publish_employee_event(
+            event_type="config_updated",
+            payload=get_active_voice_guard_state(db),
+        )
 
     if existed:
         after = (booking.summary, booking.customer_phone, booking.status, booking.start_time, booking.end_time)
@@ -414,8 +443,14 @@ def delete_booking_endpoint(
     if not success:
         booking = db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
         if booking:
+            cleared_voice_guard = _clear_booking_voice_guard(db, booking_id)
             db.delete(booking)
             db.commit()
+            if cleared_voice_guard:
+                publish_employee_event(
+                    event_type="config_updated",
+                    payload=get_active_voice_guard_state(db),
+                )
             calendar_service.invalidate_bookings_cache()
             _queue_booking_notification(
                 background_tasks, booking_snapshot, notification_type="booking_cancelled",
@@ -423,6 +458,13 @@ def delete_booking_endpoint(
             )
             return {"status": "success"}
         raise HTTPException(status_code=404, detail="Booking not found or could not be deleted.")
+    cleared_voice_guard = _clear_booking_voice_guard(db, booking_id)
+    if cleared_voice_guard:
+        db.commit()
+        publish_employee_event(
+            event_type="config_updated",
+            payload=get_active_voice_guard_state(db),
+        )
     if booking_snapshot:
         _queue_booking_notification(
             background_tasks, booking_snapshot, notification_type="booking_cancelled",

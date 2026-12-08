@@ -46,7 +46,7 @@ import {
   stopIncomingAlarm,
 } from './incomingMessageAlarm';
 import PwaControls from './PwaControls';
-import { useArrivalVoiceCall } from './useArrivalVoiceCall';
+import { getEmployeeNativeBridge, useArrivalVoiceCall } from './useArrivalVoiceCall';
 
 const BUSINESS_TIME_ZONE = 'Australia/Hobart';
 const LONG_PRESS_MS = 500;
@@ -384,7 +384,10 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setSending(true);
     setError('');
     try {
-      await sendAdminArrivalMessage(selected.id, preset.message, { quickReplySlot: preset.slot });
+      const result = await sendAdminArrivalMessage(selected.id, preset.message, { quickReplySlot: preset.slot });
+      if (preset.slot === 3) {
+        getEmployeeNativeBridge()?.refreshVoiceTrigger?.(result?.voiceGuardUntil ?? null);
+      }
       stopIncomingAlarm();
       void dismissArrivalPushNotification(selected.id);
       await Promise.all([refresh(), refreshSelected()]);

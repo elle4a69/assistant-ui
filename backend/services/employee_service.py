@@ -16,7 +16,8 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
 
 try:
     from backend.core.config import (
@@ -727,9 +728,44 @@ def compute_frontend_build_id() -> str:
         return "dev"
 
 
-def build_employee_app_config_response() -> Dict[str, Any]:
+def get_active_voice_guard_state(
+    db: Optional[Session] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Return active booking-scoped voice guard state across non-cancelled bookings."""
+    eff_now = now or datetime.utcnow()
+
+    def _query(session: Session) -> Optional[datetime]:
+        return (
+            session.query(func.max(ArrivalSession.voice_guard_until))
+            .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
+            .filter(
+                ArrivalSession.voice_guard_until.isnot(None),
+                ArrivalSession.voice_guard_until > eff_now,
+                or_(
+                    CalendarEvent.status.is_(None),
+                    ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+                ),
+            )
+            .scalar()
+        )
+
+    if db is None:
+        with db_session() as local_db:
+            max_guard = _query(local_db)
+    else:
+        max_guard = _query(db)
+
+    return {
+        "voiceGuardActive": bool(max_guard is not None),
+        "voiceGuardUntil": (max_guard.isoformat() + "Z") if max_guard is not None else None,
+    }
+
+
+def build_employee_app_config_response(db: Optional[Session] = None) -> Dict[str, Any]:
     """Return runtime bootstrap configuration for the install-once Android shell and WebView."""
     cfg = load_employee_app_config()
+    voice_guard = get_active_voice_guard_state(db=db)
     return {
         "configVersion": cfg["configVersion"],
         "frontendBuildId": compute_frontend_build_id(),
@@ -749,6 +785,8 @@ def build_employee_app_config_response() -> Dict[str, Any]:
         "voiceTriggerPhrase": cfg["voiceTriggerPhrase"],
         "voiceTriggerMessage1": cfg["voiceTriggerMessage1"],
         "voiceTriggerMessage2": cfg["voiceTriggerMessage2"],
+        "voiceGuardActive": voice_guard["voiceGuardActive"],
+        "voiceGuardUntil": voice_guard["voiceGuardUntil"],
         "defaultStartPath": "/bookings",
     }
 

@@ -149,6 +149,25 @@ class EmployeeJsBridge(
     }
 
     @JavascriptInterface
+    fun refreshVoiceTrigger() {
+        refreshVoiceTrigger(null)
+    }
+
+    @JavascriptInterface
+    fun refreshVoiceTrigger(voiceGuardUntilIso: String?) {
+        if (!isTrustedCallerOrigin()) {
+            Log.w(TAG, "Blocked refreshVoiceTrigger from untrusted WebView origin")
+            return
+        }
+        configStore.setVoiceGuardUntilIso(voiceGuardUntilIso)
+        try {
+            EmployeeEventForegroundService.refreshVoiceTrigger(appContext)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to refresh voice trigger service from JS bridge", t)
+        }
+    }
+
+    @JavascriptInterface
     fun getNativeStatusJson(): String {
         if (!isTrustedCallerOrigin()) {
             return JSONObject().put("authorized", false).toString()

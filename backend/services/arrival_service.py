@@ -50,6 +50,7 @@ try:
     from backend.services.employee_service import (
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
@@ -76,6 +77,7 @@ except ImportError:
     from services.employee_service import (
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
+        get_active_voice_guard_state,
         load_employee_app_config,
         publish_employee_event,
         redact_phone_numbers,
@@ -760,6 +762,7 @@ def _arrival_payload(
         "bookingEndAlarmActive": bool(session.booking_end_alarm_active),
         "bookingEndAlarmAckedAt": session.booking_end_alarm_acked_at.isoformat() + "Z" if session.booking_end_alarm_acked_at else None,
         "bookingEndAlarmCount": session.booking_end_alarm_count or 0,
+        "voiceGuardUntil": session.voice_guard_until.isoformat() + "Z" if session.voice_guard_until else None,
         "closedAt": session.closed_at.isoformat() + "Z" if session.closed_at else None,
         "lastActivityAt": session.last_activity_at.isoformat() + "Z",
         "booking": booking_dict,
@@ -926,6 +929,7 @@ def _issue_arrival_invite(
         booking.start_time = local_start
         booking.end_time = local_end
 
+    cleared_voice_guard = False
     for old_session in db.query(ArrivalSession).filter(
         ArrivalSession.booking_id == booking_id,
         ArrivalSession.status.in_(["invited", "active"]),
@@ -939,6 +943,9 @@ def _issue_arrival_invite(
         had_end_alarm = bool(old_session.booking_end_alarm_at or old_session.booking_end_alarm_active)
         old_session.booking_end_alarm_at = None
         old_session.booking_end_alarm_active = False
+        if old_session.voice_guard_until and old_session.voice_guard_until > now:
+            cleared_voice_guard = True
+        old_session.voice_guard_until = None
         old_session.last_activity_at = now
         close_open_calls_for_session(db, old_session.id, now_utc=now)
         if had_end_alarm:
@@ -966,6 +973,11 @@ def _issue_arrival_invite(
     )
     db.add(session)
     db.flush()
+    if cleared_voice_guard:
+        publish_employee_event(
+            event_type="config_updated",
+            payload=get_active_voice_guard_state(db, now=now),
+        )
     return session, invite_token
 
 
@@ -1564,6 +1576,19 @@ def process_due_arrival_alerts() -> int:
                 },
             )
             dispatched += 1
+
+        expired_guard_sessions = db.query(ArrivalSession).filter(
+            ArrivalSession.voice_guard_until.isnot(None),
+            ArrivalSession.voice_guard_until <= now,
+        ).all()
+        if expired_guard_sessions:
+            for guard_session in expired_guard_sessions:
+                guard_session.voice_guard_until = None
+            db.commit()
+            publish_employee_event(
+                event_type="config_updated",
+                payload=get_active_voice_guard_state(db, now=now),
+            )
 
         return dispatched
     except Exception:

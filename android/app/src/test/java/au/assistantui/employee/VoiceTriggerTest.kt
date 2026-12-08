@@ -197,6 +197,63 @@ class VoiceTriggerTest {
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_PHRASE, store.voiceTriggerPhrase)
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_1, store.voiceTriggerMessage1)
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_2, store.voiceTriggerMessage2)
+        assertEquals(0L, store.voiceGuardUntilMs)
+        assertFalse(store.isVoiceGuardActiveNow())
+    }
+
+    @Test
+    fun configStoreManagesVoiceGuardUntilAndHandlesJsonNullSafely() {
+        val store = ConfigStore(createInMemoryContext())
+
+        assertEquals(0L, store.voiceGuardUntilMs)
+        assertFalse(store.isVoiceGuardActiveNow(1_000_000L))
+
+        // Valid ISO-8601 timestamp
+        val iso = "2026-12-08T10:30:00Z"
+        val expectedMs = java.time.Instant.parse(iso).toEpochMilli()
+        store.setVoiceGuardUntilIso(iso)
+        assertEquals(expectedMs, store.voiceGuardUntilMs)
+        assertTrue(store.isVoiceGuardActiveNow(expectedMs - 1L))
+        assertFalse(store.isVoiceGuardActiveNow(expectedMs))
+        assertFalse(store.isVoiceGuardActiveNow(expectedMs + 1L))
+
+        // Null, blank, "null", and invalid strings reset to 0L
+        store.setVoiceGuardUntilIso("null")
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        store.setVoiceGuardUntilIso(iso)
+        assertEquals(expectedMs, store.voiceGuardUntilMs)
+        store.setVoiceGuardUntilIso("   ")
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        store.setVoiceGuardUntilIso(iso)
+        store.setVoiceGuardUntilIso(null)
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        store.setVoiceGuardUntilIso("not-a-timestamp")
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        // syncFromAppConfigJson sets valid voiceGuardUntil
+        val activeJson = JSONObject().put("voiceGuardUntil", iso)
+        store.syncFromAppConfigJson(activeJson)
+        assertEquals(expectedMs, store.voiceGuardUntilMs)
+
+        // syncFromAppConfigJson with JSONObject.NULL clears rather than parsing "null"
+        val nullJson = JSONObject().put("voiceGuardUntil", JSONObject.NULL)
+        store.syncFromAppConfigJson(nullJson)
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        // syncFromAppConfigJson omitting voiceGuardUntil clears previous guard
+        store.syncFromAppConfigJson(activeJson)
+        assertEquals(expectedMs, store.voiceGuardUntilMs)
+        store.syncFromAppConfigJson(JSONObject())
+        assertEquals(0L, store.voiceGuardUntilMs)
+
+        // clearSession resets voiceGuardUntilMs
+        store.syncFromAppConfigJson(activeJson)
+        assertEquals(expectedMs, store.voiceGuardUntilMs)
+        store.clearSession()
+        assertEquals(0L, store.voiceGuardUntilMs)
     }
 
     @Test

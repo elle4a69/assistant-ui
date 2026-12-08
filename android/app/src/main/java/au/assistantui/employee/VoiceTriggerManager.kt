@@ -8,9 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -31,8 +35,10 @@ class VoiceTriggerManager private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val notificationManager =
         appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "VoiceTriggerScheduler").apply { isDaemon = true }
@@ -41,9 +47,22 @@ class VoiceTriggerManager private constructor(context: Context) {
     private val stateLock = Any()
     private val stateGeneration = AtomicInteger(0)
     private val capturing = AtomicBoolean(false)
+    private val micSilenced = AtomicBoolean(false)
+
+    @Volatile
+    private var stateChangeListener: (() -> Unit)? = null
 
     @Volatile
     private var enabled = false
+
+    @Volatile
+    private var guardActive = false
+
+    @Volatile
+    private var guardUntilMs = 0L
+
+    @Volatile
+    private var micFgsGranted = false
 
     @Volatile
     private var triggerPhrase = ConfigStore.DEFAULT_VOICE_TRIGGER_PHRASE
@@ -77,17 +96,37 @@ class VoiceTriggerManager private constructor(context: Context) {
     private var countdownFuture: ScheduledFuture<*>? = null
     private var cooldownFuture: ScheduledFuture<*>? = null
     private var activeWakeLock: PowerManager.WakeLock? = null
+    private var captureWakeLock: PowerManager.WakeLock? = null
 
     init {
         ensureCountdownNotificationChannel()
     }
 
-    fun syncConfig(enabled: Boolean, phrase: String, msg1: String, msg2: String) {
+    fun setOnStateChangedListener(listener: (() -> Unit)?) {
+        stateChangeListener = listener
+    }
+
+    fun isActivelyCapturing(): Boolean = capturing.get()
+
+    fun isMicSilenced(): Boolean = micSilenced.get()
+
+    fun syncConfig(
+        enabled: Boolean,
+        guardActive: Boolean,
+        guardUntilMs: Long,
+        phrase: String,
+        message1: String,
+        message2: String,
+        micFgsGranted: Boolean
+    ) {
         synchronized(stateLock) {
             this.enabled = enabled
+            this.guardActive = guardActive
+            this.guardUntilMs = guardUntilMs
+            this.micFgsGranted = micFgsGranted
             this.triggerPhrase = phrase.trim().ifEmpty { ConfigStore.DEFAULT_VOICE_TRIGGER_PHRASE }
-            this.message1 = msg1.trim().ifEmpty { ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_1 }
-            this.message2 = msg2.trim().ifEmpty { ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_2 }
+            this.message1 = message1.trim().ifEmpty { ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_1 }
+            this.message2 = message2.trim().ifEmpty { ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_2 }
 
             if (!enabled) {
                 cancelCountdownLocked(enterCooldown = false)
@@ -166,6 +205,8 @@ class VoiceTriggerManager private constructor(context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
 
         val shouldCapture = enabled &&
+            guardActive &&
+            micFgsGranted &&
             hasMicPerm &&
             model != null &&
             !pausedForCall &&
@@ -220,89 +261,187 @@ class VoiceTriggerManager private constructor(context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(SAMPLE_RATE_HZ / 2)
 
-        var record: AudioRecord? = null
-        var recognizer: Recognizer? = null
+        val recordingCallback: AudioManager.AudioRecordingCallback? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(
+                        configs: MutableList<AudioRecordingConfiguration>?
+                    ) {
+                        val sessionId = activeAudioRecord?.audioSessionId ?: -1
+                        val silencedNow = if (sessionId != -1 && configs != null) {
+                            configs.any { it.clientAudioSessionId == sessionId && it.isClientSilenced }
+                        } else {
+                            false
+                        }
+                        if (micSilenced.getAndSet(silencedNow) != silencedNow) {
+                            notifyStateChanged()
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+
+        synchronized(stateLock) {
+            acquireCaptureWakeLockLocked()
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
+            try {
+                audioManager.registerAudioRecordingCallback(recordingCallback, mainHandler)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to register AudioRecordingCallback", t)
+            }
+        }
+
+        val retryBackoffMs = longArrayOf(2_000L, 5_000L, 15_000L)
+        var retryAttempt = 0
+        var triggerDetected = false
 
         try {
-            if (ContextCompat.checkSelfPermission(
-                    appContext,
-                    Manifest.permission.RECORD_AUDIO
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
-
-            record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBufBytes
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord failed to initialize for voice trigger")
-                return
-            }
-
-            synchronized(stateLock) {
-                if (!capturing.get()) {
-                    record.release()
-                    return
-                }
-                activeAudioRecord = record
-            }
-
-            recognizer = Recognizer(activeModel, SAMPLE_RATE_HZ.toFloat())
-            record.startRecording()
-            Log.i(TAG, "Offline Vosk voice trigger listening started")
-
-            val buffer = ShortArray(READ_CHUNK_SAMPLES)
-            while (capturing.get() && !Thread.currentThread().isInterrupted) {
-                val read = record.read(buffer, 0, buffer.size)
-                if (read < 0) {
-                    Log.w(TAG, "AudioRecord read error code=$read")
+            while (capturing.get() && !Thread.currentThread().isInterrupted && !triggerDetected) {
+                if (ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.RECORD_AUDIO
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
                     break
                 }
-                if (read == 0) continue
 
-                val isFinal = recognizer.acceptWaveForm(buffer, read)
-                val transcriptJson = if (isFinal) {
-                    recognizer.result
-                } else {
-                    recognizer.partialResult
+                var record: AudioRecord? = null
+                var recognizer: Recognizer? = null
+                var shouldRetry = false
+
+                try {
+                    val createdRecord = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        SAMPLE_RATE_HZ,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBufBytes
+                    )
+                    record = createdRecord
+                    if (createdRecord.state != AudioRecord.STATE_INITIALIZED) {
+                        Log.w(TAG, "AudioRecord failed to initialize for voice trigger (attempt=${retryAttempt + 1})")
+                        shouldRetry = true
+                    } else {
+                        synchronized(stateLock) {
+                            if (!capturing.get()) {
+                                createdRecord.release()
+                                record = null
+                                return
+                            }
+                            activeAudioRecord = createdRecord
+                        }
+
+                        recognizer = Recognizer(activeModel, SAMPLE_RATE_HZ.toFloat())
+                        createdRecord.startRecording()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val silencedNow = try {
+                                createdRecord.activeRecordingConfiguration?.isClientSilenced == true
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            micSilenced.set(silencedNow)
+                        }
+                        Log.i(TAG, "Offline Vosk voice trigger listening started")
+                        notifyStateChanged()
+
+                        val buffer = ShortArray(READ_CHUNK_SAMPLES)
+                        while (capturing.get() && !Thread.currentThread().isInterrupted) {
+                            val read = createdRecord.read(buffer, 0, buffer.size)
+                            if (read < 0) {
+                                Log.w(TAG, "AudioRecord read error code=$read; will retry")
+                                shouldRetry = true
+                                break
+                            }
+                            if (read == 0) {
+                                Thread.sleep(25L)
+                                continue
+                            }
+
+                            retryAttempt = 0
+                            val isFinal = recognizer.acceptWaveForm(buffer, read)
+                            val transcriptJson = if (isFinal) {
+                                recognizer.result
+                            } else {
+                                recognizer.partialResult
+                            }
+
+                            if (matchesTriggerPhrase(transcriptJson, triggerPhrase)) {
+                                Log.w(TAG, "Voice trigger phrase detected; arming 30s deterrence countdown")
+                                triggerDetected = true
+                                onTriggerDetected()
+                                break
+                            }
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                } catch (t: Throwable) {
+                    if (capturing.get()) {
+                        Log.w(TAG, "Vosk voice trigger capture loop error; will retry", t)
+                        shouldRetry = true
+                    }
+                } finally {
+                    try {
+                        recognizer?.close()
+                    } catch (_: Exception) {
+                    }
+                    val rec = record
+                    synchronized(stateLock) {
+                        if (activeAudioRecord === rec) {
+                            activeAudioRecord = null
+                        }
+                    }
+                    try {
+                        if (rec?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            rec.stop()
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        rec?.release()
+                    } catch (_: Exception) {
+                    }
                 }
 
-                if (matchesTriggerPhrase(transcriptJson, triggerPhrase)) {
-                    Log.w(TAG, "Voice trigger phrase detected; arming 30s deterrence countdown")
-                    onTriggerDetected()
+                if (triggerDetected || !capturing.get() || Thread.currentThread().isInterrupted) {
                     break
                 }
-            }
-        } catch (t: Throwable) {
-            if (capturing.get()) {
-                Log.e(TAG, "Vosk voice trigger capture loop error", t)
+                if (shouldRetry) {
+                    val delayMs = retryBackoffMs[retryAttempt.coerceAtMost(retryBackoffMs.lastIndex)]
+                    retryAttempt++
+                    try {
+                        Thread.sleep(delayMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
             }
         } finally {
-            try {
-                recognizer?.close()
-            } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
+                try {
+                    audioManager.unregisterAudioRecordingCallback(recordingCallback)
+                } catch (_: Exception) {
+                }
             }
+            micSilenced.set(false)
             synchronized(stateLock) {
-                if (activeAudioRecord === record) {
-                    activeAudioRecord = null
-                }
+                activeAudioRecord = null
                 capturing.set(false)
+                releaseCaptureWakeLockLocked()
             }
-            try {
-                if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    record.stop()
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                record?.release()
-            } catch (_: Exception) {
-            }
+            notifyStateChanged()
+        }
+    }
+
+    private fun notifyStateChanged() {
+        try {
+            stateChangeListener?.invoke()
+        } catch (_: Throwable) {
         }
     }
 
@@ -393,6 +532,36 @@ class VoiceTriggerManager private constructor(context: Context) {
         }, COOLDOWN_SECONDS, TimeUnit.SECONDS)
     }
 
+    private fun acquireCaptureWakeLockLocked() {
+        releaseCaptureWakeLockLocked()
+        try {
+            val remainingMs = guardUntilMs - System.currentTimeMillis()
+            val boundedMs = (remainingMs + 60_000L)
+                .coerceAtLeast(60_000L)
+                .coerceAtMost(MAX_CAPTURE_WAKE_LOCK_MS)
+            val wl = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "AssistantUI:VoiceTriggerCapture"
+            )
+            wl.setReferenceCounted(false)
+            wl.acquire(boundedMs)
+            captureWakeLock = wl
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to acquire VoiceTrigger capture wake lock", t)
+        }
+    }
+
+    private fun releaseCaptureWakeLockLocked() {
+        val wl = captureWakeLock
+        captureWakeLock = null
+        if (wl != null && wl.isHeld) {
+            try {
+                wl.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun acquireCountdownWakeLockLocked() {
         releaseWakeLockLocked()
         try {
@@ -480,6 +649,7 @@ class VoiceTriggerManager private constructor(context: Context) {
         private const val COUNTDOWN_SECONDS = 30L
         private const val COOLDOWN_SECONDS = 10L
         private const val WAKE_LOCK_TIMEOUT_MS = 55_000L
+        private const val MAX_CAPTURE_WAKE_LOCK_MS = 4L * 3600_000L
 
         const val COUNTDOWN_CHANNEL_ID = "employee_voice_trigger_countdown_v1"
         const val COUNTDOWN_NOTIFICATION_ID = 4202

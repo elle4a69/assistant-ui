@@ -212,12 +212,7 @@ class MainActivity : AppCompatActivity() {
 
         if (configStore.hasAuthenticatedSession()) {
             startMonitorSafely()
-            if (configStore.voiceTriggerEnabled &&
-                ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-            ) {
+            if (configStore.voiceTriggerEnabled) {
                 try {
                     EmployeeEventForegroundService.refreshVoiceTrigger(this)
                 } catch (t: Throwable) {

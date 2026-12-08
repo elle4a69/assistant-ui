@@ -134,6 +134,7 @@ def ensure_additive_schema(target_engine=None) -> None:
                     ("booking_end_alarm_active", "BOOLEAN NOT NULL DEFAULT 0"),
                     ("booking_end_alarm_acked_at", "DATETIME"),
                     ("booking_end_alarm_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("voice_guard_until", "DATETIME"),
                     ("client_last_seen_at", "DATETIME"),
                 ):
                     if col_name not in arr_cols:
@@ -141,6 +142,10 @@ def ensure_additive_schema(target_engine=None) -> None:
                 conn.exec_driver_sql(
                     "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_booking_end_alarm_at "
                     "ON arrival_sessions (booking_end_alarm_at)"
+                )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_voice_guard_until "
+                    "ON arrival_sessions (voice_guard_until)"
                 )
                 conn.commit()
             cal_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(calendar_events)").fetchall()}
@@ -311,6 +316,7 @@ def init_db():
                         "booking_end_alarm_active": "BOOLEAN NOT NULL DEFAULT 0",
                         "booking_end_alarm_acked_at": "DATETIME",
                         "booking_end_alarm_count": "INTEGER NOT NULL DEFAULT 0",
+                        "voice_guard_until": "DATETIME",
                         "client_last_seen_at": "DATETIME",
                     }
                     for column_name, column_type in additive_columns.items():
@@ -343,6 +349,10 @@ def init_db():
                     conn.exec_driver_sql(
                         "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_booking_end_alarm_at "
                         "ON arrival_sessions (booking_end_alarm_at)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_voice_guard_until "
+                        "ON arrival_sessions (voice_guard_until)"
                     )
                     conn.commit()
                 conn.exec_driver_sql("""

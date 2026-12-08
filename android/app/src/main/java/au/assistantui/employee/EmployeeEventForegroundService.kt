@@ -13,7 +13,9 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.webkit.CookieManager
@@ -39,12 +41,21 @@ class EmployeeEventForegroundService : Service() {
     private val running = AtomicBoolean(false)
     private val activeSseCall = AtomicReference<Call?>(null)
     private val reconnectLock = Object()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var sseWorkerThread: Thread? = null
 
     @Volatile
     private var lastActiveNetworkHandle: Long = -1L
+
+    @Volatile
+    private var micFgsGranted: Boolean = false
+
+    @Volatile
+    private var baseMonitorStatusText: String = "Monitoring bookings, arrivals & calls"
+
+    private var guardExpiryRunnable: Runnable? = null
 
     private val sseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -87,6 +98,13 @@ class EmployeeEventForegroundService : Service() {
 
         ensureMonitorNotificationChannel()
         AlarmEngine.getInstance(this).recoverStaleVolumeIfNeeded()
+        VoiceTriggerManager.getInstance(this).setOnStateChangedListener {
+            mainHandler.post {
+                if (running.get()) {
+                    updateMonitorNotificationFromState()
+                }
+            }
+        }
 
         try {
             connectivityManager.registerDefaultNetworkCallback(networkCallback)
@@ -96,9 +114,16 @@ class EmployeeEventForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        promoteToForeground("Monitoring bookings, arrivals & calls")
+        val action = intent?.action
+        if (action == ACTION_CANCEL_VOICE_ALERT) {
+            VoiceTriggerManager.getInstance(this).cancelCountdown()
+        } else if (action == ACTION_REFRESH_VOICE_TRIGGER) {
+            scheduleVoiceGuardExpiryOnMainThread()
+        }
 
-        when (intent?.action) {
+        promoteToForeground()
+
+        when (action) {
             ACTION_STOP_SERVICE -> {
                 stopMonitorAndSelf()
                 return START_NOT_STICKY
@@ -134,14 +159,13 @@ class EmployeeEventForegroundService : Service() {
                 }
             }
             ACTION_CANCEL_VOICE_ALERT -> {
-                VoiceTriggerManager.getInstance(this).cancelCountdown()
                 if (!configStore.hasAuthenticatedSession()) {
                     stopMonitorAndSelf()
                     return START_NOT_STICKY
                 }
             }
             ACTION_REFRESH_VOICE_TRIGGER -> {
-                syncVoiceTriggerFromConfig()
+                // Handled prior to promoteToForeground() and finalized below.
             }
         }
 
@@ -151,7 +175,9 @@ class EmployeeEventForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        scheduleVoiceGuardExpiryOnMainThread()
         syncVoiceTriggerFromConfig()
+        updateMonitorNotificationFromState()
         ensureSseWorkerRunning()
         return START_STICKY
     }
@@ -161,6 +187,8 @@ class EmployeeEventForegroundService : Service() {
     override fun onDestroy() {
         running.set(false)
         configStore.sseConnected = false
+        cancelVoiceGuardExpiryOnMainThread()
+        VoiceTriggerManager.getInstance(this).setOnStateChangedListener(null)
         VoiceTriggerManager.getInstance(this).shutdown()
         interruptCurrentCallAndWakeReconnect()
         try {
@@ -170,33 +198,45 @@ class EmployeeEventForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteToForeground(statusText: String) {
-        val notification = buildMonitorNotification(statusText)
+    private fun promoteToForeground(statusText: String? = null) {
         val hasMicPermission = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        val wantsMicFgs = configStore.voiceTriggerEnabled && hasMicPermission
+        val wantsMicFgs = configStore.voiceTriggerEnabled &&
+            configStore.isVoiceGuardActiveNow() &&
+            hasMicPermission
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val fgsType = if (wantsMicFgs) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+            if (wantsMicFgs) {
+                val notification = buildMonitorNotification(statusText ?: computeMonitorStatusText())
+                val fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                try {
+                    ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
+                    micFgsGranted = true
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Microphone FGS promotion denied; falling back to SPECIAL_USE", e)
+                    micFgsGranted = false
+                    ServiceCompat.startForeground(
+                        this,
+                        FGS_NOTIFICATION_ID,
+                        buildMonitorNotification(VOICE_ALERT_PAUSED_TEXT),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Microphone FGS promotion illegal state; falling back to SPECIAL_USE", e)
+                    micFgsGranted = false
+                    ServiceCompat.startForeground(
+                        this,
+                        FGS_NOTIFICATION_ID,
+                        buildMonitorNotification(VOICE_ALERT_PAUSED_TEXT),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                }
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            }
-            try {
-                ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Microphone FGS promotion denied; falling back to SPECIAL_USE", e)
-                ServiceCompat.startForeground(
-                    this,
-                    FGS_NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
-            } catch (e: IllegalStateException) {
-                Log.w(TAG, "Microphone FGS promotion illegal state; falling back to SPECIAL_USE", e)
+                micFgsGranted = false
+                val notification = buildMonitorNotification(statusText ?: computeMonitorStatusText())
                 ServiceCompat.startForeground(
                     this,
                     FGS_NOTIFICATION_ID,
@@ -205,6 +245,8 @@ class EmployeeEventForegroundService : Service() {
                 )
             }
         } else {
+            micFgsGranted = wantsMicFgs
+            val notification = buildMonitorNotification(statusText ?: computeMonitorStatusText())
             ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, 0)
         }
     }
@@ -212,17 +254,72 @@ class EmployeeEventForegroundService : Service() {
     private fun syncVoiceTriggerFromConfig() {
         VoiceTriggerManager.getInstance(this).syncConfig(
             enabled = configStore.voiceTriggerEnabled,
+            guardActive = configStore.isVoiceGuardActiveNow(),
+            guardUntilMs = configStore.voiceGuardUntilMs,
             phrase = configStore.voiceTriggerPhrase,
-            msg1 = configStore.voiceTriggerMessage1,
-            msg2 = configStore.voiceTriggerMessage2
+            message1 = configStore.voiceTriggerMessage1,
+            message2 = configStore.voiceTriggerMessage2,
+            micFgsGranted = micFgsGranted
         )
     }
 
-    private fun updateMonitorStatus(statusText: String) {
+    private fun applyVoiceGuardStateOnMainThread() {
+        if (!running.get() && !configStore.hasAuthenticatedSession()) return
+        scheduleVoiceGuardExpiryOnMainThread()
+        promoteToForeground()
+        syncVoiceTriggerFromConfig()
+        updateMonitorNotificationFromState()
+    }
+
+    private fun scheduleVoiceGuardExpiryOnMainThread() {
+        cancelVoiceGuardExpiryOnMainThread()
+        if (!configStore.voiceTriggerEnabled || !configStore.isVoiceGuardActiveNow()) {
+            return
+        }
+        val delayMs = (configStore.voiceGuardUntilMs - System.currentTimeMillis())
+            .coerceAtLeast(100L) + 250L
+        val runnable = Runnable {
+            guardExpiryRunnable = null
+            applyVoiceGuardStateOnMainThread()
+        }
+        guardExpiryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelVoiceGuardExpiryOnMainThread() {
+        guardExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
+        guardExpiryRunnable = null
+    }
+
+    private fun computeMonitorStatusText(): String {
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val wantsMicFgs = configStore.voiceTriggerEnabled &&
+            configStore.isVoiceGuardActiveNow() &&
+            hasMicPermission
+        val vtm = VoiceTriggerManager.getInstance(this)
+        return when {
+            wantsMicFgs && (!micFgsGranted || vtm.isMicSilenced()) -> VOICE_ALERT_PAUSED_TEXT
+            micFgsGranted && vtm.isActivelyCapturing() -> VOICE_ALERT_ARMED_TEXT
+            else -> baseMonitorStatusText
+        }
+    }
+
+    private fun updateMonitorNotificationFromState() {
         try {
-            notificationManager.notify(FGS_NOTIFICATION_ID, buildMonitorNotification(statusText))
+            notificationManager.notify(
+                FGS_NOTIFICATION_ID,
+                buildMonitorNotification(computeMonitorStatusText())
+            )
         } catch (_: Exception) {
         }
+    }
+
+    private fun updateMonitorStatus(statusText: String) {
+        baseMonitorStatusText = statusText
+        updateMonitorNotificationFromState()
     }
 
     private fun ensureSseWorkerRunning() {
@@ -248,6 +345,8 @@ class EmployeeEventForegroundService : Service() {
     private fun stopMonitorAndSelf() {
         running.set(false)
         configStore.sseConnected = false
+        micFgsGranted = false
+        mainHandler.post { cancelVoiceGuardExpiryOnMainThread() }
         VoiceTriggerManager.getInstance(this).shutdown()
         interruptCurrentCallAndWakeReconnect()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -418,7 +517,11 @@ class EmployeeEventForegroundService : Service() {
                 if (rawBody.isBlank()) return false
                 val json = JSONObject(rawBody)
                 val syncResult = configStore.syncFromAppConfigJson(json)
-                syncVoiceTriggerFromConfig()
+                mainHandler.post {
+                    if (running.get()) {
+                        applyVoiceGuardStateOnMainThread()
+                    }
+                }
                 if (syncResult.frontendBuildChanged) {
                     Log.i(
                         TAG,
@@ -532,6 +635,8 @@ class EmployeeEventForegroundService : Service() {
 
         const val FGS_CHANNEL_ID = "employee_live_monitor_v1"
         const val FGS_NOTIFICATION_ID = 4100
+        private const val VOICE_ALERT_ARMED_TEXT = "Voice Alert ARMED"
+        private const val VOICE_ALERT_PAUSED_TEXT = "Voice Alert PAUSED — tap to open app & arm"
 
         const val ACTION_START_OR_RECONNECT = "au.assistantui.employee.ACTION_START_OR_RECONNECT"
         const val ACTION_STOP_SERVICE = "au.assistantui.employee.ACTION_STOP_SERVICE"

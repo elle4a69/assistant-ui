@@ -733,6 +733,7 @@ export interface ArrivalSession {
   bookingEndAlarmActive?: boolean;
   bookingEndAlarmAckedAt?: string | null;
   bookingEndAlarmCount?: number;
+  voiceGuardUntil?: string | null;
   lastAlertAt: string | null;
   nextAlertAt: string | null;
   alertCount: number;
@@ -1947,7 +1948,7 @@ export async function sendAdminArrivalMessage(
   sessionId: string,
   text: string,
   options?: { quickReplySlot?: number },
-): Promise<void> {
+): Promise<{ message: ArrivalMessage; voiceGuardUntil?: string | null }> {
 
   const response = await apiFetch(`${API_BASE}/api/arrival/admin/sessions/${encodeURIComponent(sessionId)}/messages`, {
 
@@ -1964,6 +1965,8 @@ export async function sendAdminArrivalMessage(
     const payload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(payload, 'Message failed to send.'));
   }
+
+  return response.json();
 
 }
 

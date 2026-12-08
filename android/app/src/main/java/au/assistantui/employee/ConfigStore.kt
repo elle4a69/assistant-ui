@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 
 data class AppConfigSyncResult(
     val frontendBuildChanged: Boolean,
@@ -138,6 +139,28 @@ class ConfigStore(context: Context) : VolumePersistence {
             prefs.edit().putString(KEY_VOICE_TRIGGER_MESSAGE_2, normalized).commit()
         }
 
+    var voiceGuardUntilMs: Long
+        get() = prefs.getLong(KEY_VOICE_GUARD_UNTIL_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_VOICE_GUARD_UNTIL_MS, value.coerceAtLeast(0L)).commit()
+        }
+
+    fun isVoiceGuardActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        voiceGuardUntilMs > nowMs
+
+    fun setVoiceGuardUntilIso(iso: String?) {
+        val trimmed = iso?.trim()
+        if (trimmed.isNullOrEmpty() || trimmed.equals("null", ignoreCase = true)) {
+            voiceGuardUntilMs = 0L
+            return
+        }
+        voiceGuardUntilMs = try {
+            Instant.parse(trimmed).toEpochMilli().coerceAtLeast(0L)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     var sseConnected: Boolean
         get() = prefs.getBoolean(KEY_SSE_CONNECTED, false)
         set(value) {
@@ -176,6 +199,7 @@ class ConfigStore(context: Context) : VolumePersistence {
             .remove(KEY_SESSION_COOKIE)
             .putLong(KEY_LAST_EVENT_ID, -1L)
             .putBoolean(KEY_SSE_CONNECTED, false)
+            .putLong(KEY_VOICE_GUARD_UNTIL_MS, 0L)
             .remove(KEY_ACTIVE_ALERT_JSON)
             .commit()
     }
@@ -248,6 +272,12 @@ class ConfigStore(context: Context) : VolumePersistence {
             voiceTriggerMessage2 = json.optString("voiceTriggerMessage2")
         }
 
+        if (json.has("voiceGuardUntil") && !json.isNull("voiceGuardUntil")) {
+            setVoiceGuardUntilIso(json.optString("voiceGuardUntil"))
+        } else {
+            voiceGuardUntilMs = 0L
+        }
+
         if (nextBuild.isNotEmpty()) {
             frontendBuildId = nextBuild
         }
@@ -280,6 +310,7 @@ class ConfigStore(context: Context) : VolumePersistence {
         private const val KEY_VOICE_TRIGGER_PHRASE = "voice_trigger_phrase"
         private const val KEY_VOICE_TRIGGER_MESSAGE_1 = "voice_trigger_message_1"
         private const val KEY_VOICE_TRIGGER_MESSAGE_2 = "voice_trigger_message_2"
+        private const val KEY_VOICE_GUARD_UNTIL_MS = "voice_guard_until_ms"
         private const val KEY_SSE_CONNECTED = "sse_connected"
         private const val KEY_FIRST_READINESS_SHOWN = "first_readiness_shown"
         private const val KEY_ACTIVE_ALERT_JSON = "active_alert_json"

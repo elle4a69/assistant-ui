@@ -749,3 +749,32 @@ test('SettingsView.tsx wires AI Photo Library inline description editing and OK 
   assert.match(settingsSrc, /OK to share/);
   assert.match(settingsSrc, /Library only/);
 });
+
+test('sendAdminArrivalMessage returns voiceGuardUntil and slot 3 quick reply triggers refreshVoiceTrigger', async () => {
+  const expectedResponse = {
+    message: {
+      id: 'msg-ready-1',
+      sender: 'admin',
+      text: "I'm ready for you now! Please come in.",
+      createdAt: '2026-12-08T08:00:00.000Z',
+    },
+    voiceGuardUntil: '2026-12-08T08:30:00.000Z',
+  };
+  const api = await loadApiModule(async () => new Response(JSON.stringify(expectedResponse), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  }));
+
+  const result = await api.sendAdminArrivalMessage('sess-1', "I'm ready for you now! Please come in.", { quickReplySlot: 3 });
+  assert.deepEqual(result, expectedResponse);
+  assert.equal(result.voiceGuardUntil, '2026-12-08T08:30:00.000Z');
+
+  const [providerSrc, voiceCallSrc] = await Promise.all([
+    readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/useArrivalVoiceCall.ts', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(voiceCallSrc, /refreshVoiceTrigger\?:\s*\(voiceGuardUntilIso\?:\s*string\s*\|\s*null\)\s*=>\s*void;/);
+  assert.match(providerSrc, /const result = await sendAdminArrivalMessage\(selected\.id,\s*preset\.message,\s*\{\s*quickReplySlot:\s*preset\.slot\s*\}\);/);
+  assert.match(providerSrc, /if \(preset\.slot === 3\) \{\s*getEmployeeNativeBridge\(\)\?\.refreshVoiceTrigger\?\.\(result\?\.voiceGuardUntil \?\? null\);\s*\}/);
+});

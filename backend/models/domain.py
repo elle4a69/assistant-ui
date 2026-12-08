@@ -164,6 +164,7 @@ class ArrivalSession(Base):
     booking_end_alarm_active = Column(Boolean, nullable=False, default=False)
     booking_end_alarm_acked_at = Column(DateTime, nullable=True)
     booking_end_alarm_count = Column(Integer, nullable=False, default=0)
+    voice_guard_until = Column(DateTime, nullable=True, index=True)
     closed_at = Column(DateTime, nullable=True)
     client_last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
