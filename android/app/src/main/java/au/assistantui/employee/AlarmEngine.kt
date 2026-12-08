@@ -252,15 +252,19 @@ class AlarmEngine private constructor(context: Context) {
             track.play()
 
             val chunkSamples = 2048
+            val maxDurationMs = envelope.maxDurationMs?.takeIf { it > 0L }
+            val startedAtMs = System.currentTimeMillis()
             if (envelope.behavior == AlertBehavior.BURST) {
                 val repeats = envelope.burstCount.coerceIn(1, 10)
                 for (iteration in 0 until repeats) {
                     if (playbackGeneration.get() != generation) break
-                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation)
+                    if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
+                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
                 }
             } else {
                 while (playbackGeneration.get() == generation) {
-                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation)
+                    if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
+                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
                 }
             }
         } catch (t: Throwable) {
@@ -300,10 +304,13 @@ class AlarmEngine private constructor(context: Context) {
         track: AudioTrack,
         samples: ShortArray,
         chunkSamples: Int,
-        generation: Int
+        generation: Int,
+        startedAtMs: Long,
+        maxDurationMs: Long?
     ) {
         var offset = 0
         while (offset < samples.size && playbackGeneration.get() == generation) {
+            if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
             val count = minOf(chunkSamples, samples.size - offset)
             val written = track.write(samples, offset, count)
             if (written <= 0) break
@@ -477,6 +484,7 @@ class AlarmEngine private constructor(context: Context) {
         val primaryActionLabel = when {
             requiresMessage -> "Open & Message Client"
             envelope.category == "incoming_call" -> "Answer / Open"
+            envelope.category == "booking_end_warning" -> "OK"
             else -> "Acknowledge & Open"
         }
 
@@ -495,7 +503,8 @@ class AlarmEngine private constructor(context: Context) {
 
         if (envelope.behavior == AlertBehavior.CONTINUOUS_UNTIL_ACK) {
             if (!requiresMessage) {
-                builder.addAction(R.drawable.ic_stat_alarm, "Silence & Ack", ackPendingIntent)
+                val silenceLabel = if (envelope.category == "booking_end_warning") "OK" else "Silence & Ack"
+                builder.addAction(R.drawable.ic_stat_alarm, silenceLabel, ackPendingIntent)
             }
             builder.setFullScreenIntent(fullScreenPendingIntent, true)
         } else if (envelope.category != "test_alarm") {
@@ -560,7 +569,7 @@ class AlarmEngine private constructor(context: Context) {
     }
 
     private fun synthesizeContinuousSirenPcm(sampleRate: Int, category: String): ShortArray {
-        val segments = if (category == "incoming_call") {
+        val segments = if (category == "incoming_call" || category == "booking_end_warning") {
             listOf(
                 ToneSegment(freqHz = 783.99, secondaryFreqHz = 987.77, durationMs = 380, amplitude = 0.90),
                 ToneSegment(freqHz = 0.0, durationMs = 160, amplitude = 0.0),

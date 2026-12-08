@@ -53,6 +53,7 @@ _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
     ("GET", re.compile(r"^/api/arrival/admin/sessions/[^/]+$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/for-booking/[^/]+$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/acknowledge$")),
+    ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/ack-end-warning$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/messages$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/close$")),
     ("GET", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call$")),

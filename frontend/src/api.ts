@@ -729,6 +729,10 @@ export interface ArrivalSession {
   followupAlertAt?: string | null;
   followupReason?: string | null;
   followupAlertActive?: boolean;
+  bookingEndAlarmAt?: string | null;
+  bookingEndAlarmActive?: boolean;
+  bookingEndAlarmAckedAt?: string | null;
+  bookingEndAlarmCount?: number;
   lastAlertAt: string | null;
   nextAlertAt: string | null;
   alertCount: number;
@@ -1981,6 +1985,18 @@ export async function acknowledgeArrivalSession(
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(payload, 'Could not acknowledge arrival.'));
+  }
+  return response.json();
+}
+
+export async function acknowledgeBookingEndWarning(sessionId: string): Promise<ArrivalSession> {
+  const response = await apiFetch(
+    `${API_BASE}/api/arrival/admin/sessions/${encodeURIComponent(sessionId)}/ack-end-warning`,
+    { method: 'POST' },
+  );
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, 'Could not acknowledge booking end warning.'));
   }
   return response.json();
 }

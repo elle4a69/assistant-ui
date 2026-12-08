@@ -133,6 +133,7 @@ class CalendarEvent(Base):
     amount = Column(Integer, nullable=True)
     reschedule_count = Column(Integer, nullable=False, default=0)
     buffer_minutes = Column(Integer, nullable=False, default=0)
+    show_duration = Column(Boolean, nullable=True, default=None)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -159,6 +160,10 @@ class ArrivalSession(Base):
     followup_reason = Column(String(64), nullable=True)
     followup_alert_active = Column(Boolean, nullable=False, default=False)
     alert_count = Column(Integer, nullable=False, default=0)
+    booking_end_alarm_at = Column(DateTime, nullable=True, index=True)
+    booking_end_alarm_active = Column(Boolean, nullable=False, default=False)
+    booking_end_alarm_acked_at = Column(DateTime, nullable=True)
+    booking_end_alarm_count = Column(Integer, nullable=False, default=0)
     closed_at = Column(DateTime, nullable=True)
     client_last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

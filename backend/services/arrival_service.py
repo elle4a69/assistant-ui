@@ -312,6 +312,43 @@ def _resolve_booking_amount(
     return None
 
 
+def _resolve_booking_show_duration(
+    booking: Optional[CalendarEvent],
+    fallback_account_key: Optional[str] = None,
+    line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+) -> bool:
+    if not booking:
+        return True
+    saved_show_duration = getattr(booking, "show_duration", None)
+    if saved_show_duration is not None:
+        return bool(saved_show_duration)
+    _, service_name, _ = _parse_summary_parts(getattr(booking, "summary", None))
+    normalized_service_name = " ".join((service_name or "").casefold().split())
+    for provider_suffix in (" (anonymous)", " (tori)"):
+        if normalized_service_name.endswith(provider_suffix):
+            normalized_service_name = normalized_service_name[:-len(provider_suffix)].strip()
+            break
+    account_key = getattr(booking, "sms_account_key", None) or fallback_account_key or "primary"
+    if account_key not in FIRST_CONTACT_ACCOUNT_KEYS:
+        account_key = "primary"
+    if line_services_cache is not None and account_key in line_services_cache:
+        services = line_services_cache[account_key]
+    else:
+        try:
+            from backend.services.settings_service import load_line_services as _default_loader
+        except ImportError:
+            from services.settings_service import load_line_services as _default_loader
+        loader = _dyn("load_line_services", _default_loader)
+        services = loader(account_key)
+        if line_services_cache is not None:
+            line_services_cache[account_key] = services
+    for service in services:
+        candidate_name = " ".join(str(service.get("name") or "").strip().casefold().split())
+        if candidate_name and candidate_name in {normalized_service_name, (service_name or "").strip().casefold()}:
+            return bool(service.get("showDuration", True) is not False)
+    return True
+
+
 def sanitized_client_booking_view(
     booking: Optional[CalendarEvent],
     fallback_account_key: Optional[str] = None,
@@ -719,6 +756,10 @@ def _arrival_payload(
         "followupReason": session.followup_reason,
         "followupAlertActive": bool(session.followup_alert_active),
         "alertCount": session.alert_count or 0,
+        "bookingEndAlarmAt": session.booking_end_alarm_at.isoformat() + "Z" if session.booking_end_alarm_at else None,
+        "bookingEndAlarmActive": bool(session.booking_end_alarm_active),
+        "bookingEndAlarmAckedAt": session.booking_end_alarm_acked_at.isoformat() + "Z" if session.booking_end_alarm_acked_at else None,
+        "bookingEndAlarmCount": session.booking_end_alarm_count or 0,
         "closedAt": session.closed_at.isoformat() + "Z" if session.closed_at else None,
         "lastActivityAt": session.last_activity_at.isoformat() + "Z",
         "booking": booking_dict,
@@ -895,8 +936,13 @@ def _issue_arrival_invite(
         old_session.followup_alert_at = None
         old_session.followup_reason = None
         old_session.followup_alert_active = False
+        had_end_alarm = bool(old_session.booking_end_alarm_at or old_session.booking_end_alarm_active)
+        old_session.booking_end_alarm_at = None
+        old_session.booking_end_alarm_active = False
         old_session.last_activity_at = now
         close_open_calls_for_session(db, old_session.id, now_utc=now)
+        if had_end_alarm:
+            emit_booking_end_silence_event(old_session.id, old_session.booking_id)
 
     session_id = str(uuid.uuid4())
     link_nonce = secrets.token_urlsafe(24)
@@ -1044,6 +1090,25 @@ def emit_arrival_silence_event(session_id: str, booking_id: Optional[str] = None
             "burstCount": 0,
             "forceMaxAlarmVolume": False,
             "title": "Arrival Alert Acknowledged",
+            "bodyLines": [],
+            "ackEndpoint": None,
+            "deepLinkPath": f"/arrivals?session={session_id}",
+            "sessionId": session_id,
+            "bookingId": booking_id,
+        },
+    )
+
+
+def emit_booking_end_silence_event(session_id: str, booking_id: Optional[str] = None) -> None:
+    publish_employee_event(
+        event_type="alert_silenced",
+        alert_id=f"booking_end:{session_id}",
+        payload={
+            "category": "booking_end_warning",
+            "behavior": "silence",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": False,
+            "title": "Booking End Warning Acknowledged",
             "bodyLines": [],
             "ackEndpoint": None,
             "deepLinkPath": f"/arrivals?session={session_id}",
@@ -1415,6 +1480,91 @@ def process_due_arrival_alerts() -> int:
                 }, synchronize_session=False)
                 db.commit()
                 dispatched += 1
+
+        end_alarm_rows = (
+            db.query(
+                ArrivalSession.id,
+                ArrivalSession.booking_id,
+                ArrivalSession.booking_end_alarm_at,
+                ArrivalSession.booking_end_alarm_count,
+                CalendarEvent.summary,
+                CalendarEvent.end_time,
+            )
+            .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
+            .filter(
+                ArrivalSession.booking_end_alarm_at.isnot(None),
+                ArrivalSession.booking_end_alarm_at <= now,
+                ArrivalSession.booking_end_alarm_acked_at.is_(None),
+                CalendarEvent.status.notin_(["cancelled", "canceled"]),
+            )
+            .order_by(ArrivalSession.booking_end_alarm_at.asc())
+            .limit(100)
+            .all()
+        )
+        for row in end_alarm_rows:
+            claim_time = datetime.utcnow()
+            lease_until = claim_time + timedelta(seconds=ARRIVAL_ALERT_LEASE_SECONDS)
+            claimed = db.query(ArrivalSession).filter(
+                ArrivalSession.id == row.id,
+                ArrivalSession.booking_end_alarm_at.isnot(None),
+                ArrivalSession.booking_end_alarm_at <= claim_time,
+                ArrivalSession.booking_end_alarm_acked_at.is_(None),
+            ).update({
+                ArrivalSession.booking_end_alarm_at: lease_until,
+            }, synchronize_session=False)
+            db.commit()
+            if claimed != 1:
+                continue
+
+            completed_at = datetime.utcnow()
+            next_count = int(row.booking_end_alarm_count or 0) + 1
+            updated = db.query(ArrivalSession).filter(
+                ArrivalSession.id == row.id,
+                ArrivalSession.booking_end_alarm_at == lease_until,
+                ArrivalSession.booking_end_alarm_acked_at.is_(None),
+            ).update({
+                ArrivalSession.booking_end_alarm_active: True,
+                ArrivalSession.booking_end_alarm_count: next_count,
+                ArrivalSession.booking_end_alarm_at: completed_at + timedelta(seconds=90),
+                ArrivalSession.last_activity_at: completed_at,
+            }, synchronize_session=False)
+            if updated != 1:
+                db.rollback()
+                continue
+
+            db.add(ArrivalChatMessage(
+                id=str(uuid.uuid4()),
+                session_id=row.id,
+                sender="system",
+                text="Booking 5-minute warning alarm triggered.",
+                created_at=completed_at,
+            ))
+            db.commit()
+
+            client_name, service_name, _ = _parse_summary_parts(row.summary or "Appointment")
+            label = redact_phone_numbers(f"{client_name} · {service_name}")
+            end_str = row.end_time.strftime("%I:%M %p").lstrip("0") if row.end_time else ""
+            detail_line = f"Ends at {end_str} (5m warning)" if end_str else "5 minutes remaining in booking."
+            publish_employee_event(
+                event_type="booking_end_warning",
+                alert_id=f"booking_end:{row.id}",
+                payload={
+                    "category": "booking_end_warning",
+                    "behavior": "continuous_until_ack",
+                    "burstCount": 0,
+                    "maxDurationMs": 30000,
+                    "forceMaxAlarmVolume": True,
+                    "title": "Booking Ending Soon (5m)",
+                    "bodyLines": [label, detail_line],
+                    "ackEndpoint": f"/api/arrival/admin/sessions/{row.id}/ack-end-warning",
+                    "deepLinkPath": f"/arrivals?session={row.id}",
+                    "sessionId": row.id,
+                    "bookingId": row.booking_id,
+                    "dedupeKey": f"booking-end-warning:{row.id}:{next_count}",
+                },
+            )
+            dispatched += 1
+
         return dispatched
     except Exception:
         db.rollback()
@@ -1743,6 +1893,7 @@ __all__ = [
     "format_hobart_iso",
     "_hash_arrival_token",
     "_arrival_booking",
+    "_resolve_booking_show_duration",
     "_arrival_messages",
     "_arrival_payload",
     "_arrival_public_link",
@@ -1761,6 +1912,7 @@ __all__ = [
     "_require_arrival_client",
     "emit_arrival_alarm_event",
     "emit_arrival_silence_event",
+    "emit_booking_end_silence_event",
     "emit_arrival_message_burst_event",
     "ensure_session_for_booking",
     "expire_arrival_sessions_if_due",

@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BellRing,
   CheckCircle2,
   Clock3,
   DoorOpen,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   acknowledgeArrivalSession,
+  acknowledgeBookingEndWarning,
   ArrivalQuickReplyItem,
   ArrivalSession,
   closeArrivalSession,
@@ -40,6 +42,7 @@ import {
 } from './api';
 import {
   dismissArrivalPushNotification,
+  stopBookingEndRingtone,
   stopIncomingAlarm,
 } from './incomingMessageAlarm';
 import PwaControls from './PwaControls';
@@ -132,6 +135,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
+  const [acknowledgingEndWarning, setAcknowledgingEndWarning] = useState(false);
   const [error, setError] = useState('');
 
   const [beforeMins, setBeforeMins] = useState(30);
@@ -337,6 +341,21 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
       setError(err instanceof Error ? err.message : 'Could not acknowledge arrival.');
     } finally {
       setAcknowledging(false);
+    }
+  };
+
+  const handleAcknowledgeEndWarning = async () => {
+    if (!selected || acknowledgingEndWarning) return;
+    setAcknowledgingEndWarning(true);
+    setError('');
+    try {
+      await acknowledgeBookingEndWarning(selected.id);
+      stopBookingEndRingtone();
+      await Promise.all([refresh(), refreshSelected()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not acknowledge booking end warning.');
+    } finally {
+      setAcknowledgingEndWarning(false);
     }
   };
 
@@ -704,6 +723,18 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                           <Clock3 className="h-3 w-3" />
                           {expiryLabel}
                         </span>
+                      )}
+                      {selected.bookingEndAlarmActive && (
+                        <button
+                          type="button"
+                          data-testid="arrival-ack-end-warning-button"
+                          disabled={acknowledgingEndWarning}
+                          onClick={() => void handleAcknowledgeEndWarning()}
+                          className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-black text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          <BellRing className="h-4 w-4" />
+                          {acknowledgingEndWarning ? 'Acknowledging…' : 'OK — End Warning'}
+                        </button>
                       )}
                       {needsAck && !canMessageSelected && (
                         <button

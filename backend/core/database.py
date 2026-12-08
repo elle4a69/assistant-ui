@@ -130,16 +130,25 @@ def ensure_additive_schema(target_engine=None) -> None:
                     ("followup_reason", "VARCHAR(64)"),
                     ("followup_alert_active", "BOOLEAN NOT NULL DEFAULT 0"),
                     ("alert_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("booking_end_alarm_at", "DATETIME"),
+                    ("booking_end_alarm_active", "BOOLEAN NOT NULL DEFAULT 0"),
+                    ("booking_end_alarm_acked_at", "DATETIME"),
+                    ("booking_end_alarm_count", "INTEGER NOT NULL DEFAULT 0"),
                     ("client_last_seen_at", "DATETIME"),
                 ):
                     if col_name not in arr_cols:
                         conn.exec_driver_sql(f'ALTER TABLE arrival_sessions ADD COLUMN "{col_name}" {col_type}')
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_booking_end_alarm_at "
+                    "ON arrival_sessions (booking_end_alarm_at)"
+                )
                 conn.commit()
             cal_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(calendar_events)").fetchall()}
             if cal_cols:
                 for col_name, col_type in (
                     ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
                     ("buffer_minutes", "INTEGER NOT NULL DEFAULT 0"),
+                    ("show_duration", "BOOLEAN"),
                 ):
                     if col_name not in cal_cols:
                         conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
@@ -187,6 +196,7 @@ def init_db():
                 for col_name, col_type in (
                     ("reschedule_count", "INTEGER NOT NULL DEFAULT 0"),
                     ("buffer_minutes", "INTEGER NOT NULL DEFAULT 0"),
+                    ("show_duration", "BOOLEAN"),
                 ):
                     if col_name not in col_names:
                         conn.exec_driver_sql(f'ALTER TABLE calendar_events ADD COLUMN "{col_name}" {col_type}')
@@ -297,6 +307,10 @@ def init_db():
                         "followup_reason": "VARCHAR(64)",
                         "followup_alert_active": "BOOLEAN NOT NULL DEFAULT 0",
                         "alert_count": "INTEGER NOT NULL DEFAULT 0",
+                        "booking_end_alarm_at": "DATETIME",
+                        "booking_end_alarm_active": "BOOLEAN NOT NULL DEFAULT 0",
+                        "booking_end_alarm_acked_at": "DATETIME",
+                        "booking_end_alarm_count": "INTEGER NOT NULL DEFAULT 0",
                         "client_last_seen_at": "DATETIME",
                     }
                     for column_name, column_type in additive_columns.items():
@@ -325,6 +339,10 @@ def init_db():
                     conn.exec_driver_sql(
                         "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_followup_alert_at "
                         "ON arrival_sessions (followup_alert_at)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_booking_end_alarm_at "
+                        "ON arrival_sessions (booking_end_alarm_at)"
                     )
                     conn.commit()
                 conn.exec_driver_sql("""

@@ -107,6 +107,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
         backPressedCallback.isEnabled = requiresMessage
 
         val isIncomingCall = parsed.category == "incoming_call"
+        val isBookingEndWarning = parsed.category == "booking_end_warning"
         val accentColor = if (isIncomingCall) Color.parseColor("#0284C7") else Color.parseColor("#DC2626")
 
         val scroll = ScrollView(this).apply {
@@ -122,6 +123,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
 
         val badgeText = when (parsed.category) {
             "incoming_call" -> "INCOMING VOICE CALL"
+            "booking_end_warning" -> "BOOKING ENDING (5M)"
             "arrival" -> "CUSTOMER ARRIVED"
             "arrival_message" -> "NEW ARRIVAL MESSAGE"
             "new_booking" -> "NEW BOOKING"
@@ -199,6 +201,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
             text = when {
                 requiresMessage -> "Open & Message Client"
                 isIncomingCall -> "Answer / Open Call"
+                isBookingEndWarning -> "OK"
                 else -> "Acknowledge & Open"
             }
             isAllCaps = false
@@ -212,7 +215,13 @@ class FullScreenAlertActivity : AppCompatActivity() {
                 setColor(Color.parseColor("#0D9488"))
             }
             setOnClickListener {
-                acknowledgeAndNavigate(parsed, acknowledge = !requiresMessage)
+                if (isBookingEndWarning) {
+                    AlarmEngine.getInstance(this@FullScreenAlertActivity)
+                        .acknowledgeAlert(parsed, postAckEndpoint = true)
+                    finish()
+                } else {
+                    acknowledgeAndNavigate(parsed, acknowledge = !requiresMessage)
+                }
             }
         }
         container.addView(
@@ -225,7 +234,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
 
         val silenceOnlyBtn = Button(this).apply {
             text = "Acknowledge & Silence Only"
-            visibility = if (requiresMessage) View.GONE else View.VISIBLE
+            visibility = if (requiresMessage || isBookingEndWarning) View.GONE else View.VISIBLE
             isAllCaps = false
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)

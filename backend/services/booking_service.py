@@ -871,6 +871,7 @@ def confirm_conversational_booking(
     if local_booking:
         local_booking.amount = int(proposal.get("price", 0) or 0)
         local_booking.buffer_minutes = buffer_minutes
+        local_booking.show_duration = bool(service.get("showDuration", True) is not False)
 
     arrival_link_fn = _dyn("_arrival_public_link", None)
     if arrival_link_fn is None:

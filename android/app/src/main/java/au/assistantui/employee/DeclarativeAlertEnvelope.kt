@@ -35,7 +35,8 @@ data class DeclarativeAlertEnvelope(
     val deepLinkPath: String = "/bookings",
     val targetAlertId: String? = null,
     val alertMode: String? = null,
-    val allowAck: Boolean = true
+    val allowAck: Boolean = true,
+    val maxDurationMs: Long? = null
 ) {
     fun toJsonString(): String {
         val obj = JSONObject()
@@ -55,6 +56,7 @@ data class DeclarativeAlertEnvelope(
         if (!targetAlertId.isNullOrBlank()) obj.put("targetAlertId", targetAlertId)
         if (!alertMode.isNullOrBlank()) obj.put("alertMode", alertMode)
         obj.put("allowAck", allowAck)
+        if (maxDurationMs != null && maxDurationMs > 0L) obj.put("maxDurationMs", maxDurationMs)
         return obj.toString()
     }
 
@@ -86,6 +88,11 @@ data class DeclarativeAlertEnvelope(
             } else {
                 alertMode != "require_message"
             }
+            val maxDurationMs = if (obj.has("maxDurationMs") && !obj.isNull("maxDurationMs")) {
+                obj.optLong("maxDurationMs").takeIf { it > 0L }
+            } else {
+                null
+            }
             return DeclarativeAlertEnvelope(
                 alertId = alertId.ifEmpty { obj.optString("targetAlertId", "silence") },
                 eventId = if (obj.has("eventId") && !obj.isNull("eventId")) obj.optLong("eventId") else null,
@@ -100,7 +107,8 @@ data class DeclarativeAlertEnvelope(
                 deepLinkPath = safeDeepLink,
                 targetAlertId = obj.optString("targetAlertId", "").trim().ifEmpty { null },
                 alertMode = alertMode,
-                allowAck = allowAck
+                allowAck = allowAck,
+                maxDurationMs = maxDurationMs
             )
         }
     }
@@ -294,6 +302,11 @@ object EmployeeEventDecoder {
         } else {
             alertMode != "require_message"
         }
+        val maxDurationMs = if (json.has("maxDurationMs") && !json.isNull("maxDurationMs")) {
+            json.optLong("maxDurationMs").takeIf { it > 0L }
+        } else {
+            null
+        }
 
         return DeclarativeAlertEnvelope(
             alertId = alertId,
@@ -309,7 +322,8 @@ object EmployeeEventDecoder {
             deepLinkPath = safeDeepLink,
             targetAlertId = targetAlertId,
             alertMode = alertMode,
-            allowAck = allowAck
+            allowAck = allowAck,
+            maxDurationMs = maxDurationMs
         )
     }
 }

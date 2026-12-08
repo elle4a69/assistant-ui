@@ -652,6 +652,7 @@ def create_manual_booking(
         if local_booking:
             local_booking.amount = total_price
             local_booking.buffer_minutes = buffer_minutes
+            local_booking.show_duration = bool(service.get("showDuration", True) is not False)
         arrival_link = _arrival_public_link(arrival_token)
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")

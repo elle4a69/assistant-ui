@@ -21,6 +21,8 @@ export interface CustomerArrivalAlert extends ArrivalSession {
 let audioContext: AudioContext | null = null;
 let activeSirens: Array<{ stop: () => void }> = [];
 let activeContinuousSiren: { stop: () => void } | null = null;
+let activeBookingEndRingtoneStop: (() => void) | null = null;
+let activeBookingEndRingtoneTimer: number | null = null;
 
 export function getIncomingAlarmSettings(): IncomingAlarmSettings {
   const savedVolume = Number.parseInt(localStorage.getItem(VOLUME_KEY) || '65', 10);
@@ -128,6 +130,44 @@ export function startIncomingCallRingtone(): () => void {
     stopActiveNodes();
     navigator.vibrate?.(0);
   };
+}
+
+export function stopBookingEndRingtone(): void {
+  if (activeBookingEndRingtoneTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(activeBookingEndRingtoneTimer);
+    activeBookingEndRingtoneTimer = null;
+  }
+  if (activeBookingEndRingtoneStop) {
+    const stop = activeBookingEndRingtoneStop;
+    activeBookingEndRingtoneStop = null;
+    stop();
+  }
+}
+
+export function startBookingEndRingtone(durationMs = 30_000): () => void {
+  stopBookingEndRingtone();
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+  const stopRing = startIncomingCallRingtone();
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (activeBookingEndRingtoneTimer !== null) {
+      window.clearTimeout(activeBookingEndRingtoneTimer);
+      activeBookingEndRingtoneTimer = null;
+    }
+    if (activeBookingEndRingtoneStop === stop) {
+      activeBookingEndRingtoneStop = null;
+    }
+    stopRing();
+  };
+  activeBookingEndRingtoneStop = stop;
+  if (Number.isFinite(durationMs) && durationMs > 0) {
+    activeBookingEndRingtoneTimer = window.setTimeout(stop, durationMs);
+  }
+  return stop;
 }
 
 export function getArrivalSoundEnabled(): boolean {

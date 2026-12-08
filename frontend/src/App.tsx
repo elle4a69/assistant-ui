@@ -10,6 +10,7 @@ import ArrivalClientView from './ArrivalClientView'
 import ArrivalProviderView from './ArrivalProviderView'
 import {
   acknowledgeArrivalSession,
+  acknowledgeBookingEndWarning,
   getAdminAuthStatus,
   listArrivalSessions,
   listBookings,
@@ -17,6 +18,7 @@ import {
   loginAdmin,
   logoutAdmin,
   redactPhoneText,
+  type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
 } from './api'
@@ -29,7 +31,9 @@ import {
   processBookingRescheduleSnapshot,
   processBookingSnapshot,
   rememberDismissedBooking,
+  startBookingEndRingtone,
   startContinuousArrivalSiren,
+  stopBookingEndRingtone,
   stopIncomingAlarm,
   unlockIncomingAlarmAudio,
   type CustomerArrivalAlert,
@@ -130,6 +134,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [customerArrivalAlerts, setCustomerArrivalAlerts] = useState<CustomerArrivalAlert[]>([]);
   const [acknowledgingArrivalAlert, setAcknowledgingArrivalAlert] = useState(false);
   const hadFollowupAlertRef = useRef(false);
+  const [bookingEndWarnings, setBookingEndWarnings] = useState<ArrivalSession[]>([]);
+  const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
+  const triggeredBookingEndCyclesRef = useRef<Set<string>>(new Set());
   const [employeeBookingsTab, setEmployeeBookingsTab] = useState<'bookings' | 'availability'>(resolveEmployeeBookingsTab);
   const nativeBridge = getEmployeeNativeBridge();
 
@@ -210,6 +217,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           setCustomerArrivalAlerts(current => (
             mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals)
           ));
+          setBookingEndWarnings(
+            arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
+          );
           const newBookings = processBookingSnapshot(bookings);
           if (newBookings.length > 0) {
             const newestBooking = [...newBookings].sort(
@@ -240,6 +250,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         setCustomerArrivalAlerts(current => (
           mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals)
         ));
+        setBookingEndWarnings(
+          arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
+        );
         const newBookings = processBookingSnapshot(bookings);
         if (newBookings.length > 0) {
           const newestBooking = [...newBookings].sort(
@@ -385,6 +398,66 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       stopIncomingAlarm();
     }
   }, [customerArrivalAlerts]);
+
+  useEffect(() => () => stopBookingEndRingtone(), []);
+
+  useEffect(() => {
+    if (isStandalone || bookingEndWarnings.length === 0) {
+      stopBookingEndRingtone();
+      return;
+    }
+    const cycleKeys = bookingEndWarnings.map(
+      session => `${session.id}:${session.bookingEndAlarmCount ?? 0}`,
+    );
+    const hasNewCycle = cycleKeys.some(key => !triggeredBookingEndCyclesRef.current.has(key));
+    if (hasNewCycle) {
+      cycleKeys.forEach(key => triggeredBookingEndCyclesRef.current.add(key));
+      startBookingEndRingtone(30_000);
+    }
+  }, [bookingEndWarnings, isStandalone]);
+
+  const bookingEndWarning = bookingEndWarnings[0] || null;
+  const showBookingEndWarningModal = Boolean(bookingEndWarning && !isStandalone);
+
+  const acknowledgeBookingEndWarningModal = async () => {
+    const warning = bookingEndWarning;
+    if (!warning || acknowledgingBookingEndWarning) return;
+    setAcknowledgingBookingEndWarning(true);
+    try {
+      await acknowledgeBookingEndWarning(warning.id);
+      stopBookingEndRingtone();
+      setBookingEndWarnings(current => current.filter(item => item.id !== warning.id));
+      const refreshed = await listArrivalSessions();
+      setBookingEndWarnings(
+        refreshed.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
+      );
+    } catch (error) {
+      console.warn('Could not acknowledge booking end warning:', error);
+    } finally {
+      setAcknowledgingBookingEndWarning(false);
+    }
+  };
+
+  const openBookingEndWarningThread = () => {
+    const warning = bookingEndWarning;
+    if (!warning) return;
+    stopBookingEndRingtone();
+    if (isEmployee || !warning.threadId) {
+      const targetUrl = `/arrivals?session=${encodeURIComponent(warning.id)}`;
+      setSelectedThreadId(null);
+      setView('arrivals');
+      window.history.pushState(null, '', targetUrl);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      return;
+    }
+    setSelectedThreadId(warning.threadId);
+    setView('chat');
+    window.history.pushState(
+      null,
+      '',
+      `/chat?thread=${encodeURIComponent(warning.threadId)}&arrival=${encodeURIComponent(warning.id)}`,
+    );
+  };
 
   const customerArrivalAlert = customerArrivalAlerts[0] || null;
   const showCustomerArrivalModal = Boolean(
@@ -785,6 +858,61 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 <button type="button" onClick={openArrival} className="rounded-xl bg-emerald-600 px-4 py-3 text-sm font-black text-white">Open conversation</button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {showBookingEndWarningModal && bookingEndWarning && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="booking-end-warning-title">
+          <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-rose-500 bg-white text-center shadow-2xl">
+            <div className="bg-rose-600 px-5 py-5 text-white">
+              <BellRing className="mx-auto h-12 w-12 animate-bounce" />
+              <h2 id="booking-end-warning-title" className="mt-2 text-2xl font-black uppercase tracking-tight">
+                Booking Ending Soon (5m)
+              </h2>
+            </div>
+            <div className="space-y-2 px-6 py-5 text-slate-800">
+              <p className="text-lg font-black">
+                {isEmployee
+                  ? redactPhoneText(bookingEndWarning.booking.summary || 'Appointment')
+                  : (bookingEndWarning.booking.summary || 'Appointment')}
+              </p>
+              {(bookingEndWarning.booking.clientName || bookingEndWarning.booking.serviceName) && (
+                <p className="text-sm font-bold text-slate-700">
+                  {[
+                    bookingEndWarning.booking.clientName
+                      ? (isEmployee ? redactPhoneText(bookingEndWarning.booking.clientName) : bookingEndWarning.booking.clientName)
+                      : null,
+                    bookingEndWarning.booking.serviceName || null,
+                  ].filter(Boolean).join(' · ')}
+                </p>
+              )}
+              {bookingEndWarning.booking.endTime && (
+                <p className="text-xs font-semibold text-slate-500">
+                  Ends at {new Date(bookingEndWarning.booking.endTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                </p>
+              )}
+              <p className="text-sm font-bold text-rose-700">
+                About 5 minutes remaining in this booking.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3 px-5 pb-5">
+              <button
+                type="button"
+                onClick={openBookingEndWarningThread}
+                className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-700 hover:bg-slate-50"
+              >
+                Open thread
+              </button>
+              <button
+                type="button"
+                onClick={() => void acknowledgeBookingEndWarningModal()}
+                disabled={acknowledgingBookingEndWarning}
+                className="rounded-xl bg-rose-600 px-4 py-3 text-sm font-black text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {acknowledgingBookingEndWarning ? 'Saving...' : 'OK'}
+              </button>
+            </div>
           </div>
         </div>
       )}

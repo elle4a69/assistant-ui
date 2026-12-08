@@ -113,4 +113,26 @@ class SseParserTest {
         assertEquals("require_message", explicitAllow.alertMode)
         assertTrue(explicitAllow.allowAck)
     }
+
+    @Test
+    fun decodesAndRoundTripsMaxDurationMs() {
+        val msg = SseDispatch.Message(
+            id = 91L,
+            rawId = "91",
+            event = "booking_end_warning",
+            data = """{"alertId":"booking_end:101","category":"booking_end_warning","behavior":"continuous_until_ack","maxDurationMs":30000,"title":"Booking Ending in 5 Minutes","ackEndpoint":"/api/bookings/101/end-warning-ack"}"""
+        )
+        val actions = EmployeeEventDecoder.decode(msg)
+        val alert = (actions.single() as ServerSseAction.Alert).envelope
+        assertEquals("booking_end_warning", alert.category)
+        assertEquals(30000L, alert.maxDurationMs)
+
+        val roundTripped = DeclarativeAlertEnvelope.fromJsonString(alert.toJsonString())
+        assertEquals(30000L, roundTripped.maxDurationMs)
+
+        val withoutDuration = DeclarativeAlertEnvelope.fromJsonString(
+            """{"alertId":"booking_end:102","behavior":"continuous_until_ack","maxDurationMs":0}"""
+        )
+        assertNull(withoutDuration.maxDurationMs)
+    }
 }

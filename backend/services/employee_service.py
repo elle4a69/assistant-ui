@@ -778,6 +778,39 @@ def build_employee_active_snapshot() -> Dict[str, Any]:
                 "bookingId": sess.booking_id,
             })
 
+        end_alarm_rows = (
+            db.query(ArrivalSession, CalendarEvent)
+            .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
+            .filter(
+                ArrivalSession.booking_end_alarm_active.is_(True),
+                ArrivalSession.booking_end_alarm_acked_at.is_(None),
+                CalendarEvent.status.notin_(["cancelled", "canceled"]),
+            )
+            .order_by(ArrivalSession.booking_end_alarm_at.asc())
+            .limit(50)
+            .all()
+        )
+        for sess, booking in end_alarm_rows:
+            label = _booking_display_label(booking.summary if booking else "Appointment")
+            end_str = booking.end_time.strftime("%I:%M %p").lstrip("0") if booking and booking.end_time else ""
+            detail_line = f"Ends at {end_str} (5m warning)" if end_str else "5 minutes remaining in booking."
+            active_arrivals.append({
+                "eventType": "booking_end_warning",
+                "alertId": f"booking_end:{sess.id}",
+                "category": "booking_end_warning",
+                "behavior": "continuous_until_ack",
+                "burstCount": 0,
+                "maxDurationMs": 30000,
+                "forceMaxAlarmVolume": True,
+                "title": "Booking Ending Soon (5m)",
+                "bodyLines": [label, detail_line],
+                "ackEndpoint": f"/api/arrival/admin/sessions/{sess.id}/ack-end-warning",
+                "deepLinkPath": f"/arrivals?session={sess.id}",
+                "sessionId": sess.id,
+                "bookingId": sess.booking_id,
+                "dedupeKey": f"booking-end-warning:{sess.id}:{int(sess.booking_end_alarm_count or 1)}",
+            })
+
         ringing_calls = (
             db.query(ArrivalCallSession)
             .filter(

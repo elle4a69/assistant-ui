@@ -64,11 +64,13 @@ try:
         _prepare_active_arrival_session,
         _record_arrival_link_thread_event,
         _require_arrival_client,
+        _resolve_booking_show_duration,
         close_open_calls_for_session,
         compute_arrival_window_info,
         emit_arrival_alarm_event,
         emit_arrival_message_burst_event,
         emit_arrival_silence_event,
+        emit_booking_end_silence_event,
         ensure_arrival_invite_token,
         ensure_session_for_booking,
         expire_arrival_sessions_if_due,
@@ -163,11 +165,13 @@ except ImportError:
         _prepare_active_arrival_session,
         _record_arrival_link_thread_event,
         _require_arrival_client,
+        _resolve_booking_show_duration,
         close_open_calls_for_session,
         compute_arrival_window_info,
         emit_arrival_alarm_event,
         emit_arrival_message_burst_event,
         emit_arrival_silence_event,
+        emit_booking_end_silence_event,
         ensure_arrival_invite_token,
         ensure_session_for_booking,
         expire_arrival_sessions_if_due,
@@ -765,6 +769,10 @@ def reschedule_arrival_booking(
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
+        session.booking_end_alarm_at = None
+        session.booking_end_alarm_active = False
+        session.booking_end_alarm_acked_at = None
+        session.booking_end_alarm_count = 0
         session.expires_at = min(
             max(new_end_utc + timedelta(hours=6), now_utc + timedelta(hours=1)),
             now_utc + timedelta(days=30),
@@ -786,6 +794,7 @@ def reschedule_arrival_booking(
 
     _clear_booking_reminder_marker(booking.id)
     emit_arrival_silence_event(session.id, booking.id)
+    emit_booking_end_silence_event(session.id, booking.id)
     for cid in closed_call_ids:
         publish_employee_event(
             event_type="call_ended",
@@ -972,6 +981,8 @@ def cancel_arrival_booking(
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
+        session.booking_end_alarm_at = None
+        session.booking_end_alarm_active = False
         session.last_activity_at = now_utc
         session.client_last_seen_at = now_utc
         closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now_utc)
@@ -981,6 +992,7 @@ def cancel_arrival_booking(
 
     _clear_booking_reminder_marker(booking.id)
     emit_arrival_silence_event(session.id, booking.id)
+    emit_booking_end_silence_event(session.id, booking.id)
     for cid in closed_call_ids:
         publish_employee_event(
             event_type="call_ended",
@@ -1355,6 +1367,37 @@ def acknowledge_admin_arrival_session(
     }
 
 
+@router.post("/api/arrival/admin/sessions/{session_id}/ack-end-warning")
+def acknowledge_booking_end_warning(
+    session_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Acknowledge and silence the 5-minute booking end warning alarm."""
+    viewer = _viewer_role_from_request(request)
+    session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    if session.booking_end_alarm_acked_at is None:
+        session.booking_end_alarm_acked_at = now
+        session.booking_end_alarm_at = None
+        session.booking_end_alarm_active = False
+        session.last_activity_at = now
+        db.add(ArrivalChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=session.id,
+            sender="system",
+            text="Booking end warning acknowledged.",
+            created_at=now,
+        ))
+    session.booking_end_alarm_at = None
+    session.booking_end_alarm_active = False
+    db.commit()
+    emit_booking_end_silence_event(session.id, session.booking_id)
+    return _arrival_payload(db, session, viewer_role=viewer)
+
+
 @router.post("/api/arrival/admin/sessions/{session_id}/messages")
 def send_admin_arrival_message(
     session_id: str,
@@ -1455,14 +1498,26 @@ def send_admin_arrival_message(
                 db.add(outbound_msg)
                 thread.unread_count = 0
                 thread.updated_at = now
-        if payload.quickReplySlot == 3 and not session.room_details_sent_at:
-            session.room_details_sent_at = now
-            fifteen_min_cap = now + timedelta(minutes=15)
-            session.expires_at = (
-                min(session.expires_at, fifteen_min_cap)
-                if session.expires_at
-                else fifteen_min_cap
-            )
+        if payload.quickReplySlot == 3:
+            if not session.room_details_sent_at:
+                session.room_details_sent_at = now
+                fifteen_min_cap = now + timedelta(minutes=15)
+                session.expires_at = (
+                    min(session.expires_at, fifteen_min_cap)
+                    if session.expires_at
+                    else fifteen_min_cap
+                )
+            if (
+                _resolve_booking_show_duration(booking)
+                and not session.booking_end_alarm_at
+                and not session.booking_end_alarm_acked_at
+            ):
+                duration_mins = (
+                    max(1, int((booking.end_time - booking.start_time).total_seconds() // 60))
+                    if booking and booking.start_time and booking.end_time
+                    else 60
+                )
+                session.booking_end_alarm_at = now + timedelta(minutes=max(1, duration_mins - 5))
         if session.acknowledged_at is None:
             session.acknowledged_at = now
             session.next_alert_at = None
@@ -2120,6 +2175,7 @@ __all__ = [
     "get_public_arrival_chat_image",
     "get_admin_arrival_session",
     "acknowledge_admin_arrival_session",
+    "acknowledge_booking_end_warning",
     "send_admin_arrival_message",
     "close_arrival_session",
     "get_admin_arrival_call",

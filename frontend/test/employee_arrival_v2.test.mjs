@@ -486,3 +486,130 @@ test('arrival siren is permanently on, triggers without threadId, and loops cont
   assert.match(providerSrc, /Customer arrived/);
   assert.match(clientSrc, /msg\.sender !== 'system'/);
 });
+
+test('acknowledgeBookingEndWarning posts to ack-end-warning and surfaces API errors', async () => {
+  const calls = [];
+  const api = await loadApiModule(async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({
+      id: 'sess-1',
+      bookingId: 'bk-1',
+      status: 'invited',
+      bookingEndAlarmActive: false,
+      bookingEndAlarmAckedAt: '2026-12-08T03:30:00Z',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+
+  const updated = await api.acknowledgeBookingEndWarning('sess/1');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/arrival\/admin\/sessions\/sess%2F1\/ack-end-warning$/);
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(updated.bookingEndAlarmActive, false);
+
+  const failingApi = await loadApiModule(async () => new Response(
+    JSON.stringify({ detail: 'Session not found' }),
+    { status: 404, headers: { 'Content-Type': 'application/json' } },
+  ));
+  await assert.rejects(
+    () => failingApi.acknowledgeBookingEndWarning('missing'),
+    (err) => err instanceof Error && err.message === 'Session not found',
+  );
+});
+
+test('startBookingEndRingtone auto-stops after durationMs, replaces prior ringtone, and does not collide with stopIncomingAlarm', async () => {
+  const rawAlarm = await readFile(new URL('../src/incomingMessageAlarm.ts', import.meta.url), 'utf8');
+  const transpiledAlarm = ts.transpileModule(rawAlarm, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const alarmUrl = `data:text/javascript;base64,${Buffer.from(transpiledAlarm).toString('base64')}`;
+
+  const timers = new Map();
+  const intervals = new Map();
+  const clearedTimers = [];
+  const clearedIntervals = [];
+  let nextTimerId = 1;
+  let nextIntervalId = 1;
+
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    setTimeout: (fn, delay) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout: (id) => {
+      clearedTimers.push(id);
+      timers.delete(id);
+    },
+    setInterval: (fn, delay) => {
+      const id = nextIntervalId++;
+      intervals.set(id, { fn, delay });
+      return id;
+    },
+    clearInterval: (id) => {
+      clearedIntervals.push(id);
+      intervals.delete(id);
+    },
+  };
+
+  try {
+    const alarm = await import(`${alarmUrl}#${Math.random()}`);
+
+    const stopFirst = alarm.startBookingEndRingtone();
+    assert.equal(timers.size, 1);
+    assert.equal(intervals.size, 1);
+    const firstTimerEntry = Array.from(timers.entries())[0];
+    assert.equal(firstTimerEntry[1].delay, 30_000);
+
+    // stopIncomingAlarm() must not stop the booking-end ringtone.
+    alarm.stopIncomingAlarm();
+    assert.equal(timers.size, 1);
+    assert.equal(intervals.size, 1);
+
+    // Calling startBookingEndRingtone() again stops the prior ringtone first.
+    alarm.startBookingEndRingtone(12_000);
+    assert.ok(clearedTimers.includes(firstTimerEntry[0]));
+    assert.equal(timers.size, 1);
+    assert.equal(intervals.size, 1);
+    const secondTimerEntry = Array.from(timers.entries())[0];
+    assert.equal(secondTimerEntry[1].delay, 12_000);
+
+    // Firing the timeout auto-stops the ringtone.
+    secondTimerEntry[1].fn();
+    assert.equal(timers.size, 0);
+    assert.equal(intervals.size, 0);
+
+    // Manual stopBookingEndRingtone() clears active ringtone immediately.
+    alarm.startBookingEndRingtone(30_000);
+    assert.equal(timers.size, 1);
+    assert.equal(intervals.size, 1);
+    alarm.stopBookingEndRingtone();
+    assert.equal(timers.size, 0);
+    assert.equal(intervals.size, 0);
+
+    // Calling stopFirst after replacement is a safe no-op.
+    stopFirst();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('App.tsx and ArrivalProviderView.tsx wire booking-end 5m warning modal, cycle dedupe, and OK button', async () => {
+  const [appSrc, providerSrc] = await Promise.all([
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(appSrc, /Boolean\(s\.bookingEndAlarmActive\) && !s\.bookingEndAlarmAckedAt/);
+  assert.match(appSrc, /useRef<Set<string>>/);
+  assert.match(appSrc, /\$\{session\.id\}:\$\{session\.bookingEndAlarmCount \?\? 0\}/);
+  assert.match(appSrc, /startBookingEndRingtone\(30_000\)/);
+  assert.match(appSrc, /stopBookingEndRingtone\(\)/);
+  assert.match(appSrc, /Booking Ending Soon \(5m\)/);
+  assert.match(appSrc, /acknowledgeBookingEndWarning\(warning\.id\)/);
+
+  assert.match(providerSrc, /selected\.bookingEndAlarmActive/);
+  assert.match(providerSrc, /data-testid="arrival-ack-end-warning-button"/);
+  assert.match(providerSrc, /acknowledgeBookingEndWarning\(selected\.id\)/);
+  assert.match(providerSrc, /stopBookingEndRingtone\(\)/);
+});
