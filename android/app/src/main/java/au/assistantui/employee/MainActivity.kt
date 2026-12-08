@@ -2,6 +2,7 @@ package au.assistantui.employee
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -77,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         .build()
 
     private var pendingWebRtcMicRequest: PermissionRequest? = null
+    private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDeepLinkPath: String? = null
 
     private val generalPermissionLauncher = registerForActivityResult(
@@ -102,6 +106,38 @@ class MainActivity : AppCompatActivity() {
             }
         }
         readinessSheet.refreshIfShowing()
+    }
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingFileChooserCallback
+        pendingFileChooserCallback = null
+        if (callback == null) return@registerForActivityResult
+
+        if (!configStore.hasAuthenticatedSession() ||
+            !OriginValidator.matchesConfiguredOrigin(webView.url, configStore.serverOrigin)
+        ) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+
+        val data = result.data
+        val uris: Array<Uri>? = if (result.resultCode == RESULT_OK && data != null) {
+            val clipData = data.clipData
+            if (clipData != null) {
+                val collected = mutableListOf<Uri>()
+                for (i in 0 until clipData.itemCount) {
+                    clipData.getItemAt(i)?.uri?.let { collected.add(it) }
+                }
+                if (collected.isNotEmpty()) collected.toTypedArray() else null
+            } else {
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+            }
+        } else {
+            null
+        }
+        callback.onReceiveValue(uris)
     }
 
     private val serviceBroadcastReceiver = object : BroadcastReceiver() {
@@ -183,6 +219,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         pendingWebRtcMicRequest?.deny()
         pendingWebRtcMicRequest = null
+        pendingFileChooserCallback?.onReceiveValue(null)
+        pendingFileChooserCallback = null
         readinessSheet.dismiss()
         try {
             unregisterReceiver(serviceBroadcastReceiver)
@@ -411,7 +449,7 @@ class MainActivity : AppCompatActivity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
-                allowContentAccess = false
+                allowContentAccess = true
                 setSupportMultipleWindows(false)
             }
 
@@ -519,6 +557,46 @@ class MainActivity : AppCompatActivity() {
                         pendingWebRtcMicRequest?.deny()
                         pendingWebRtcMicRequest = request
                         webRtcMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (!OriginValidator.matchesConfiguredOrigin(webView?.url, configStore.serverOrigin) ||
+                        !configStore.hasAuthenticatedSession()
+                    ) {
+                        Log.w(TAG, "Denied file chooser request from untrusted or unauthenticated state")
+                        filePathCallback?.onReceiveValue(null)
+                        return true
+                    }
+
+                    pendingFileChooserCallback?.onReceiveValue(null)
+                    pendingFileChooserCallback = filePathCallback
+
+                    val baseIntent = fileChooserParams?.createIntent()
+                        ?: Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        baseIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    if (baseIntent.type.isNullOrBlank()) {
+                        baseIntent.type = "image/*"
+                    }
+
+                    return try {
+                        val chooser = Intent.createChooser(baseIntent, fileChooserParams?.title)
+                        fileChooserLauncher.launch(chooser)
+                        true
+                    } catch (_: ActivityNotFoundException) {
+                        pendingFileChooserCallback?.onReceiveValue(null)
+                        pendingFileChooserCallback = null
+                        true
+                    } catch (_: SecurityException) {
+                        pendingFileChooserCallback?.onReceiveValue(null)
+                        pendingFileChooserCallback = null
+                        true
                     }
                 }
             }
@@ -820,6 +898,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun executeLogoutAndShowSetup(message: String?) {
+        pendingFileChooserCallback?.onReceiveValue(null)
+        pendingFileChooserCallback = null
         val origin = configStore.serverOrigin
         val cookie = configStore.sessionCookieValue
         if (origin.isNotEmpty() && cookie.isNotEmpty()) {
