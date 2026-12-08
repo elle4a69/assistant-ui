@@ -287,11 +287,15 @@ def get_business_variable_values() -> Dict[str, str]:
         raw_vals["booking_url"] = website_val
 
     if not os.path.exists(path) and not raw_vals:
+        default_public_url = (
+            os.getenv("PUBLIC_APP_URL", "https://tori.passistant.biz").strip().rstrip("/")
+            or "https://tori.passistant.biz"
+        ) + "/"
         fallbacks = {
             "provider_name": "Tori",
             "suburb": "Melbourne",
-            "website": "https://assistant-ui-hub.fly.dev/",
-            "booking_url": "https://assistant-ui-hub.fly.dev/",
+            "website": default_public_url,
+            "booking_url": default_public_url,
         }
         for k, v in fallbacks.items():
             if k not in raw_vals:

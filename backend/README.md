@@ -21,7 +21,7 @@ The `backend/` package implements the FastAPI composition root, SQLite persisten
 
 - **Runtime**: Python `3.11+` with FastAPI, SQLAlchemy, Pydantic v2, `requests`, `pillow`, and `zoneinfo` (`Australia/Hobart` business timezone).
 - **Environment Variables** (documented in `backend/.env.example`):
-  - `PORT` (default `8025`), `APP_USERNAME` (default `admin`), `APP_PASSWORD` (required before `employeeEnabled` can be turned on), `PUBLIC_APP_URL` (default `http://localhost:5190` in local dev).
+  - `PORT` (default `8025`), `APP_USERNAME` (default `admin`), `APP_PASSWORD` (required before `employeeEnabled` can be turned on), `PUBLIC_APP_URL` (`https://tori.passistant.biz` in `fly.toml`; arrival links prefer `PUBLIC_APP_URL` before request `base_url`, `https://{FLY_APP_NAME}.fly.dev`, or `http://localhost:5190` in local dev).
   - `ANDROID_SMS_GATEWAY_URL`, `ANDROID_SMS_GATEWAY_USER`, `ANDROID_SMS_GATEWAY_PASSWORD`, `ANDROID_SMS_GATEWAY_SIM_NUMBER`, `ANDROID_SMS_GATEWAY_WEBHOOK_SECRET` (primary `android-sms-gateway` settings, with read-only seed fallback from `ANDROID_GATEWAY_WAKEUP_*`).
   - `ANDROID_GATEWAY_TOKEN` (optional Bearer authorization token for relay doorbell wake-up and heartbeat pings to `sms-gateway-hub`).
   - `MOBILEMESSAGE_USERNAME`, `MOBILEMESSAGE_PASSWORD`, `MOBILEMESSAGE_SENDER` (optional MobileMessage Australia credentials).

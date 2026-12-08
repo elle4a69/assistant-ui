@@ -816,12 +816,14 @@ def _require_arrival_client(
 
 
 def _arrival_public_link(invite_token: str, base_url: Optional[str] = None) -> str:
-    if base_url:
+    configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
+    if configured:
+        origin = configured
+    elif base_url:
         origin = base_url.rstrip("/")
     else:
-        configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
         fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
-        origin = configured or (f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190")
+        origin = f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190"
     return f"{origin}/a/{invite_token}"
 
 

@@ -6339,18 +6339,28 @@ def _agent_websocket_origin_allowed(websocket: WebSocket) -> bool:
     parsed_origin = urlparse(origin)
     if parsed_origin.scheme not in {"http", "https"} or not parsed_origin.netloc:
         return False
-    public_url = urlparse(os.getenv("PUBLIC_APP_URL", "").strip())
-    if public_url.scheme in {"http", "https"} and public_url.netloc:
-        expected_scheme = public_url.scheme.casefold()
-        expected_host = public_url.netloc.casefold()
-    else:
-        request_scheme = websocket.url.scheme.casefold()
-        expected_scheme = "https" if request_scheme == "wss" else "http"
-        expected_host = websocket.headers.get("host", "").split(",", 1)[0].strip().casefold()
+    origin_pair = (parsed_origin.scheme.casefold(), parsed_origin.netloc.casefold())
+
+    allowed_pairs: set[tuple[str, str]] = set()
+    public_app_url = os.getenv("PUBLIC_APP_URL", "").strip()
+    if public_app_url:
+        public_url = urlparse(public_app_url)
+        if public_url.scheme in {"http", "https"} and public_url.netloc:
+            allowed_pairs.add((public_url.scheme.casefold(), public_url.netloc.casefold()))
+
+    fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
+    if fly_app_name:
+        allowed_pairs.add(("https", f"{fly_app_name.casefold()}.fly.dev"))
+
+    if allowed_pairs:
+        return origin_pair in allowed_pairs
+
+    request_scheme = websocket.url.scheme.casefold()
+    expected_scheme = "https" if request_scheme == "wss" else "http"
+    expected_host = websocket.headers.get("host", "").split(",", 1)[0].strip().casefold()
     return (
         bool(expected_host)
-        and parsed_origin.scheme.casefold() == expected_scheme
-        and parsed_origin.netloc.casefold() == expected_host
+        and origin_pair == (expected_scheme, expected_host)
     )
 
 

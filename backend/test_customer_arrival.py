@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from services.arrival_service import _arrival_public_link
 from main import (
     Base,
     Message,
@@ -183,3 +184,20 @@ def test_arrival_hard_stop_expires_after_two_hours():
 
     assert customer_arrival_has_been_recorded(db, thread.id) is False
     db.close()
+
+
+def test_arrival_public_link_prefers_public_app_url_and_falls_back(monkeypatch):
+    monkeypatch.setenv("PUBLIC_APP_URL", "https://tori.passistant.biz/")
+    monkeypatch.setenv("FLY_APP_NAME", "assistant-ui-hub")
+    assert _arrival_public_link("tok-1", base_url="https://internal.example/") == (
+        "https://tori.passistant.biz/a/tok-1"
+    )
+
+    monkeypatch.delenv("PUBLIC_APP_URL", raising=False)
+    assert _arrival_public_link("tok-2", base_url="https://internal.example/") == (
+        "https://internal.example/a/tok-2"
+    )
+    assert _arrival_public_link("tok-3") == "https://assistant-ui-hub.fly.dev/a/tok-3"
+
+    monkeypatch.delenv("FLY_APP_NAME", raising=False)
+    assert _arrival_public_link("tok-4") == "http://localhost:5190/a/tok-4"

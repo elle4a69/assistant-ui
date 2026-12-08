@@ -1203,6 +1203,38 @@ def test_step_cap_finishes_without_an_infinite_loop(isolated_agent_database, mon
     assert frames[-1]["status"] == "step_limit"
     assert frames[-1]["steps"] == 2
 
+def test_websocket_allows_public_app_url_and_fly_app_origin_while_rejecting_attacker(
+    isolated_agent_database,
+    monkeypatch,
+):
+    monkeypatch.setenv("PUBLIC_APP_URL", "https://tori.passistant.biz")
+    monkeypatch.setenv("FLY_APP_NAME", "assistant-ui-hub")
+    monkeypatch.setattr(main, "openai_client", FakeOpenAIClient([
+        AgentStep(thought="Done.", action="complete", arguments='{"summary":"Done."}'),
+    ]))
+    client = authenticated_client()
+
+    with client.websocket_connect(
+        "/ws/agent",
+        headers={"origin": "https://tori.passistant.biz"},
+    ) as socket:
+        assert socket.receive_json()["type"] == "ready"
+
+    with client.websocket_connect(
+        "/ws/agent",
+        headers={"origin": "https://assistant-ui-hub.fly.dev"},
+    ) as socket:
+        assert socket.receive_json()["type"] == "ready"
+
+    with pytest.raises(WebSocketDisconnect) as rejected:
+        with client.websocket_connect(
+            "/ws/agent",
+            headers={"origin": "https://attacker.example"},
+        ):
+            pass
+    assert rejected.value.code == 4403
+
+
 def test_step_limit_defaults_to_200_and_caps_configuration(monkeypatch):
     monkeypatch.delenv("OPS_AGENT_MAX_STEPS", raising=False)
     assert main.agent_console_max_steps() == 200
