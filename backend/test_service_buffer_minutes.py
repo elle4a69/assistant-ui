@@ -517,3 +517,97 @@ def test_manual_and_conversational_bookings_persist_buffer_minutes(tmp_path, mon
         assert ev.amount == 180
     finally:
         db.close()
+
+
+def test_bookings_get_and_put_return_buffer_minutes(monkeypatch):
+    SessionFactory = _make_in_memory_db()
+    db = SessionFactory()
+    try:
+        # 1) SQLite-only booking with buffer_minutes=15
+        db.add(
+            CalendarEvent(
+                id="sqlite-only-buf",
+                summary="Alice - Buffered Massage",
+                customer_phone="+61412345678",
+                sms_account_key="primary",
+                start_time=datetime(2030, 1, 7, 10, 0),
+                end_time=datetime(2030, 1, 7, 11, 0),
+                status="scheduled",
+                buffer_minutes=15,
+                amount=150,
+            )
+        )
+        # 2) Google Calendar + SQLite merged booking with buffer_minutes=25
+        db.add(
+            CalendarEvent(
+                id="gcal-merged-buf",
+                summary="Bob - Deep Tissue",
+                customer_phone="+61412345679",
+                sms_account_key="primary",
+                start_time=datetime(2030, 1, 7, 12, 0),
+                end_time=datetime(2030, 1, 7, 13, 0),
+                status="scheduled",
+                buffer_minutes=25,
+                amount=200,
+            )
+        )
+        db.commit()
+
+        svc = GoogleCalendarService(SessionFactory, CalendarEvent)
+        monkeypatch.setattr(svc, "_get_service", lambda: object())
+        monkeypatch.setattr(
+            svc,
+            "list_bookings_events",
+            lambda include_past=False: [
+                {
+                    "id": "gcal-merged-buf",
+                    "summary": "Bob - Deep Tissue",
+                    "description": "Customer phone: +61412345679",
+                    "start": {"dateTime": datetime(2030, 1, 7, 12, 0, tzinfo=TZ).isoformat()},
+                    "end": {"dateTime": datetime(2030, 1, 7, 13, 0, tzinfo=TZ).isoformat()},
+                },
+                {
+                    "id": "gcal-only-nobuf",
+                    "summary": "Charlie - Quick Consult",
+                    "description": "Customer phone: +61412345680",
+                    "start": {"dateTime": datetime(2030, 1, 7, 14, 0, tzinfo=TZ).isoformat()},
+                    "end": {"dateTime": datetime(2030, 1, 7, 14, 30, tzinfo=TZ).isoformat()},
+                },
+            ],
+        )
+        monkeypatch.setattr(svc, "invalidate_bookings_cache", lambda: None)
+        monkeypatch.setattr(svc, "patch_booking_event", lambda *_a, **_kw: None)
+        monkeypatch.setattr(booking_routes, "publish_employee_event", lambda **_kw: None)
+        monkeypatch.setattr(booking_routes, "_queue_booking_notification", lambda *_a, **_kw: None)
+        _patch_booking_env(monkeypatch, svc, datetime(2030, 1, 7, 8, 0, tzinfo=TZ))
+
+        # Admin role
+        admin_req = SimpleNamespace(state=SimpleNamespace(auth_role="admin"))
+        admin_rows = booking_routes.get_bookings(request=admin_req, db=db, include_past=True)
+        by_id_admin = {row["id"]: row for row in admin_rows}
+        assert by_id_admin["sqlite-only-buf"]["bufferMinutes"] == 15
+        assert by_id_admin["gcal-merged-buf"]["bufferMinutes"] == 25
+        assert by_id_admin["gcal-only-nobuf"]["bufferMinutes"] == 0
+        assert by_id_admin["sqlite-only-buf"]["customerPhone"] == "+61412345678"
+
+        # Employee role (PII stripped, bufferMinutes preserved)
+        emp_req = SimpleNamespace(state=SimpleNamespace(auth_role="employee"))
+        emp_rows = booking_routes.get_bookings(request=emp_req, db=db, include_past=True)
+        by_id_emp = {row["id"]: row for row in emp_rows}
+        assert by_id_emp["sqlite-only-buf"]["bufferMinutes"] == 15
+        assert by_id_emp["gcal-merged-buf"]["bufferMinutes"] == 25
+        assert by_id_emp["gcal-only-nobuf"]["bufferMinutes"] == 0
+        assert by_id_emp["sqlite-only-buf"]["customerPhone"] is None
+
+        # PUT /api/calendar/bookings/{booking_id}
+        updated = booking_routes.update_booking_endpoint(
+            booking_id="sqlite-only-buf",
+            payload=booking_routes.UpdateBookingInput(notes="Updated note"),
+            db=db,
+            background_tasks=SimpleNamespace(add_task=lambda *_a, **_kw: None),
+        )
+        assert updated["id"] == "sqlite-only-buf"
+        assert updated["bufferMinutes"] == 15
+        assert updated["notes"] == "Updated note"
+    finally:
+        db.close()

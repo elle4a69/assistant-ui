@@ -778,3 +778,19 @@ test('sendAdminArrivalMessage returns voiceGuardUntil and slot 3 quick reply tri
   assert.match(providerSrc, /const result = await sendAdminArrivalMessage\(selected\.id,\s*preset\.message,\s*\{\s*quickReplySlot:\s*preset\.slot\s*\}\);/);
   assert.match(providerSrc, /if \(preset\.slot === 3\) \{\s*getEmployeeNativeBridge\(\)\?\.refreshVoiceTrigger\?\.\(result\?\.voiceGuardUntil \?\? null\);\s*\}/);
 });
+
+test('BookingsView renders clamped post-booking buffer blackout blocks and bufferMinutes contract', async () => {
+  const [apiSrc, bookingsSrc] = await Promise.all([
+    readFile(new URL('../src/api.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/BookingsView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(apiSrc, /export interface CalendarBooking[\s\S]*?bufferMinutes\?:\s*number\s*(?:\|\s*null)?;/);
+  assert.match(bookingsSrc, /const bufferMins = booking\.bufferMinutes \?\? 0;/);
+  assert.match(bookingsSrc, /const bufferStartPx = Math\.max\(0,\s*minutesToPx\(endMins\)\);/);
+  assert.match(bookingsSrc, /const bufferEndPx = Math\.min\(totalGridHeight,\s*minutesToPx\(endMins \+ bufferMins\)\);/);
+  assert.match(bookingsSrc, /const bufferHeightPx = bufferEndPx - bufferStartPx;/);
+  assert.match(bookingsSrc, /data-testid=\{`booking-buffer-block-\$\{booking\.id\}`\}/);
+  assert.match(bookingsSrc, /booking\.status !== 'cancelled' && bufferMins > 0 && bufferHeightPx > 0/);
+  assert.match(bookingsSrc, /\+\{booking\.bufferMinutes\}m buffer/);
+});

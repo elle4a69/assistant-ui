@@ -215,6 +215,7 @@ def get_bookings(
                     "notes": desc,
                     "providerName": provider_name,
                     "amount": amount,
+                    "bufferMinutes": 0,
                 })
         except Exception as ex:
             print(f"Error listing Google Calendar events: {ex}")
@@ -244,6 +245,7 @@ def get_bookings(
             provider_name, amount = financial_details(de.summary, de.sms_account_key, de.amount)
             existing_result["providerName"] = provider_name
             existing_result["amount"] = amount
+            existing_result["bufferMinutes"] = max(0, int(getattr(de, "buffer_minutes", 0) or 0))
         else:
             provider_name, amount = financial_details(de.summary, de.sms_account_key, de.amount)
             new_item = {
@@ -258,6 +260,7 @@ def get_bookings(
                 "notes": getattr(de, "notes", "") or "",
                 "providerName": provider_name,
                 "amount": amount,
+                "bufferMinutes": max(0, int(getattr(de, "buffer_minutes", 0) or 0)),
             }
             results.append(new_item)
             results_by_id.setdefault(de.id, new_item)
@@ -428,6 +431,7 @@ def update_booking_endpoint(
         "notes": getattr(booking, "notes", "") or "",
         "providerName": _booking_reminder_parts(booking.summary, booking.sms_account_key)[2],
         "amount": booking.amount,
+        "bufferMinutes": max(0, int(getattr(booking, "buffer_minutes", 0) or 0)),
     }
 
 

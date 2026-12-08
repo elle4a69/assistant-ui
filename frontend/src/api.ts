@@ -366,6 +366,7 @@ export interface CalendarBooking {
   notes?: string;
   providerName?: string | null;
   amount?: number | null;
+  bufferMinutes?: number;
 }
 
 

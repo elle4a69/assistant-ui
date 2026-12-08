@@ -1,5 +1,5 @@
 import AvailabilityScheduleView from './AvailabilityScheduleView';
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   listBookings,
   updateBooking,
@@ -1061,11 +1061,15 @@ export default function BookingsView({
                 }
 
                 const topPx = Math.max(0, minutesToPx(startMins));
-                const heightPx = Math.max(minutesToPx(Math.max(endMins - startMins, 0)), 18);
+                const heightPx = Math.max(minutesToPx(Math.max(endMins - startMins, 0)), 18);
+                const bufferMins = booking.bufferMinutes ?? 0;
+                const bufferStartPx = Math.max(0, minutesToPx(endMins));
+                const bufferEndPx = Math.min(totalGridHeight, minutesToPx(endMins + bufferMins));
+                const bufferHeightPx = bufferEndPx - bufferStartPx;
 
                 return (
+                  <Fragment key={booking.id}>
                   <BookingCard
-                    key={booking.id}
                     booking={booking}
                     isEmployee={isEmployee}
                     isInArrivalWindow={isBookingInArrivalWindow(booking)}
@@ -1085,6 +1089,16 @@ export default function BookingsView({
                     onOpenArrivalShortcut={openBookingArrivalShortcut}
                     openingBookingId={openingBookingId}
                   />
+                  {booking.status !== 'cancelled' && bufferMins > 0 && bufferHeightPx > 0 && (
+                    <div
+                      data-testid={`booking-buffer-block-${booking.id}`}
+                      className="pointer-events-none absolute left-1 right-1 z-[5] flex items-center justify-center overflow-hidden rounded-b-lg border border-dashed border-slate-300 bg-slate-200/80 px-2 text-[10px] font-bold text-slate-600"
+                      style={{ top: bufferStartPx, height: bufferHeightPx }}
+                    >
+                      {bufferHeightPx >= 16 ? `Buffer (${bufferMins}m)` : null}
+                    </div>
+                  )}
+                  </Fragment>
                 );
               })}
 
@@ -1133,6 +1147,14 @@ export default function BookingsView({
                             <Clock className="w-3.5 h-3.5 text-slate-400" />
                             {formatTime(dateObj)}–{formatTime(endObj)} · {durationMins}m
                           </span>
+                          {booking.status !== 'cancelled' && (booking.bufferMinutes ?? 0) > 0 && (
+                            <span
+                              data-testid={`booking-buffer-badge-${booking.id}`}
+                              className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600"
+                            >
+                              +{booking.bufferMinutes}m buffer
+                            </span>
+                          )}
                           {typeof booking.amount === 'number' && (
                             <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-black text-emerald-700">
                               ${booking.amount.toLocaleString('en-AU')}
@@ -1181,6 +1203,14 @@ export default function BookingsView({
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
                           {dateObj.toLocaleDateString('en-AU', { timeZone: BUSINESS_TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short' })} · {formatTime(dateObj)}–{formatTime(endObj)}
                         </span>
+                        {booking.status !== 'cancelled' && (booking.bufferMinutes ?? 0) > 0 && (
+                          <span
+                            data-testid={`booking-buffer-badge-${booking.id}`}
+                            className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600"
+                          >
+                            +{booking.bufferMinutes}m buffer
+                          </span>
+                        )}
                         <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
                           {typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : 'Amount unavailable'}
                         </span>
