@@ -12,18 +12,26 @@ import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 class FullScreenAlertActivity : AppCompatActivity() {
 
     private var currentEnvelope: DeclarativeAlertEnvelope? = null
+
+    private val backPressedCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            // Back-button dismissal is disabled when message reply is required.
+        }
+    }
 
     private val dismissReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -36,6 +44,8 @@ class FullScreenAlertActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         configureLockscreenWake()
         super.onCreate(savedInstanceState)
+
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         ContextCompat.registerReceiver(
             this,
@@ -92,6 +102,9 @@ class FullScreenAlertActivity : AppCompatActivity() {
             return
         }
         currentEnvelope = parsed
+
+        val requiresMessage = parsed.alertMode == "require_message" || !parsed.allowAck
+        backPressedCallback.isEnabled = requiresMessage
 
         val isIncomingCall = parsed.category == "incoming_call"
         val accentColor = if (isIncomingCall) Color.parseColor("#0284C7") else Color.parseColor("#DC2626")
@@ -183,7 +196,11 @@ class FullScreenAlertActivity : AppCompatActivity() {
         )
 
         val primaryBtn = Button(this).apply {
-            text = if (isIncomingCall) "Answer / Open Call" else "Acknowledge & Open"
+            text = when {
+                requiresMessage -> "Open & Message Client"
+                isIncomingCall -> "Answer / Open Call"
+                else -> "Acknowledge & Open"
+            }
             isAllCaps = false
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -195,7 +212,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
                 setColor(Color.parseColor("#0D9488"))
             }
             setOnClickListener {
-                acknowledgeAndNavigate(parsed)
+                acknowledgeAndNavigate(parsed, acknowledge = !requiresMessage)
             }
         }
         container.addView(
@@ -208,6 +225,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
 
         val silenceOnlyBtn = Button(this).apply {
             text = "Acknowledge & Silence Only"
+            visibility = if (requiresMessage) View.GONE else View.VISIBLE
             isAllCaps = false
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -235,8 +253,13 @@ class FullScreenAlertActivity : AppCompatActivity() {
         setContentView(scroll)
     }
 
-    private fun acknowledgeAndNavigate(envelope: DeclarativeAlertEnvelope) {
-        AlarmEngine.getInstance(this).acknowledgeAlert(envelope, postAckEndpoint = true)
+    private fun acknowledgeAndNavigate(
+        envelope: DeclarativeAlertEnvelope,
+        acknowledge: Boolean = true
+    ) {
+        if (acknowledge) {
+            AlarmEngine.getInstance(this).acknowledgeAlert(envelope, postAckEndpoint = true)
+        }
 
         val openMain = {
             val mainIntent = Intent(this, MainActivity::class.java).apply {

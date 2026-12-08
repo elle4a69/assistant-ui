@@ -424,6 +424,9 @@ def activate_arrival(
         ArrivalSession.acknowledged_at: None,
         ArrivalSession.last_alert_at: now,
         ArrivalSession.next_alert_at: next_alert_at,
+        ArrivalSession.followup_alert_at: None,
+        ArrivalSession.followup_reason: None,
+        ArrivalSession.followup_alert_active: False,
         ArrivalSession.alert_count: 1,
     }, synchronize_session=False)
     if updated != 1:
@@ -749,6 +752,9 @@ def reschedule_arrival_booking(
         session.acknowledged_at = None
         session.last_alert_at = None
         session.next_alert_at = None
+        session.followup_alert_at = None
+        session.followup_reason = None
+        session.followup_alert_active = False
         session.expires_at = min(
             max(new_end_utc + timedelta(hours=6), now_utc + timedelta(hours=1)),
             now_utc + timedelta(days=30),
@@ -953,6 +959,9 @@ def cancel_arrival_booking(
         session.status = "closed"
         session.closed_at = now_utc
         session.next_alert_at = None
+        session.followup_alert_at = None
+        session.followup_reason = None
+        session.followup_alert_active = False
         session.last_activity_at = now_utc
         session.client_last_seen_at = now_utc
         closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now_utc)
@@ -1257,28 +1266,77 @@ def acknowledge_admin_arrival_session(
         raise HTTPException(status_code=409, detail="This customer has not checked in.")
 
     if session.acknowledged_at is None:
-        session.acknowledged_at = now
-        session.next_alert_at = None
-        session.last_activity_at = now
-        if session.thread_id:
-            ack_event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"customer-arrival-acknowledged:{session.id}"))
-            existing_ev = db.query(ThreadEvent.id).filter(ThreadEvent.id == ack_event_id).first()
-            if not existing_ev:
-                db.add(ThreadEvent(
-                    id=ack_event_id,
-                    thread_id=session.thread_id,
-                    type="customer-arrival-acknowledged",
-                    agent_id="provider",
-                    meta=json.dumps({
-                        "arrival_session_id": session.id,
-                        "arrival_event_id": session.arrival_event_id,
-                    }),
-                    at=now,
-                ))
-        db.commit()
+        customer_phone = _resolve_session_customer_phone(db, session)
+        if not customer_phone:
+            raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for this booking.")
+
+        booking = _arrival_booking(db, session.booking_id)
+        account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+        ms = _dyn("mobilemessage_service", mobilemessage_service)
+        ack_text = "Sit tight be with you shortly"
+        ack_key = f"arrival-ack:{session.id}"
+
+        with OUTBOUND_SMS_SEND_LOCK:
+            dispatch_result = ms.send_sms(
+                customer_phone,
+                ack_text,
+                idempotency_key=ack_key,
+                account_key=account_key,
+            )
+            failure = ms.delivery_error(dispatch_result)
+            if failure:
+                db.rollback()
+                safe_detail = redact_phone_numbers(failure)[:400]
+                raise HTTPException(status_code=502, detail=f"SMS delivery failed: {safe_detail}")
+
+            db.add(ArrivalChatMessage(
+                id=str(uuid.uuid4()),
+                session_id=session.id,
+                sender="provider",
+                text=ack_text,
+                created_at=now,
+            ))
+            if session.thread_id:
+                thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+                if thread:
+                    outbound_msg = Message(
+                        id=str(uuid.uuid4()),
+                        thread_id=thread.id,
+                        role="agent",
+                        text=ack_text,
+                        provider_message_id=ack_key,
+                        at=now,
+                    )
+                    ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                    db.add(outbound_msg)
+                    thread.unread_count = 0
+                    thread.updated_at = now
+
+                ack_event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"customer-arrival-acknowledged:{session.id}"))
+                existing_ev = db.query(ThreadEvent.id).filter(ThreadEvent.id == ack_event_id).first()
+                if not existing_ev:
+                    db.add(ThreadEvent(
+                        id=ack_event_id,
+                        thread_id=session.thread_id,
+                        type="customer-arrival-acknowledged",
+                        agent_id="provider",
+                        meta=json.dumps({
+                            "arrival_session_id": session.id,
+                            "arrival_event_id": session.arrival_event_id,
+                        }),
+                        at=now,
+                    ))
+
+            session.acknowledged_at = now
+            session.next_alert_at = None
+            session.followup_alert_at = now + timedelta(minutes=2)
+            session.followup_reason = "no_reply_after_ack"
+            session.followup_alert_active = False
+            session.last_activity_at = now
+            db.commit()
         background_tasks.add_task(send_arrival_clear_notifications, session.id)
-    else:
-        emit_arrival_silence_event(session.id, session.booking_id)
+    elif not session.followup_alert_active:
+        background_tasks.add_task(send_arrival_clear_notifications, session.id)
 
     return {
         "status": "acknowledged",
@@ -1292,6 +1350,7 @@ def send_admin_arrival_message(
     session_id: str,
     payload: ProviderArrivalMessageInput,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """Send provider arrival reply via fail-closed outbound SMS/MMS before persisting ArrivalChatMessage."""
@@ -1394,8 +1453,37 @@ def send_admin_arrival_message(
                 if session.expires_at
                 else fifteen_min_cap
             )
+        if session.acknowledged_at is None:
+            session.acknowledged_at = now
+            session.next_alert_at = None
+            if session.thread_id:
+                ack_event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"customer-arrival-acknowledged:{session.id}"))
+                existing_ev = db.query(ThreadEvent.id).filter(ThreadEvent.id == ack_event_id).first()
+                if not existing_ev:
+                    db.add(ThreadEvent(
+                        id=ack_event_id,
+                        thread_id=session.thread_id,
+                        type="customer-arrival-acknowledged",
+                        agent_id="provider",
+                        meta=json.dumps({
+                            "arrival_session_id": session.id,
+                            "arrival_event_id": session.arrival_event_id,
+                        }),
+                        at=now,
+                    ))
+        if payload.quickReplySlot == 0:
+            session.followup_alert_active = False
+            session.followup_alert_at = now + timedelta(minutes=6)
+            session.followup_reason = "five_min_followup"
+        else:
+            session.followup_alert_active = False
+            session.followup_alert_at = None
+            session.followup_reason = None
         session.last_activity_at = now
         db.commit()
+
+    emit_arrival_silence_event(session.id, session.booking_id)
+    background_tasks.add_task(send_arrival_clear_notifications, session.id)
 
     return {
         "message": _arrival_messages(db, session.id, scrub_phones=(viewer == "employee"))[-1]
@@ -1414,6 +1502,9 @@ def close_arrival_session(session_id: str, request: Request, db: Session = Depen
         session.status = "closed"
         session.closed_at = now
         session.next_alert_at = None
+        session.followup_alert_at = None
+        session.followup_reason = None
+        session.followup_alert_active = False
         session.last_activity_at = now
         closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now)
         db.commit()

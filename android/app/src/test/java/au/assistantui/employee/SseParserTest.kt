@@ -1,6 +1,7 @@
 package au.assistantui.employee
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,5 +88,29 @@ class SseParserTest {
         assertEquals(AlertBehavior.BURST, bookingAlert.behavior)
         assertEquals(3, bookingAlert.burstCount)
         assertEquals("/bookings", bookingAlert.deepLinkPath)
+    }
+
+    @Test
+    fun decodesAndRoundTripsAlertModeAndAllowAck() {
+        val msg = SseDispatch.Message(
+            id = 90L,
+            rawId = "90",
+            event = "arrival_repeat",
+            data = """{"alertId":"followup:1","alertMode":"require_message","title":"You must message the client","deepLinkPath":"/bookings?chat=1"}"""
+        )
+        val actions = EmployeeEventDecoder.decode(msg)
+        val alert = (actions.single() as ServerSseAction.Alert).envelope
+        assertEquals("require_message", alert.alertMode)
+        assertFalse(alert.allowAck)
+
+        val roundTripped = DeclarativeAlertEnvelope.fromJsonString(alert.toJsonString())
+        assertEquals("require_message", roundTripped.alertMode)
+        assertFalse(roundTripped.allowAck)
+
+        val explicitAllow = DeclarativeAlertEnvelope.fromJsonString(
+            """{"alertId":"followup:2","behavior":"continuous_until_ack","alertMode":"require_message","allowAck":true}"""
+        )
+        assertEquals("require_message", explicitAllow.alertMode)
+        assertTrue(explicitAllow.allowAck)
     }
 }

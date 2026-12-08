@@ -25,6 +25,8 @@ function arrival(overrides = {}) {
     activatedAt: '2026-08-24T02:00:00Z',
     acknowledgedAt: null,
     lastAlertAt: '2026-08-24T02:00:00Z',
+    followupAlertActive: false,
+    followupReason: null,
     ...overrides,
   };
 }
@@ -69,4 +71,47 @@ test('simultaneous arrivals stay queued and acknowledgement advances to the next
   const acknowledgedFirst = { ...first, acknowledgedAt: '2026-08-24T02:00:20Z' };
   const advanced = alarm.mergeArrivalAlertQueue(queued, [acknowledgedFirst, second], []);
   assert.deepEqual(advanced.map(item => item.id), ['arrival-two']);
+});
+
+test('getArrivalSoundEnabled always returns true even when localStorage alarm setting is false', async () => {
+  const alarm = await loadAlarmModule();
+  assert.equal(alarm.getArrivalSoundEnabled(), true);
+  alarm.setArrivalSoundEnabled(false);
+  assert.equal(alarm.getArrivalSoundEnabled(), true);
+});
+
+test('processArrivalSessionSnapshot triggers for employee sessions without threadId and handles followupAlertActive', async () => {
+  const alarm = await loadAlarmModule();
+  const employeeArrival = arrival({
+    id: 'emp-arrival-1',
+    threadId: null,
+    smsAccountKey: null,
+  });
+  const due = alarm.processArrivalSessionSnapshot([employeeArrival]);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].id, 'emp-arrival-1');
+  assert.equal(due[0].followupAlertActive, false);
+  assert.equal(due[0].followupReason, null);
+
+  const acknowledged = { ...employeeArrival, acknowledgedAt: '2026-08-24T02:00:30Z' };
+  assert.deepEqual(alarm.processArrivalSessionSnapshot([acknowledged]), []);
+
+  const followup = {
+    ...acknowledged,
+    followupAlertActive: true,
+    followupReason: 'Client arrived 2m ago without a reply.',
+    followupAlertAt: '2026-08-24T02:02:00Z',
+  };
+  const followupDue = alarm.processArrivalSessionSnapshot([followup]);
+  assert.equal(followupDue.length, 1);
+  assert.equal(followupDue[0].followupAlertActive, true);
+  assert.equal(followupDue[0].followupReason, 'Client arrived 2m ago without a reply.');
+
+  // Queue retains acknowledged session while followupAlertActive is true, and drops it once cleared
+  const queued = alarm.mergeArrivalAlertQueue([], [followup], followupDue);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].followupAlertActive, true);
+
+  const cleared = { ...followup, followupAlertActive: false, followupReason: null };
+  assert.deepEqual(alarm.mergeArrivalAlertQueue(queued, [cleared], []), []);
 });

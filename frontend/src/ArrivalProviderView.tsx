@@ -2,7 +2,6 @@ import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback,
 import {
   AlertCircle,
   Bell,
-  BellOff,
   CheckCircle2,
   Clock3,
   DoorOpen,
@@ -41,9 +40,6 @@ import {
 } from './api';
 import {
   dismissArrivalPushNotification,
-  getArrivalSoundEnabled,
-  playAirRaidSiren,
-  setArrivalSoundEnabled,
   stopIncomingAlarm,
 } from './incomingMessageAlarm';
 import PwaControls from './PwaControls';
@@ -137,7 +133,6 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const [sending, setSending] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
   const [error, setError] = useState('');
-  const [soundEnabled, setSoundEnabled] = useState(getArrivalSoundEnabled);
 
   const [beforeMins, setBeforeMins] = useState(30);
   const [afterMins, setAfterMins] = useState(30);
@@ -317,6 +312,18 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setVoiceCallActive(voiceCall.phase !== 'idle');
   }, [voiceCall.phase]);
 
+  const prevSelectedFollowupRef = useRef<{ id: string | null; active: boolean }>({ id: null, active: false });
+
+  useEffect(() => {
+    const currentId = selected?.id ?? null;
+    const isFollowupActive = Boolean(selected?.followupAlertActive);
+    const prev = prevSelectedFollowupRef.current;
+    if (prev.id === currentId && prev.active && !isFollowupActive) {
+      stopIncomingAlarm();
+    }
+    prevSelectedFollowupRef.current = { id: currentId, active: isFollowupActive };
+  }, [selected?.id, selected?.followupAlertActive]);
+
   const handleAcknowledge = async () => {
     if (!selected || acknowledging) return;
     setAcknowledging(true);
@@ -342,11 +349,8 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     try {
       await sendAdminArrivalMessage(selected.id, message);
       setText('');
-      if (!selected.acknowledgedAt) {
-        await acknowledgeArrivalSession(selected.id);
-        stopIncomingAlarm();
-        void dismissArrivalPushNotification(selected.id);
-      }
+      stopIncomingAlarm();
+      void dismissArrivalPushNotification(selected.id);
       await Promise.all([refresh(), refreshSelected()]);
     } catch (err) {
       // Fail-closed: surface 502 SMS gateway failures clearly and preserve unsent text
@@ -362,11 +366,8 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     setError('');
     try {
       await sendAdminArrivalMessage(selected.id, preset.message, { quickReplySlot: preset.slot });
-      if (!selected.acknowledgedAt) {
-        await acknowledgeArrivalSession(selected.id);
-        stopIncomingAlarm();
-        void dismissArrivalPushNotification(selected.id);
-      }
+      stopIncomingAlarm();
+      void dismissArrivalPushNotification(selected.id);
       await Promise.all([refresh(), refreshSelected()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Message failed to send.');
@@ -522,19 +523,6 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     }
   };
 
-  const toggleSound = async () => {
-    const next = !soundEnabled;
-    setSoundEnabled(next);
-    setArrivalSoundEnabled(next);
-    if (next) {
-      try {
-        await playAirRaidSiren(undefined, 3500);
-      } catch {
-        setError('Your browser blocked sound. Tap Enable siren again.');
-      }
-    }
-  };
-
   const selectSession = (id: string | null) => {
     userClearedSelectionRef.current = (id === null);
     setSelectedId(id);
@@ -563,16 +551,13 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {!isEmployee && <PwaControls onError={setError} />}
-          <button
-            type="button"
-            onClick={() => void toggleSound()}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold sm:flex-none ${
-              soundEnabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500'
-            }`}
+          <span
+            data-testid="arrival-siren-always-on"
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 sm:flex-none"
           >
-            {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
-            {soundEnabled ? 'Siren on' : 'Enable siren'}
-          </button>
+            <Bell className="h-4 w-4" />
+            Siren always on
+          </span>
           <button
             type="button"
             onClick={() => {

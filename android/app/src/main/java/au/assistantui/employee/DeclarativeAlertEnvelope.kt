@@ -33,7 +33,9 @@ data class DeclarativeAlertEnvelope(
     val bodyLines: List<String> = emptyList(),
     val ackEndpoint: String? = null,
     val deepLinkPath: String = "/bookings",
-    val targetAlertId: String? = null
+    val targetAlertId: String? = null,
+    val alertMode: String? = null,
+    val allowAck: Boolean = true
 ) {
     fun toJsonString(): String {
         val obj = JSONObject()
@@ -51,6 +53,8 @@ data class DeclarativeAlertEnvelope(
         if (!ackEndpoint.isNullOrBlank()) obj.put("ackEndpoint", ackEndpoint)
         obj.put("deepLinkPath", deepLinkPath)
         if (!targetAlertId.isNullOrBlank()) obj.put("targetAlertId", targetAlertId)
+        if (!alertMode.isNullOrBlank()) obj.put("alertMode", alertMode)
+        obj.put("allowAck", allowAck)
         return obj.toString()
     }
 
@@ -76,6 +80,12 @@ data class DeclarativeAlertEnvelope(
             val rawDeepLink = obj.optString("deepLinkPath", "/bookings").trim()
             val safeDeepLink = if (rawDeepLink.startsWith("/")) rawDeepLink else "/bookings"
             val rawAck = obj.optString("ackEndpoint", "").trim().takeIf { it.startsWith("/") }
+            val alertMode = obj.optString("alertMode", "").trim().ifEmpty { null }
+            val allowAck = if (obj.has("allowAck") && !obj.isNull("allowAck")) {
+                obj.optBoolean("allowAck", alertMode != "require_message")
+            } else {
+                alertMode != "require_message"
+            }
             return DeclarativeAlertEnvelope(
                 alertId = alertId.ifEmpty { obj.optString("targetAlertId", "silence") },
                 eventId = if (obj.has("eventId") && !obj.isNull("eventId")) obj.optLong("eventId") else null,
@@ -88,7 +98,9 @@ data class DeclarativeAlertEnvelope(
                 bodyLines = lines,
                 ackEndpoint = rawAck,
                 deepLinkPath = safeDeepLink,
-                targetAlertId = obj.optString("targetAlertId", "").trim().ifEmpty { null }
+                targetAlertId = obj.optString("targetAlertId", "").trim().ifEmpty { null },
+                alertMode = alertMode,
+                allowAck = allowAck
             )
         }
     }
@@ -276,6 +288,12 @@ object EmployeeEventDecoder {
         }
         val rawAck = json.optString("ackEndpoint").trim().ifEmpty { defaultAckEndpoint }
         val safeAck = rawAck.takeIf { it.startsWith("/") }
+        val alertMode = json.optString("alertMode", "").trim().ifEmpty { null }
+        val allowAck = if (json.has("allowAck") && !json.isNull("allowAck")) {
+            json.optBoolean("allowAck", alertMode != "require_message")
+        } else {
+            alertMode != "require_message"
+        }
 
         return DeclarativeAlertEnvelope(
             alertId = alertId,
@@ -289,7 +307,9 @@ object EmployeeEventDecoder {
             bodyLines = bodyLines,
             ackEndpoint = safeAck,
             deepLinkPath = safeDeepLink,
-            targetAlertId = targetAlertId
+            targetAlertId = targetAlertId,
+            alertMode = alertMode,
+            allowAck = allowAck
         )
     }
 }

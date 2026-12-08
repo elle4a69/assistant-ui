@@ -13,8 +13,14 @@ export interface IncomingAlarmSettings {
   volume: number;
 }
 
+export interface CustomerArrivalAlert extends ArrivalSession {
+  followupAlertActive?: boolean;
+  followupReason?: string | null;
+}
+
 let audioContext: AudioContext | null = null;
 let activeSirens: Array<{ stop: () => void }> = [];
+let activeContinuousSiren: { stop: () => void } | null = null;
 
 export function getIncomingAlarmSettings(): IncomingAlarmSettings {
   const savedVolume = Number.parseInt(localStorage.getItem(VOLUME_KEY) || '65', 10);
@@ -125,19 +131,98 @@ export function startIncomingCallRingtone(): () => void {
 }
 
 export function getArrivalSoundEnabled(): boolean {
-  return getIncomingAlarmSettings().enabled;
+  return true;
 }
 
-export function setArrivalSoundEnabled(enabled: boolean) {
-  setIncomingAlarmEnabled(enabled);
+export function setArrivalSoundEnabled(_enabled: boolean) {
+  setIncomingAlarmEnabled(true);
 }
 
 export function stopIncomingAlarm() {
+  if (activeContinuousSiren) {
+    activeContinuousSiren.stop();
+    activeContinuousSiren = null;
+  }
   activeSirens.forEach((siren) => siren.stop());
   activeSirens = [];
 }
 
+export function startContinuousArrivalSiren(volume?: number): void {
+  if (activeContinuousSiren || typeof window === 'undefined') return;
+  let stopped = false;
+  let activeCycle: { oscillators: OscillatorNode[]; master: GainNode } | null = null;
+
+  const stopActiveCycle = () => {
+    if (!activeCycle) return;
+    activeCycle.oscillators.forEach((oscillator) => {
+      try { oscillator.stop(); } catch { /* already stopped */ }
+      try { oscillator.disconnect(); } catch { /* already disconnected */ }
+    });
+    try { activeCycle.master.disconnect(); } catch { /* already disconnected */ }
+    activeCycle = null;
+  };
+
+  const playCycle = () => {
+    if (stopped) return;
+    navigator.vibrate?.([300, 150, 300]);
+    try {
+      const context = getAudioContext();
+      if (context.state === 'suspended') {
+        void context.resume().catch(() => {});
+      }
+      stopActiveCycle();
+
+      const selectedVolume = volume ?? getIncomingAlarmSettings().volume;
+      const level = Math.min(1, Math.max(0, selectedVolume / 100));
+      if (level === 0) return;
+
+      const now = context.currentTime;
+      const duration = 2.2;
+      const master = context.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.22), now + 0.12);
+      master.gain.setValueAtTime(Math.max(0.0001, level * 0.22), now + duration - 0.15);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      master.connect(context.destination);
+
+      const oscillators = [-9, 9].map((detune) => {
+        const oscillator = context.createOscillator();
+        oscillator.type = 'sawtooth';
+        oscillator.detune.value = detune;
+        oscillator.frequency.setValueAtTime(410, now);
+        oscillator.frequency.exponentialRampToValueAtTime(880, now + 1.1);
+        oscillator.frequency.exponentialRampToValueAtTime(410, now + duration);
+        oscillator.connect(master);
+        oscillator.start(now);
+        oscillator.stop(now + duration + 0.05);
+        return oscillator;
+      });
+
+      activeCycle = { oscillators, master };
+    } catch {
+      // Ignore Web Audio errors when autoplay is blocked before gesture unlock.
+    }
+  };
+
+  activeSirens.forEach((siren) => siren.stop());
+  activeSirens = [];
+
+  playCycle();
+  const intervalId = window.setInterval(playCycle, 2200);
+
+  activeContinuousSiren = {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(intervalId);
+      stopActiveCycle();
+      navigator.vibrate?.(0);
+    },
+  };
+}
+
 export async function playAirRaidSiren(volume?: number, durationMs = 6500) {
+  if (activeContinuousSiren) return;
   stopIncomingAlarm();
   const context = getAudioContext();
   if (context.state === 'suspended') await context.resume();
@@ -420,16 +505,26 @@ export function processArrivalThreadSnapshot(threads: ThreadListItem[]) {
   });
 }
 
-export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): ArrivalSession[] {
+function toCustomerArrivalAlert(session: ArrivalSession): CustomerArrivalAlert {
+  return {
+    ...session,
+    followupAlertActive: Boolean(session.followupAlertActive),
+    followupReason: session.followupReason || null,
+  };
+}
+
+export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): CustomerArrivalAlert[] {
   const snapshot: Record<string, string> = {};
   const pending = sessions.filter((session) => (
     session.status === 'active'
-    && Boolean(session.threadId)
     && Boolean(session.activatedAt)
-    && !session.acknowledgedAt
+    && (!session.acknowledgedAt || Boolean(session.followupAlertActive))
   ));
   pending.forEach((session) => {
-    snapshot[session.id] = session.lastAlertAt || session.activatedAt || '';
+    const alertTimestamp = session.lastAlertAt || session.activatedAt || '';
+    snapshot[session.id] = session.followupAlertActive
+      ? `${alertTimestamp}|followup|${session.followupAlertAt || ''}`
+      : alertTimestamp;
   });
 
   let previous: Record<string, string> | null = null;
@@ -440,16 +535,22 @@ export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): Arriv
     previous = null;
   }
   localStorage.setItem(ARRIVAL_SESSION_SNAPSHOT_KEY, JSON.stringify(snapshot));
-  const dueAlerts = pending.filter((session) => (
-    Boolean(snapshot[session.id])
-    && previous?.[session.id] !== snapshot[session.id]
-  ));
+  const dueAlerts = pending
+    .filter((session) => (
+      Boolean(snapshot[session.id])
+      && previous?.[session.id] !== snapshot[session.id]
+    ))
+    .map(toCustomerArrivalAlert);
   if (dueAlerts.length === 0) return [];
 
   if (getArrivalSoundEnabled()) {
-    void playAirRaidSiren().catch((error) => {
-      console.warn('Arrival notification sound was blocked by the browser:', error);
-    });
+    if (dueAlerts.some((session) => Boolean(session.followupAlertActive))) {
+      startContinuousArrivalSiren();
+    } else {
+      void playAirRaidSiren().catch((error) => {
+        console.warn('Arrival notification sound was blocked by the browser:', error);
+      });
+    }
   }
   return dueAlerts.sort((left, right) => (
     Date.parse(right.lastAlertAt || right.activatedAt || '')
@@ -458,22 +559,28 @@ export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): Arriv
 }
 
 export function mergeArrivalAlertQueue(
-  current: ArrivalSession[],
+  current: CustomerArrivalAlert[],
   sessions: ArrivalSession[],
-  dueArrivals: ArrivalSession[],
-): ArrivalSession[] {
-  const pendingById = new Map(sessions.filter(session => (
-    session.status === 'active' && !session.acknowledgedAt
-  )).map(session => [session.id, session]));
-  const next = current.flatMap(session => {
+  dueArrivals: CustomerArrivalAlert[],
+): CustomerArrivalAlert[] {
+  const pendingById = new Map(
+    sessions
+      .filter((session) => (
+        session.status === 'active'
+        && (!session.acknowledgedAt || Boolean(session.followupAlertActive))
+      ))
+      .map((session) => [session.id, toCustomerArrivalAlert(session)]),
+  );
+  const next = current.flatMap((session) => {
     const refreshed = pendingById.get(session.id);
     return refreshed ? [refreshed] : [];
   });
-  const queuedIds = new Set(next.map(session => session.id));
-  dueArrivals.forEach(session => {
-    if (!queuedIds.has(session.id)) {
-      next.push(session);
-      queuedIds.add(session.id);
+  const queuedIds = new Set(next.map((session) => session.id));
+  dueArrivals.forEach((session) => {
+    const normalized = toCustomerArrivalAlert(session);
+    if (!queuedIds.has(normalized.id)) {
+      next.push(normalized);
+      queuedIds.add(normalized.id);
     }
   });
   return next;

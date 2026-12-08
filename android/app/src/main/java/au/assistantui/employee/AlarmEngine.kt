@@ -420,6 +420,7 @@ class AlarmEngine private constructor(context: Context) {
         }
 
         val envelopeJson = envelope.toJsonString()
+        val requiresMessage = envelope.alertMode == "require_message" || !envelope.allowAck
 
         val fullScreenIntent = Intent(appContext, FullScreenAlertActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -439,7 +440,9 @@ class AlarmEngine private constructor(context: Context) {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_DEEP_LINK_PATH, envelope.deepLinkPath)
-            putExtra(MainActivity.EXTRA_ACK_ENVELOPE_JSON, envelopeJson)
+            if (!requiresMessage) {
+                putExtra(MainActivity.EXTRA_ACK_ENVELOPE_JSON, envelopeJson)
+            }
         }
         val openMainPendingIntent = PendingIntent.getActivity(
             appContext,
@@ -471,10 +474,10 @@ class AlarmEngine private constructor(context: Context) {
             NotificationCompat.CATEGORY_ALARM
         }
 
-        val primaryActionLabel = if (envelope.category == "incoming_call") {
-            "Answer / Open"
-        } else {
-            "Acknowledge & Open"
+        val primaryActionLabel = when {
+            requiresMessage -> "Open & Message Client"
+            envelope.category == "incoming_call" -> "Answer / Open"
+            else -> "Acknowledge & Open"
         }
 
         val builder = NotificationCompat.Builder(appContext, ALERT_CHANNEL_ID)
@@ -491,7 +494,9 @@ class AlarmEngine private constructor(context: Context) {
             .addAction(R.drawable.ic_stat_alarm, primaryActionLabel, openMainPendingIntent)
 
         if (envelope.behavior == AlertBehavior.CONTINUOUS_UNTIL_ACK) {
-            builder.addAction(R.drawable.ic_stat_alarm, "Silence & Ack", ackPendingIntent)
+            if (!requiresMessage) {
+                builder.addAction(R.drawable.ic_stat_alarm, "Silence & Ack", ackPendingIntent)
+            }
             builder.setFullScreenIntent(fullScreenPendingIntent, true)
         } else if (envelope.category != "test_alarm") {
             builder.setFullScreenIntent(fullScreenPendingIntent, true)

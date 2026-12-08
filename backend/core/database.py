@@ -126,6 +126,9 @@ def ensure_additive_schema(target_engine=None) -> None:
                     ("acknowledged_at", "DATETIME"),
                     ("last_alert_at", "DATETIME"),
                     ("next_alert_at", "DATETIME"),
+                    ("followup_alert_at", "DATETIME"),
+                    ("followup_reason", "VARCHAR(64)"),
+                    ("followup_alert_active", "BOOLEAN NOT NULL DEFAULT 0"),
                     ("alert_count", "INTEGER NOT NULL DEFAULT 0"),
                     ("client_last_seen_at", "DATETIME"),
                 ):
@@ -288,6 +291,9 @@ def init_db():
                         "acknowledged_at": "DATETIME",
                         "last_alert_at": "DATETIME",
                         "next_alert_at": "DATETIME",
+                        "followup_alert_at": "DATETIME",
+                        "followup_reason": "VARCHAR(64)",
+                        "followup_alert_active": "BOOLEAN NOT NULL DEFAULT 0",
                         "alert_count": "INTEGER NOT NULL DEFAULT 0",
                         "client_last_seen_at": "DATETIME",
                     }
@@ -313,6 +319,10 @@ def init_db():
                     conn.exec_driver_sql(
                         "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_next_alert_at "
                         "ON arrival_sessions (next_alert_at)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_followup_alert_at "
+                        "ON arrival_sessions (followup_alert_at)"
                     )
                     conn.commit()
                 conn.exec_driver_sql("""

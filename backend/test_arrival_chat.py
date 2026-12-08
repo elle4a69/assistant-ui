@@ -623,3 +623,375 @@ def test_expire_arrival_sessions_if_due_prevents_zombie_session_recreation():
     finally:
         db.close()
         _cleanup(booking_id)
+
+
+def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and_idempotent(
+    admin_and_public_clients, monkeypatch
+):
+    admin_client, public_client = admin_and_public_clients
+    booking_id = "arrival-ack-sit-tight-test"
+    _cleanup(booking_id)
+    try:
+        invite_res = admin_client.post(
+            f"/api/arrival/admin/bookings/{booking_id}/invite",
+            json=_booking_payload(),
+        )
+        assert invite_res.status_code == 200
+        invite = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+
+        act_res = public_client.post("/api/arrival/activate", json={"inviteToken": invite})
+        assert act_res.status_code == 200
+        sess_id = act_res.json()["session"]["id"]
+
+        # 1. Fail-closed on SMS delivery error: no acknowledged_at, no followup_alert_at, no chat msg
+        monkeypatch.setattr(
+            main.mobilemessage_service,
+            "send_sms",
+            lambda *_a, **_kw: {"status": "error", "error": "gateway offline"},
+        )
+        fail_ack = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
+        assert fail_ack.status_code == 502
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.acknowledged_at is None
+            assert sess.followup_alert_at is None
+            assert sess.followup_reason is None
+            assert sess.followup_alert_active is False
+            ack_msgs = (
+                db.query(ArrivalChatMessage)
+                .filter(
+                    ArrivalChatMessage.session_id == sess_id,
+                    ArrivalChatMessage.text == "Sit tight be with you shortly",
+                )
+                .count()
+            )
+            assert ack_msgs == 0
+        finally:
+            db.close()
+
+        # 2. Successful acknowledge sends SMS + chat message + thread Message + sets 2m followup
+        sms_calls = []
+
+        def _ok_sms(to_phone, body, **kwargs):
+            sms_calls.append({"to": to_phone, "body": body, "kwargs": kwargs})
+            return {"status": "success", "provider": "android_gateway"}
+
+        monkeypatch.setattr(main.mobilemessage_service, "send_sms", _ok_sms)
+        ack_res = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
+        assert ack_res.status_code == 200
+        assert ack_res.json()["status"] == "acknowledged"
+        assert len(sms_calls) == 1
+        assert sms_calls[0]["body"] == "Sit tight be with you shortly"
+        assert sms_calls[0]["kwargs"].get("idempotency_key") == f"arrival-ack:{sess_id}"
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.acknowledged_at is not None
+            assert sess.next_alert_at is None
+            assert sess.followup_reason == "no_reply_after_ack"
+            assert sess.followup_alert_active is False
+            assert sess.followup_alert_at is not None
+            delta_sec = (sess.followup_alert_at - sess.acknowledged_at).total_seconds()
+            assert 119 <= delta_sec <= 121
+            first_followup_at = sess.followup_alert_at
+
+            provider_msgs = (
+                db.query(ArrivalChatMessage)
+                .filter(
+                    ArrivalChatMessage.session_id == sess_id,
+                    ArrivalChatMessage.sender == "provider",
+                    ArrivalChatMessage.text == "Sit tight be with you shortly",
+                )
+                .all()
+            )
+            assert len(provider_msgs) == 1
+
+            mirrored = (
+                db.query(Message)
+                .filter(
+                    Message.thread_id == sess.thread_id,
+                    Message.provider_message_id == f"arrival-ack:{sess_id}",
+                )
+                .all()
+            )
+            assert len(mirrored) == 1
+            assert mirrored[0].role == "agent"
+            assert mirrored[0].text == "Sit tight be with you shortly"
+        finally:
+            db.close()
+
+        detail = admin_client.get(f"/api/arrival/admin/sessions/{sess_id}").json()
+        assert detail["followupReason"] == "no_reply_after_ack"
+        assert detail["followupAlertActive"] is False
+        assert detail["followupAlertAt"] is not None
+
+        # 3. Repeat acknowledge is idempotent: no duplicate SMS and does not reset followup_alert_at
+        ack_res_2 = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
+        assert ack_res_2.status_code == 200
+        assert len(sms_calls) == 1
+
+        # 4. If followup_alert_active is True, repeat acknowledge must NOT silence or clear
+        clear_calls = []
+        monkeypatch.setattr(
+            "backend.routes.arrival.send_arrival_clear_notifications",
+            lambda sid: clear_calls.append(sid),
+        )
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.followup_alert_at == first_followup_at
+            sess.followup_alert_active = True
+            db.commit()
+        finally:
+            db.close()
+
+        ack_res_3 = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
+        assert ack_res_3.status_code == 200
+        assert len(sms_calls) == 1
+        assert clear_calls == []
+    finally:
+        _cleanup(booking_id)
+
+
+def test_followup_alert_worker_fires_after_2m_emits_require_message_and_repeats_60s(
+    admin_and_public_clients, monkeypatch
+):
+    from backend.models.domain import EmployeeAppEvent
+    from backend.services.arrival_service import process_due_arrival_alerts
+    from backend.services.employee_service import build_employee_active_snapshot
+
+    admin_client, public_client = admin_and_public_clients
+    booking_id = "arrival-followup-worker-test"
+    _cleanup(booking_id)
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda *_a, **_kw: {"status": "success", "provider": "android_gateway"},
+    )
+    try:
+        invite_res = admin_client.post(
+            f"/api/arrival/admin/bookings/{booking_id}/invite",
+            json=_booking_payload(),
+        )
+        assert invite_res.status_code == 200
+        invite = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+
+        act_res = public_client.post("/api/arrival/activate", json={"inviteToken": invite})
+        assert act_res.status_code == 200
+        sess_id = act_res.json()["session"]["id"]
+
+        ack_res = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
+        assert ack_res.status_code == 200
+
+        # Simulate 2 minutes elapsing so followup_alert_at is due
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            sess.followup_alert_at = datetime.utcnow() - timedelta(seconds=1)
+            db.commit()
+        finally:
+            db.close()
+
+        dispatched = process_due_arrival_alerts()
+        assert dispatched >= 1
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.followup_alert_active is True
+            assert sess.last_alert_at is not None
+            assert sess.followup_alert_at is not None
+            repeat_delta = (sess.followup_alert_at - sess.last_alert_at).total_seconds()
+            assert 59 <= repeat_delta <= 61
+            first_count = sess.alert_count
+
+            ev = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"arrival:{sess_id}",
+                    EmployeeAppEvent.event_type == "customer_arrival",
+                )
+                .order_by(EmployeeAppEvent.id.desc())
+                .first()
+            )
+            assert ev is not None
+            ev_payload = json.loads(ev.payload_json)
+            assert ev_payload["title"] == "You must message the client"
+            assert ev_payload["ackEndpoint"] is None
+            assert ev_payload["alertMode"] == "require_message"
+            assert ev_payload["allowAck"] is False
+        finally:
+            db.close()
+
+        snap = build_employee_active_snapshot()
+        matching = [item for item in snap["activeArrivals"] if item["sessionId"] == sess_id]
+        assert len(matching) == 1
+        assert matching[0]["title"] == "You must message the client"
+        assert matching[0]["ackEndpoint"] is None
+        assert matching[0]["alertMode"] == "require_message"
+        assert matching[0]["allowAck"] is False
+
+        # Simulate another 60s elapsing -> worker repeats
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            sess.followup_alert_at = datetime.utcnow() - timedelta(seconds=1)
+            db.commit()
+        finally:
+            db.close()
+
+        dispatched_2 = process_due_arrival_alerts()
+        assert dispatched_2 >= 1
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.alert_count == first_count + 1
+            assert sess.followup_alert_active is True
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)
+
+
+def test_send_message_quick_reply_slot_0_schedules_6m_followup_and_other_replies_clear(
+    admin_and_public_clients, monkeypatch
+):
+    from backend.models.domain import EmployeeAppEvent
+
+    admin_client, public_client = admin_and_public_clients
+    booking_id = "arrival-slot0-6m-test"
+    _cleanup(booking_id)
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda *_a, **_kw: {"status": "success", "provider": "android_gateway"},
+    )
+    try:
+        invite_res = admin_client.post(
+            f"/api/arrival/admin/bookings/{booking_id}/invite",
+            json=_booking_payload(),
+        )
+        assert invite_res.status_code == 200
+        invite = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+
+        act_res = public_client.post("/api/arrival/activate", json={"inviteToken": invite})
+        assert act_res.status_code == 200
+        sess_id = act_res.json()["session"]["id"]
+
+        assert admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge").status_code == 200
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            sess.followup_alert_active = True
+            db.commit()
+        finally:
+            db.close()
+
+        # quickReplySlot == 0 ("5min") silences active alarm and sets followup_alert_at = now + 6m
+        r_slot0 = admin_client.post(
+            f"/api/arrival/admin/sessions/{sess_id}/messages",
+            json={"text": "Be right out in 5 minutes", "quickReplySlot": 0},
+        )
+        assert r_slot0.status_code == 200
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.followup_alert_active is False
+            assert sess.followup_reason == "five_min_followup"
+            assert sess.followup_alert_at is not None
+            delta_sec = (sess.followup_alert_at - sess.last_activity_at).total_seconds()
+            assert 359 <= delta_sec <= 361
+
+            silence_ev = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"arrival:{sess_id}",
+                    EmployeeAppEvent.event_type == "alert_silenced",
+                )
+                .order_by(EmployeeAppEvent.id.desc())
+                .first()
+            )
+            assert silence_ev is not None
+
+            # Re-activate followup alarm, then clear via manual message
+            sess.followup_alert_active = True
+            db.commit()
+        finally:
+            db.close()
+
+        r_manual = admin_client.post(
+            f"/api/arrival/admin/sessions/{sess_id}/messages",
+            json={"text": "Come on up to room 1"},
+        )
+        assert r_manual.status_code == 200
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.followup_alert_active is False
+            assert sess.followup_alert_at is None
+            assert sess.followup_reason is None
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)
+
+
+def test_direct_reply_to_unacknowledged_arrival_marks_acknowledged_without_sit_tight_sms(
+    admin_and_public_clients, monkeypatch
+):
+    admin_client, public_client = admin_and_public_clients
+    booking_id = "arrival-direct-reply-ack-test"
+    _cleanup(booking_id)
+    sms_calls = []
+
+    def _ok_sms(to_phone, body, **kwargs):
+        sms_calls.append({"to": to_phone, "body": body, "kwargs": kwargs})
+        return {"status": "success", "provider": "android_gateway"}
+
+    monkeypatch.setattr(main.mobilemessage_service, "send_sms", _ok_sms)
+    try:
+        invite_res = admin_client.post(
+            f"/api/arrival/admin/bookings/{booking_id}/invite",
+            json=_booking_payload(),
+        )
+        assert invite_res.status_code == 200
+        invite = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
+
+        act_res = public_client.post("/api/arrival/activate", json={"inviteToken": invite})
+        assert act_res.status_code == 200
+        sess_id = act_res.json()["session"]["id"]
+
+        r_msg = admin_client.post(
+            f"/api/arrival/admin/sessions/{sess_id}/messages",
+            json={"text": "Head straight to room 2"},
+        )
+        assert r_msg.status_code == 200
+        assert len(sms_calls) == 1
+        assert sms_calls[0]["body"] == "Head straight to room 2"
+
+        db = SessionLocal()
+        try:
+            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
+            assert sess.acknowledged_at is not None
+            assert sess.next_alert_at is None
+            assert sess.followup_alert_at is None
+            assert sess.followup_alert_active is False
+            ack_ev = (
+                db.query(ThreadEvent)
+                .filter(
+                    ThreadEvent.thread_id == sess.thread_id,
+                    ThreadEvent.type == "customer-arrival-acknowledged",
+                )
+                .all()
+            )
+            assert len(ack_ev) == 1
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)

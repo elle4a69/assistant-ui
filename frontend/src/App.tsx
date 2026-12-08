@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useState, useEffect, type ErrorInfo, type FormEvent, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useState, useEffect, useRef, type ErrorInfo, type FormEvent, type ReactNode } from 'react'
 import SmsTriageDashboard from './SmsTriageDashboard'
 import SmsClientView from './SmsClientView'
 import SettingsView from './SettingsView'
@@ -9,6 +9,7 @@ import BootcampView from './BootcampView'
 import ArrivalClientView from './ArrivalClientView'
 import ArrivalProviderView from './ArrivalProviderView'
 import {
+  acknowledgeArrivalSession,
   getAdminAuthStatus,
   listArrivalSessions,
   listBookings,
@@ -16,11 +17,11 @@ import {
   loginAdmin,
   logoutAdmin,
   redactPhoneText,
-  type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
 } from './api'
 import {
+  dismissArrivalPushNotification,
   mergeArrivalAlertQueue,
   playBookingAlarm,
   processArrivalSessionSnapshot,
@@ -28,8 +29,10 @@ import {
   processBookingRescheduleSnapshot,
   processBookingSnapshot,
   rememberDismissedBooking,
+  startContinuousArrivalSiren,
   stopIncomingAlarm,
   unlockIncomingAlarmAudio,
+  type CustomerArrivalAlert,
 } from './incomingMessageAlarm'
 import { getEmployeeNativeBridge } from './useArrivalVoiceCall'
 import {
@@ -124,7 +127,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(getThreadIdFromUrl());
   const [newBookingAlert, setNewBookingAlert] = useState<CalendarBooking | null>(null);
   const [rescheduledBookingAlert, setRescheduledBookingAlert] = useState<CalendarBooking | null>(null);
-  const [customerArrivalAlerts, setCustomerArrivalAlerts] = useState<ArrivalSession[]>([]);
+  const [customerArrivalAlerts, setCustomerArrivalAlerts] = useState<CustomerArrivalAlert[]>([]);
+  const [acknowledgingArrivalAlert, setAcknowledgingArrivalAlert] = useState(false);
+  const hadFollowupAlertRef = useRef(false);
   const [employeeBookingsTab, setEmployeeBookingsTab] = useState<'bookings' | 'availability'>(resolveEmployeeBookingsTab);
   const nativeBridge = getEmployeeNativeBridge();
 
@@ -370,21 +375,51 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     navigateTo('bookings', '/bookings');
   };
 
-  const customerArrivalAlert = customerArrivalAlerts[0] || null;
+  useEffect(() => {
+    const hasFollowupAlert = customerArrivalAlerts.some(item => Boolean(item.followupAlertActive));
+    if (hasFollowupAlert) {
+      hadFollowupAlertRef.current = true;
+      startContinuousArrivalSiren();
+    } else if (hadFollowupAlertRef.current) {
+      hadFollowupAlertRef.current = false;
+      stopIncomingAlarm();
+    }
+  }, [customerArrivalAlerts]);
 
-  const dismissArrivalAlert = () => {
-    setCustomerArrivalAlerts(current => {
-      const remaining = current.slice(1);
-      if (remaining.length === 0) stopIncomingAlarm();
-      return remaining;
-    });
+  const customerArrivalAlert = customerArrivalAlerts[0] || null;
+  const showCustomerArrivalModal = Boolean(
+    customerArrivalAlert
+      && !isStandalone
+      && !(customerArrivalAlert.followupAlertActive && view === 'arrivals'),
+  );
+
+  const acknowledgeArrivalAlert = async () => {
+    const arrival = customerArrivalAlert;
+    if (!arrival || arrival.followupAlertActive || acknowledgingArrivalAlert) return;
+    setAcknowledgingArrivalAlert(true);
+    try {
+      await acknowledgeArrivalSession(arrival.id);
+      setCustomerArrivalAlerts(current => {
+        const remaining = current.filter(item => item.id !== arrival.id);
+        if (remaining.length === 0) stopIncomingAlarm();
+        return remaining;
+      });
+      void dismissArrivalPushNotification(arrival.id);
+    } catch (error) {
+      console.warn('Could not acknowledge arrival alert:', error);
+    } finally {
+      setAcknowledgingArrivalAlert(false);
+    }
   };
 
   const openArrival = () => {
     const arrival = customerArrivalAlert;
-    setCustomerArrivalAlerts(current => current.filter(item => item.id !== arrival?.id));
-    stopIncomingAlarm();
-    if (isEmployee || !arrival?.threadId) {
+    const isFollowup = Boolean(arrival?.followupAlertActive);
+    if (!isFollowup) {
+      setCustomerArrivalAlerts(current => current.filter(item => item.id !== arrival?.id));
+      stopIncomingAlarm();
+    }
+    if (isFollowup || isEmployee || !arrival?.threadId) {
       const targetUrl = arrival?.id
         ? `/arrivals?session=${encodeURIComponent(arrival.id)}`
         : '/arrivals';
@@ -717,12 +752,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         </div>
       )}
 
-      {customerArrivalAlert && !isStandalone && (
+      {showCustomerArrivalModal && customerArrivalAlert && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="customer-arrival-title">
-          <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-emerald-400 bg-white text-center shadow-2xl">
-            <div className="bg-emerald-500 px-5 py-5 text-white">
+          <div className={`w-full max-w-sm overflow-hidden rounded-3xl border-4 bg-white text-center shadow-2xl ${customerArrivalAlert.followupAlertActive ? 'border-rose-500' : 'border-emerald-400'}`}>
+            <div className={`px-5 py-5 text-white ${customerArrivalAlert.followupAlertActive ? 'bg-rose-600' : 'bg-emerald-500'}`}>
               <DoorOpen className="mx-auto h-12 w-12 animate-pulse" />
-              <h2 id="customer-arrival-title" className="mt-2 text-2xl font-black uppercase tracking-tight">Customer Arrived</h2>
+              <h2 id="customer-arrival-title" className="mt-2 text-2xl font-black uppercase tracking-tight">
+                {customerArrivalAlert.followupAlertActive ? 'You must message the client' : 'Customer Arrived'}
+              </h2>
             </div>
             <div className="space-y-2 px-6 py-5 text-slate-800">
               <p className="text-lg font-black">
@@ -730,12 +767,24 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </p>
               {!isEmployee && customerArrivalAlert.booking.customerPhone && <p className="text-sm text-slate-500">{customerArrivalAlert.booking.customerPhone}</p>}
               <p className="text-xs font-black uppercase tracking-wide text-indigo-600">Tori · SMS</p>
-              <p className="text-sm font-bold text-emerald-700">The customer has activated their arrival link.</p>
+              <p className={`text-sm font-bold ${customerArrivalAlert.followupAlertActive ? 'text-rose-700' : 'text-emerald-700'}`}>
+                {customerArrivalAlert.followupAlertActive
+                  ? (customerArrivalAlert.followupReason || 'Please send a message to the waiting client.')
+                  : 'The customer has activated their arrival link.'}
+              </p>
             </div>
-            <div className="grid grid-cols-2 gap-3 px-5 pb-5">
-              <button type="button" onClick={dismissArrivalAlert} className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600">Dismiss</button>
-              <button type="button" onClick={openArrival} className="rounded-xl bg-emerald-600 px-4 py-3 text-sm font-black text-white">Open conversation</button>
-            </div>
+            {customerArrivalAlert.followupAlertActive ? (
+              <div className="px-5 pb-5">
+                <button type="button" onClick={openArrival} className="w-full rounded-xl bg-rose-600 px-4 py-3 text-sm font-black text-white">Open conversation</button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 px-5 pb-5">
+                <button type="button" onClick={() => void acknowledgeArrivalAlert()} disabled={acknowledgingArrivalAlert} className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600 disabled:opacity-60">
+                  {acknowledgingArrivalAlert ? 'Acknowledging...' : 'Acknowledge'}
+                </button>
+                <button type="button" onClick={openArrival} className="rounded-xl bg-emerald-600 px-4 py-3 text-sm font-black text-white">Open conversation</button>
+              </div>
+            )}
           </div>
         </div>
       )}

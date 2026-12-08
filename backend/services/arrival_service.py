@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 try:
@@ -590,6 +590,9 @@ def expire_arrival_sessions_if_due(
         was_active = session.status == "active"
         session.status = "expired"
         session.next_alert_at = None
+        session.followup_alert_at = None
+        session.followup_reason = None
+        session.followup_alert_active = False
         expired_ids.append(session.id)
         if was_active:
             closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=eff_now)
@@ -712,6 +715,9 @@ def _arrival_payload(
         "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
         "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
         "nextAlertAt": session.next_alert_at.isoformat() + "Z" if session.next_alert_at else None,
+        "followupAlertAt": session.followup_alert_at.isoformat() + "Z" if session.followup_alert_at else None,
+        "followupReason": session.followup_reason,
+        "followupAlertActive": bool(session.followup_alert_active),
         "alertCount": session.alert_count or 0,
         "closedAt": session.closed_at.isoformat() + "Z" if session.closed_at else None,
         "lastActivityAt": session.last_activity_at.isoformat() + "Z",
@@ -886,6 +892,9 @@ def _issue_arrival_invite(
         old_session.status = "closed"
         old_session.closed_at = now
         old_session.next_alert_at = None
+        old_session.followup_alert_at = None
+        old_session.followup_reason = None
+        old_session.followup_alert_active = False
         old_session.last_activity_at = now
         close_open_calls_for_session(db, old_session.id, now_utc=now)
 
@@ -1004,6 +1013,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
     booking = _arrival_booking(db, session.booking_id)
     client_name, service_name, _ = _parse_summary_parts(booking.summary if booking else "Appointment")
     label = redact_phone_numbers(f"{client_name} · {service_name}")
+    is_followup = bool(session.followup_alert_active)
     publish_employee_event(
         event_type="customer_arrival",
         alert_id=f"arrival:{session.id}",
@@ -1012,9 +1022,11 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
             "behavior": "continuous_until_ack",
             "burstCount": 0,
             "forceMaxAlarmVolume": True,
-            "title": "Customer Has Arrived",
+            "title": "You must message the client" if is_followup else "Customer Has Arrived",
             "bodyLines": [label, "Customer is waiting outside."],
-            "ackEndpoint": f"/api/arrival/admin/sessions/{session.id}/acknowledge",
+            "ackEndpoint": None if is_followup else f"/api/arrival/admin/sessions/{session.id}/acknowledge",
+            "alertMode": "require_message" if is_followup else "ack_or_message",
+            "allowAck": not is_followup,
             "deepLinkPath": f"/arrivals?session={session.id}",
             "sessionId": session.id,
             "bookingId": session.booking_id,
@@ -1158,7 +1170,10 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
             emit_arrival_silence_event(session.id, session.booking_id)
             remaining_count = db.query(ArrivalSession).filter(
                 ArrivalSession.status == "active",
-                ArrivalSession.acknowledged_at.is_(None),
+                or_(
+                    ArrivalSession.acknowledged_at.is_(None),
+                    ArrivalSession.followup_alert_active.is_(True),
+                ),
                 ArrivalSession.expires_at > datetime.utcnow(),
             ).count()
             payload = json.dumps({
@@ -1168,9 +1183,10 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 "remainingCount": remaining_count,
             })
         else:
+            is_followup = bool(session.followup_alert_active)
             if (
                 session.status != "active"
-                or session.acknowledged_at is not None
+                or (session.acknowledged_at is not None and not is_followup)
                 or session.expires_at <= datetime.utcnow()
             ):
                 return
@@ -1182,7 +1198,7 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
             )
             payload = json.dumps({
                 "type": "customer-arrival",
-                "title": "Customer has arrived",
+                "title": "You must message the client" if is_followup else "Customer has arrived",
                 "body": "A customer is waiting. Tap to open the conversation.",
                 "url": destination,
                 "tag": f"arrival-{session.id}",
@@ -1215,11 +1231,15 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 )
                 notify_fn(
                     notification_type="customer_arrival",
-                    title="Customer Arrived",
+                    title="You must message the client" if is_followup else "Customer Arrived",
                     message=f"{label}\n{line_label} · Customer is waiting.",
                     click_url=click_url,
                     priority=5,
-                    dedupe_key=f"customer-arrival:{session.id}",
+                    dedupe_key=(
+                        f"customer-arrival-followup:{session.id}:{session.alert_count or 1}"
+                        if is_followup
+                        else f"customer-arrival:{session.id}"
+                    ),
                     metadata={"arrival_session_id": session.id},
                 )
 
@@ -1232,7 +1252,9 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
         for subscription in db.query(PushSubscription).filter(PushSubscription.active.is_(True)).all():
             if not clear:
                 db.refresh(session)
-                if session.acknowledged_at is not None or session.status != "active":
+                if session.status != "active" or (
+                    session.acknowledged_at is not None and not session.followup_alert_active
+                ):
                     break
             try:
                 wp(
@@ -1295,52 +1317,104 @@ def process_due_arrival_alerts() -> int:
             _prepare_active_arrival_session(db, legacy_session, now)
         db.commit()
 
-        due_ids = [
-            row.id
-            for row in db.query(ArrivalSession.id).join(
-                Thread, Thread.id == ArrivalSession.thread_id,
-            ).filter(
+        due_rows = (
+            db.query(
+                ArrivalSession.id,
+                ArrivalSession.acknowledged_at,
+                ArrivalSession.next_alert_at,
+                ArrivalSession.followup_alert_at,
+            )
+            .join(Thread, Thread.id == ArrivalSession.thread_id)
+            .filter(
                 ArrivalSession.status == "active",
-                ArrivalSession.acknowledged_at.is_(None),
-                ArrivalSession.next_alert_at.isnot(None),
-                ArrivalSession.next_alert_at <= now,
                 ArrivalSession.expires_at > now,
                 ArrivalSession.sms_account_key == Thread.sms_account_key,
-            ).order_by(ArrivalSession.next_alert_at.asc()).limit(100).all()
-        ]
-        for session_id in due_ids:
+                or_(
+                    and_(
+                        ArrivalSession.acknowledged_at.is_(None),
+                        ArrivalSession.next_alert_at.isnot(None),
+                        ArrivalSession.next_alert_at <= now,
+                    ),
+                    and_(
+                        ArrivalSession.followup_alert_at.isnot(None),
+                        ArrivalSession.followup_alert_at <= now,
+                    ),
+                ),
+            )
+            .order_by(ArrivalSession.activated_at.asc())
+            .limit(100)
+            .all()
+        )
+        for row in due_rows:
+            session_id = row.id
             claim_time = datetime.utcnow()
             lease_until = claim_time + timedelta(seconds=ARRIVAL_ALERT_LEASE_SECONDS)
-            claimed = db.query(ArrivalSession).filter(
-                ArrivalSession.id == session_id,
-                ArrivalSession.status == "active",
-                ArrivalSession.acknowledged_at.is_(None),
-                ArrivalSession.next_alert_at.isnot(None),
-                ArrivalSession.next_alert_at <= claim_time,
-                ArrivalSession.expires_at > claim_time,
-            ).update({
-                ArrivalSession.next_alert_at: lease_until,
-            }, synchronize_session=False)
-            db.commit()
-            if claimed != 1:
-                continue
-            send_push_fn = _dyn("send_arrival_push_notifications", send_arrival_push_notifications)
-            send_push_fn(session_id)
-            completed_at = datetime.utcnow()
-            db.query(ArrivalSession).filter(
-                ArrivalSession.id == session_id,
-                ArrivalSession.status == "active",
-                ArrivalSession.acknowledged_at.is_(None),
-                ArrivalSession.next_alert_at == lease_until,
-                ArrivalSession.expires_at > completed_at,
-            ).update({
-                ArrivalSession.last_alert_at: completed_at,
-                ArrivalSession.next_alert_at: completed_at + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS),
-                ArrivalSession.alert_count: ArrivalSession.alert_count + 1,
-                ArrivalSession.last_activity_at: completed_at,
-            }, synchronize_session=False)
-            db.commit()
-            dispatched += 1
+            if (
+                row.acknowledged_at is None
+                and row.next_alert_at is not None
+                and row.next_alert_at <= claim_time
+            ):
+                claimed = db.query(ArrivalSession).filter(
+                    ArrivalSession.id == session_id,
+                    ArrivalSession.status == "active",
+                    ArrivalSession.acknowledged_at.is_(None),
+                    ArrivalSession.next_alert_at.isnot(None),
+                    ArrivalSession.next_alert_at <= claim_time,
+                    ArrivalSession.expires_at > claim_time,
+                ).update({
+                    ArrivalSession.next_alert_at: lease_until,
+                }, synchronize_session=False)
+                db.commit()
+                if claimed != 1:
+                    continue
+                send_push_fn = _dyn("send_arrival_push_notifications", send_arrival_push_notifications)
+                send_push_fn(session_id)
+                completed_at = datetime.utcnow()
+                db.query(ArrivalSession).filter(
+                    ArrivalSession.id == session_id,
+                    ArrivalSession.status == "active",
+                    ArrivalSession.acknowledged_at.is_(None),
+                    ArrivalSession.next_alert_at == lease_until,
+                    ArrivalSession.expires_at > completed_at,
+                ).update({
+                    ArrivalSession.last_alert_at: completed_at,
+                    ArrivalSession.next_alert_at: completed_at + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS),
+                    ArrivalSession.alert_count: ArrivalSession.alert_count + 1,
+                    ArrivalSession.last_activity_at: completed_at,
+                }, synchronize_session=False)
+                db.commit()
+                dispatched += 1
+            elif row.followup_alert_at is not None and row.followup_alert_at <= claim_time:
+                claimed = db.query(ArrivalSession).filter(
+                    ArrivalSession.id == session_id,
+                    ArrivalSession.status == "active",
+                    ArrivalSession.followup_alert_at.isnot(None),
+                    ArrivalSession.followup_alert_at <= claim_time,
+                    ArrivalSession.expires_at > claim_time,
+                ).update({
+                    ArrivalSession.followup_alert_at: lease_until,
+                    ArrivalSession.followup_alert_active: True,
+                }, synchronize_session=False)
+                db.commit()
+                if claimed != 1:
+                    continue
+                send_push_fn = _dyn("send_arrival_push_notifications", send_arrival_push_notifications)
+                send_push_fn(session_id)
+                completed_at = datetime.utcnow()
+                db.query(ArrivalSession).filter(
+                    ArrivalSession.id == session_id,
+                    ArrivalSession.status == "active",
+                    ArrivalSession.followup_alert_at == lease_until,
+                    ArrivalSession.followup_alert_active.is_(True),
+                    ArrivalSession.expires_at > completed_at,
+                ).update({
+                    ArrivalSession.last_alert_at: completed_at,
+                    ArrivalSession.followup_alert_at: completed_at + timedelta(seconds=60),
+                    ArrivalSession.alert_count: ArrivalSession.alert_count + 1,
+                    ArrivalSession.last_activity_at: completed_at,
+                }, synchronize_session=False)
+                db.commit()
+                dispatched += 1
         return dispatched
     except Exception:
         db.rollback()
@@ -1583,6 +1657,9 @@ def handle_inbound_sms_arrival_tunnel(
                     else one_hour_cap
                 )
                 in_window_session.acknowledged_at = None
+                in_window_session.followup_alert_at = None
+                in_window_session.followup_reason = None
+                in_window_session.followup_alert_active = False
                 in_window_session.last_alert_at = now
                 in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
                 in_window_session.alert_count = (in_window_session.alert_count or 0) + 1
@@ -1596,6 +1673,9 @@ def handle_inbound_sms_arrival_tunnel(
                 ))
             elif in_window_session.acknowledged_at is not None:
                 in_window_session.acknowledged_at = None
+                in_window_session.followup_alert_at = None
+                in_window_session.followup_reason = None
+                in_window_session.followup_alert_active = False
                 in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
 
             chat_msg = ArrivalChatMessage(

@@ -16,6 +16,8 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import or_
+
 try:
     from backend.core.config import (
         AUTH_PASSWORD,
@@ -743,7 +745,10 @@ def build_employee_active_snapshot() -> Dict[str, Any]:
             db.query(ArrivalSession)
             .filter(
                 ArrivalSession.status == "active",
-                ArrivalSession.acknowledged_at.is_(None),
+                or_(
+                    ArrivalSession.acknowledged_at.is_(None),
+                    ArrivalSession.followup_alert_active.is_(True),
+                ),
                 ArrivalSession.expires_at > now_utc,
             )
             .order_by(ArrivalSession.activated_at.asc())
@@ -756,15 +761,18 @@ def build_employee_active_snapshot() -> Dict[str, Any]:
             label = _booking_display_label(booking.summary if booking else "Appointment")
             slot_str = _format_hobart_short_time(booking.start_time if booking else None)
             body_lines = [line for line in (label, slot_str or "Customer is waiting.") if line]
+            is_followup = bool(sess.followup_alert_active)
             active_arrivals.append({
                 "alertId": f"arrival:{sess.id}",
                 "category": "customer_arrival",
                 "behavior": "continuous_until_ack",
                 "burstCount": 0,
                 "forceMaxAlarmVolume": True,
-                "title": "Customer Has Arrived",
+                "title": "You must message the client" if is_followup else "Customer Has Arrived",
                 "bodyLines": body_lines,
-                "ackEndpoint": f"/api/arrival/admin/sessions/{sess.id}/acknowledge",
+                "ackEndpoint": None if is_followup else f"/api/arrival/admin/sessions/{sess.id}/acknowledge",
+                "alertMode": "require_message" if is_followup else "ack_or_message",
+                "allowAck": not is_followup,
                 "deepLinkPath": f"/arrivals?session={sess.id}",
                 "sessionId": sess.id,
                 "bookingId": sess.booking_id,

@@ -415,3 +415,64 @@ test('formatArrivalExpiryLabel formats 1h/15m countdowns and roomDetailsSentAt s
     null,
   );
 });
+
+test('arrival siren is permanently on, triggers without threadId, and loops continuously for followupAlertActive', async () => {
+  const rawAlarm = await readFile(new URL('../src/incomingMessageAlarm.ts', import.meta.url), 'utf8');
+  const transpiledAlarm = ts.transpileModule(rawAlarm, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const alarmUrl = `data:text/javascript;base64,${Buffer.from(transpiledAlarm).toString('base64')}`;
+
+  globalThis.localStorage = new OrderedSessionStorage();
+  globalThis.localStorage.setItem('assistant-ui-incoming-alarm-enabled', 'false');
+  const alarm = await import(`${alarmUrl}#${Math.random()}`);
+
+  assert.equal(alarm.getArrivalSoundEnabled(), true);
+  alarm.setArrivalSoundEnabled(false);
+  assert.equal(alarm.getArrivalSoundEnabled(), true);
+
+  const employeeSession = {
+    id: 'emp-sess-no-thread',
+    bookingId: 'bk-1',
+    threadId: null,
+    arrivalEventId: null,
+    status: 'active',
+    activatedAt: '2026-12-08T01:00:00Z',
+    acknowledgedAt: null,
+    lastAlertAt: '2026-12-08T01:00:00Z',
+    nextAlertAt: null,
+    alertCount: 1,
+    closedAt: null,
+    lastActivityAt: '2026-12-08T01:00:00Z',
+    booking: { summary: 'Relaxation 60m', customerPhone: '' },
+  };
+  const due = alarm.processArrivalSessionSnapshot([employeeSession]);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].id, 'emp-sess-no-thread');
+  assert.equal(due[0].followupAlertActive, false);
+  assert.equal(due[0].followupReason, null);
+
+  const followupSession = {
+    ...employeeSession,
+    acknowledgedAt: '2026-12-08T01:00:20Z',
+    followupAlertActive: true,
+    followupReason: 'You have not messaged the client yet.',
+    followupAlertAt: '2026-12-08T01:02:00Z',
+  };
+  const followupDue = alarm.processArrivalSessionSnapshot([followupSession]);
+  assert.equal(followupDue.length, 1);
+  assert.equal(followupDue[0].followupAlertActive, true);
+  assert.equal(followupDue[0].followupReason, 'You have not messaged the client yet.');
+
+  const [appSrc, providerSrc] = await Promise.all([
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(appSrc, /startContinuousArrivalSiren\(\)/);
+  assert.match(appSrc, /stopIncomingAlarm\(\)/);
+  assert.match(appSrc, /if \(!arrival \|\| arrival\.followupAlertActive \|\| acknowledgingArrivalAlert\) return;/);
+  assert.match(appSrc, /You must message the client/);
+  assert.match(providerSrc, /Siren always on/);
+  assert.match(providerSrc, /data-testid="arrival-siren-always-on"/);
+});

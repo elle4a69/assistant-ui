@@ -726,6 +726,9 @@ export interface ArrivalSession {
   activatedAt: string | null;
   acknowledgedAt: string | null;
   roomDetailsSentAt?: string | null;
+  followupAlertAt?: string | null;
+  followupReason?: string | null;
+  followupAlertActive?: boolean;
   lastAlertAt: string | null;
   nextAlertAt: string | null;
   alertCount: number;
