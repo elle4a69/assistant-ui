@@ -102,6 +102,42 @@ class ConfigStore(context: Context) : VolumePersistence {
             prefs.edit().putBoolean(KEY_VOICE_CALL_ENABLED, value).apply()
         }
 
+    var voiceTriggerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_TRIGGER_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOICE_TRIGGER_ENABLED, value).commit()
+        }
+
+    var voiceTriggerPhrase: String
+        get() = prefs.getString(KEY_VOICE_TRIGGER_PHRASE, DEFAULT_VOICE_TRIGGER_PHRASE)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_VOICE_TRIGGER_PHRASE
+        set(value) {
+            val normalized = value.trim().ifEmpty { DEFAULT_VOICE_TRIGGER_PHRASE }
+            prefs.edit().putString(KEY_VOICE_TRIGGER_PHRASE, normalized).commit()
+        }
+
+    var voiceTriggerMessage1: String
+        get() = prefs.getString(KEY_VOICE_TRIGGER_MESSAGE_1, DEFAULT_VOICE_TRIGGER_MESSAGE_1)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_VOICE_TRIGGER_MESSAGE_1
+        set(value) {
+            val normalized = value.trim().ifEmpty { DEFAULT_VOICE_TRIGGER_MESSAGE_1 }
+            prefs.edit().putString(KEY_VOICE_TRIGGER_MESSAGE_1, normalized).commit()
+        }
+
+    var voiceTriggerMessage2: String
+        get() = prefs.getString(KEY_VOICE_TRIGGER_MESSAGE_2, DEFAULT_VOICE_TRIGGER_MESSAGE_2)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_VOICE_TRIGGER_MESSAGE_2
+        set(value) {
+            val normalized = value.trim().ifEmpty { DEFAULT_VOICE_TRIGGER_MESSAGE_2 }
+            prefs.edit().putString(KEY_VOICE_TRIGGER_MESSAGE_2, normalized).commit()
+        }
+
     var sseConnected: Boolean
         get() = prefs.getBoolean(KEY_SSE_CONNECTED, false)
         set(value) {
@@ -196,6 +232,22 @@ class ConfigStore(context: Context) : VolumePersistence {
             voiceCallEnabled = json.optBoolean("voiceCallEnabled", true)
         }
 
+        if (json.has("voiceTriggerEnabled")) {
+            voiceTriggerEnabled = json.optBoolean("voiceTriggerEnabled", false)
+        }
+
+        if (json.has("voiceTriggerPhrase")) {
+            voiceTriggerPhrase = json.optString("voiceTriggerPhrase")
+        }
+
+        if (json.has("voiceTriggerMessage1")) {
+            voiceTriggerMessage1 = json.optString("voiceTriggerMessage1")
+        }
+
+        if (json.has("voiceTriggerMessage2")) {
+            voiceTriggerMessage2 = json.optString("voiceTriggerMessage2")
+        }
+
         if (nextBuild.isNotEmpty()) {
             frontendBuildId = nextBuild
         }
@@ -224,9 +276,19 @@ class ConfigStore(context: Context) : VolumePersistence {
         private const val KEY_SMS_KEYWORDS_JSON = "arrival_trigger_sms_keywords"
         private const val KEY_NEW_BOOKING_CHIME_COUNT = "new_booking_chime_count"
         private const val KEY_VOICE_CALL_ENABLED = "voice_call_enabled"
+        private const val KEY_VOICE_TRIGGER_ENABLED = "voice_trigger_enabled"
+        private const val KEY_VOICE_TRIGGER_PHRASE = "voice_trigger_phrase"
+        private const val KEY_VOICE_TRIGGER_MESSAGE_1 = "voice_trigger_message_1"
+        private const val KEY_VOICE_TRIGGER_MESSAGE_2 = "voice_trigger_message_2"
         private const val KEY_SSE_CONNECTED = "sse_connected"
         private const val KEY_FIRST_READINESS_SHOWN = "first_readiness_shown"
         private const val KEY_ACTIVE_ALERT_JSON = "active_alert_json"
         private const val KEY_PRE_OVERRIDE_ALARM_VOLUME = "pre_override_alarm_volume"
+
+        const val DEFAULT_VOICE_TRIGGER_PHRASE = "emergency"
+        const val DEFAULT_VOICE_TRIGGER_MESSAGE_1 =
+            "Tori, your current location and request for assistance has been sent to Police."
+        const val DEFAULT_VOICE_TRIGGER_MESSAGE_2 =
+            "Monitoring continues. Help is on the way Tori."
     }
 }

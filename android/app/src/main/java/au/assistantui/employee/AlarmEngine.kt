@@ -14,10 +14,13 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Bundle
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -26,6 +29,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,6 +74,9 @@ class AlarmEngine private constructor(context: Context) {
 
     @Volatile
     private var activeTrack: AudioTrack? = null
+
+    @Volatile
+    private var activeTts: TextToSpeech? = null
 
     @Volatile
     private var activeAlertId: String? = null
@@ -143,6 +151,9 @@ class AlarmEngine private constructor(context: Context) {
      * Silences active alarm if targetAlertId is null/"*" or matches the currently playing alert.
      */
     fun silence(targetAlertId: String?) {
+        if (targetAlertId == "*") {
+            VoiceTriggerManager.getInstance(appContext).cancelCountdown()
+        }
         synchronized(playbackLock) {
             val currentId = activeAlertId ?: configStore.activeAlertEnvelope?.alertId
             val matches = targetAlertId.isNullOrBlank() ||
@@ -155,6 +166,214 @@ class AlarmEngine private constructor(context: Context) {
             }
         }
         stopPlaybackInternal(cancelNotification = true, dismissFullScreenUi = true)
+    }
+
+    /**
+     * Runs the offline voice-activated deterrence sequence:
+     * 1) Engage max alarm volume & route to builtin speaker
+     * 2) 2s wailing siren
+     * 3) TTS message1 on STREAM_ALARM
+     * 4) 2s burst alarm
+     * 5) TTS message2 on STREAM_ALARM
+     * Always restores volume and invokes onComplete() in finally.
+     */
+    fun triggerVoiceDeterrenceSequence(
+        message1: String,
+        message2: String,
+        onComplete: () -> Unit
+    ) {
+        val gen = playbackGeneration.incrementAndGet()
+        synchronized(playbackLock) {
+            stopAudioAndVibrationLocked()
+            activeAlertId = "voice_deterrence:${System.currentTimeMillis()}"
+            activeBehavior = AlertBehavior.BURST
+            currentlyPlaying.set(true)
+            volumeTracker.engageMaxVolume()
+        }
+
+        val thread = Thread({
+            var track: AudioTrack? = null
+            var tts: TextToSpeech? = null
+            try {
+                val sampleRate = SAMPLE_RATE_HZ
+                val minBufBytes = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(sampleRate * 2 / 4)
+
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val format = AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(audioAttributes)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(minBufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                routeToBuiltinSpeakerIfAvailable(track)
+
+                synchronized(playbackLock) {
+                    if (playbackGeneration.get() != gen) {
+                        return@Thread
+                    }
+                    activeTrack = track
+                }
+
+                track.play()
+
+                // 1) 2-second wailing siren
+                val sirenPcm = synthesizeContinuousSirenPcm(sampleRate, "customer_arrival")
+                playPcmForDuration(track, sirenPcm, 2_000L, gen)
+
+                if (playbackGeneration.get() != gen) return@Thread
+
+                // 2) Initialize TTS and speak message1
+                val initLatch = CountDownLatch(1)
+                val initStatus = AtomicInteger(TextToSpeech.ERROR)
+                tts = TextToSpeech(appContext) { status ->
+                    initStatus.set(status)
+                    initLatch.countDown()
+                }
+                initLatch.await(5_000L, TimeUnit.MILLISECONDS)
+
+                if (initStatus.get() == TextToSpeech.SUCCESS && playbackGeneration.get() == gen) {
+                    tts.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    tts.language = Locale.getDefault()
+                    synchronized(playbackLock) {
+                        if (playbackGeneration.get() == gen) {
+                            activeTts = tts
+                        }
+                    }
+                    speakAndAwait(tts, message1, "voice_deterrence_msg1_$gen", gen)
+                } else {
+                    Log.w(TAG, "TTS init failed or timed out (status=${initStatus.get()})")
+                }
+
+                if (playbackGeneration.get() != gen) return@Thread
+
+                // 3) 2-second burst alarm
+                val burstPcm = synthesizeBurstChimePcm(sampleRate)
+                playPcmForDuration(track, burstPcm, 2_000L, gen)
+
+                if (playbackGeneration.get() != gen) return@Thread
+
+                // 4) Speak message2
+                if (initStatus.get() == TextToSpeech.SUCCESS) {
+                    speakAndAwait(tts, message2, "voice_deterrence_msg2_$gen", gen)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Voice deterrence sequence error", t)
+            } finally {
+                try {
+                    tts?.stop()
+                    tts?.shutdown()
+                } catch (_: Exception) {
+                }
+                try {
+                    track?.pause()
+                    track?.flush()
+                    track?.release()
+                } catch (_: Exception) {
+                }
+                synchronized(playbackLock) {
+                    if (activeTrack === track) {
+                        activeTrack = null
+                    }
+                    if (activeTts === tts) {
+                        activeTts = null
+                    }
+                    if (playbackGeneration.get() == gen) {
+                        currentlyPlaying.set(false)
+                        activeAlertId = null
+                        activeBehavior = null
+                        cancelVibration()
+                        volumeTracker.restoreVolumeIfOverridden()
+                    }
+                }
+                try {
+                    onComplete()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Voice deterrence onComplete callback error", t)
+                }
+            }
+        }, "EmployeeVoiceDeterrence-$gen")
+        thread.isDaemon = true
+        thread.priority = Thread.MAX_PRIORITY
+        thread.start()
+    }
+
+    private fun playPcmForDuration(
+        track: AudioTrack,
+        samples: ShortArray,
+        durationMs: Long,
+        generation: Int
+    ) {
+        val startedAtMs = System.currentTimeMillis()
+        while (playbackGeneration.get() == generation &&
+            System.currentTimeMillis() - startedAtMs < durationMs
+        ) {
+            writeSamplesInterruptibly(track, samples, 2048, generation, startedAtMs, durationMs)
+        }
+    }
+
+    private fun speakAndAwait(
+        tts: TextToSpeech,
+        text: String,
+        utteranceId: String,
+        generation: Int
+    ) {
+        if (text.isBlank() || playbackGeneration.get() != generation) return
+        val doneLatch = CountDownLatch(1)
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) {
+                if (id == utteranceId) doneLatch.countDown()
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) {
+                if (id == utteranceId) doneLatch.countDown()
+            }
+
+            override fun onError(id: String?, errorCode: Int) {
+                if (id == utteranceId) doneLatch.countDown()
+            }
+
+            override fun onStop(id: String?, interrupted: Boolean) {
+                if (id == utteranceId) doneLatch.countDown()
+            }
+        })
+
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+        }
+        val speakResult = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (speakResult != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "TextToSpeech.speak failed with code=$speakResult for $utteranceId")
+            return
+        }
+
+        val deadlineMs = System.currentTimeMillis() + 20_000L
+        while (playbackGeneration.get() == generation && System.currentTimeMillis() < deadlineMs) {
+            if (doneLatch.await(200L, TimeUnit.MILLISECONDS)) {
+                break
+            }
+        }
     }
 
     /**
@@ -361,6 +580,14 @@ class AlarmEngine private constructor(context: Context) {
             try {
                 track.pause()
                 track.flush()
+            } catch (_: Exception) {
+            }
+        }
+        val tts = activeTts
+        activeTts = null
+        if (tts != null) {
+            try {
+                tts.stop()
             } catch (_: Exception) {
             }
         }

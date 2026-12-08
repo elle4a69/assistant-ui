@@ -73,6 +73,7 @@ tmp/
 android/.gradle/
 android/**/build/
 android/local.properties
+android/app/src/main/assets/model-en-us/
 *.apk
 *.aab
 *.keystore

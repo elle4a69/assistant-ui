@@ -4,17 +4,23 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 try:
+    from backend.schemas.domain import VoiceTriggerSettingsInput
     from backend.services.employee_service import (
         build_employee_app_config_response,
+        load_employee_app_config,
+        save_voice_trigger_settings,
         stream_employee_events,
     )
 except ImportError:
+    from schemas.domain import VoiceTriggerSettingsInput
     from services.employee_service import (
         build_employee_app_config_response,
+        load_employee_app_config,
+        save_voice_trigger_settings,
         stream_employee_events,
     )
 
@@ -57,8 +63,37 @@ async def get_employee_events_stream(
     )
 
 
+@router.get("/api/employee/voice-trigger-settings")
+def get_employee_voice_trigger_settings():
+    """Return voice-activated offline deterrence alert settings and configVersion."""
+    cfg = load_employee_app_config()
+    return {
+        "voiceTriggerEnabled": bool(cfg["voiceTriggerEnabled"]),
+        "voiceTriggerPhrase": cfg["voiceTriggerPhrase"],
+        "voiceTriggerMessage1": cfg["voiceTriggerMessage1"],
+        "voiceTriggerMessage2": cfg["voiceTriggerMessage2"],
+        "configVersion": cfg["configVersion"],
+    }
+
+
+@router.put("/api/employee/voice-trigger-settings")
+def update_employee_voice_trigger_settings(payload: VoiceTriggerSettingsInput):
+    """Persist voice-activated offline deterrence alert settings and broadcast config_updated SSE."""
+    try:
+        return save_voice_trigger_settings(
+            enabled=payload.voiceTriggerEnabled,
+            phrase=payload.voiceTriggerPhrase,
+            message1=payload.voiceTriggerMessage1,
+            message2=payload.voiceTriggerMessage2,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 __all__ = [
     "router",
     "get_employee_app_config",
     "get_employee_events_stream",
+    "get_employee_voice_trigger_settings",
+    "update_employee_voice_trigger_settings",
 ]

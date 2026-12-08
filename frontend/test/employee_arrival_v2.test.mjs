@@ -613,3 +613,79 @@ test('App.tsx and ArrivalProviderView.tsx wire booking-end 5m warning modal, cyc
   assert.match(providerSrc, /acknowledgeBookingEndWarning\(selected\.id\)/);
   assert.match(providerSrc, /stopBookingEndRingtone\(\)/);
 });
+
+test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/employee/voice-trigger-settings with defaults and error handling', async () => {
+  const calls = [];
+  const api = await loadApiModule(async (url, init) => {
+    calls.push({ url, init });
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      voiceTriggerEnabled: true,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+
+  const loaded = await api.getVoiceTriggerSettings();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/employee\/voice-trigger-settings$/);
+  assert.equal(loaded.voiceTriggerEnabled, true);
+  assert.equal(loaded.voiceTriggerPhrase, 'emergency');
+  assert.equal(loaded.voiceTriggerMessage1, 'Tori, your current location and request for assistance has been sent to Police.');
+  assert.equal(loaded.voiceTriggerMessage2, 'Monitoring continues. Help is on the way Tori.');
+
+  const saved = await api.saveVoiceTriggerSettings({
+    voiceTriggerEnabled: false,
+    voiceTriggerPhrase: 'code red',
+    voiceTriggerMessage1: 'Alert 1',
+    voiceTriggerMessage2: 'Alert 2',
+  });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/api\/employee\/voice-trigger-settings$/);
+  assert.equal(calls[1].init.method, 'PUT');
+  assert.equal(saved.voiceTriggerEnabled, false);
+  assert.equal(saved.voiceTriggerPhrase, 'code red');
+  assert.equal(saved.voiceTriggerMessage1, 'Alert 1');
+  assert.equal(saved.voiceTriggerMessage2, 'Alert 2');
+
+  const failingApi = await loadApiModule(async () => new Response(
+    JSON.stringify({ detail: 'Forbidden' }),
+    { status: 403, headers: { 'Content-Type': 'application/json' } },
+  ));
+  await assert.rejects(
+    () => failingApi.getVoiceTriggerSettings(),
+    (err) => err instanceof Error && err.message === 'Forbidden',
+  );
+  await assert.rejects(
+    () => failingApi.saveVoiceTriggerSettings(saved),
+    (err) => err instanceof Error && err.message === 'Forbidden',
+  );
+});
+
+test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert controls and employee modal', async () => {
+  const [settingsSrc, appSrc] = await Promise.all([
+    readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(settingsSrc, /Voice-Activated Offline Deterrence Alert/);
+  assert.match(settingsSrc, /data-testid="settings-voice-trigger-enabled"/);
+  assert.match(settingsSrc, /data-testid="settings-voice-trigger-phrase"/);
+  assert.match(settingsSrc, /data-testid="settings-voice-trigger-message-1"/);
+  assert.match(settingsSrc, /data-testid="settings-voice-trigger-message-2"/);
+  assert.match(settingsSrc, /voiceTriggerEnabled/);
+  assert.match(settingsSrc, /voiceTriggerPhrase/);
+  assert.match(settingsSrc, /voiceTriggerMessage1/);
+  assert.match(settingsSrc, /voiceTriggerMessage2/);
+
+  assert.match(appSrc, /if \(path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals'\)/);
+  assert.match(appSrc, /data-testid="employee-voice-alert-button"/);
+  assert.match(appSrc, /data-testid="employee-voice-alert-modal"/);
+  assert.match(appSrc, /Voice-Activated Alert Settings/);
+  assert.match(appSrc, /getVoiceTriggerSettings\(\)/);
+  assert.match(appSrc, /saveVoiceTriggerSettings\(/);
+});

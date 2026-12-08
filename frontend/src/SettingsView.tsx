@@ -67,6 +67,9 @@ import {
   getMobileMessageConfig,
   saveMobileMessageConfig,
   DEFAULT_ARRIVAL_WELCOME_MESSAGE,
+  DEFAULT_VOICE_TRIGGER_PHRASE,
+  DEFAULT_VOICE_TRIGGER_MESSAGE_1,
+  DEFAULT_VOICE_TRIGGER_MESSAGE_2,
   getEmployeeAppSettings,
   saveEmployeeAppSettings,
   getQARules,
@@ -314,6 +317,10 @@ export default function SettingsView() {
   const [arrivalParkingInstructions, setArrivalParkingInstructions] = useState('');
   const [arrivalGoogleMapsUrl, setArrivalGoogleMapsUrl] = useState('');
   const [arrivalWelcomeMessage, setArrivalWelcomeMessage] = useState(DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+  const [voiceTriggerEnabled, setVoiceTriggerEnabled] = useState(false);
+  const [voiceTriggerPhrase, setVoiceTriggerPhrase] = useState(DEFAULT_VOICE_TRIGGER_PHRASE);
+  const [voiceTriggerMessage1, setVoiceTriggerMessage1] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_1);
+  const [voiceTriggerMessage2, setVoiceTriggerMessage2] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_2);
   const [savingEmployeeApp, setSavingEmployeeApp] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
   const [copiedIframe, setCopiedIframe] = useState(false);
@@ -546,6 +553,10 @@ export default function SettingsView() {
       setArrivalParkingInstructions(emp.arrivalParkingInstructions || '');
       setArrivalGoogleMapsUrl(emp.arrivalGoogleMapsUrl || '');
       setArrivalWelcomeMessage(emp.arrivalWelcomeMessage ?? DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+      setVoiceTriggerEnabled(Boolean(emp.voiceTriggerEnabled));
+      setVoiceTriggerPhrase(emp.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
+      setVoiceTriggerMessage1(emp.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
+      setVoiceTriggerMessage2(emp.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
     } catch (e) { console.error('employee app settings fetch failed:', e); }
     try {
       const parkingImg = await retryOnce(getParkingImageSettings);
@@ -1636,6 +1647,10 @@ export default function SettingsView() {
         arrivalParkingInstructions: arrivalParkingInstructions.trim(),
         arrivalGoogleMapsUrl: arrivalGoogleMapsUrl.trim(),
         arrivalWelcomeMessage: arrivalWelcomeMessage.trim(),
+        voiceTriggerEnabled,
+        voiceTriggerPhrase: voiceTriggerPhrase.trim(),
+        voiceTriggerMessage1: voiceTriggerMessage1.trim(),
+        voiceTriggerMessage2: voiceTriggerMessage2.trim(),
       });
       setEmployeeEnabled(Boolean(saved.employeeEnabled));
       setEmployeeUsername(saved.employeeUsername || 'employee');
@@ -1647,6 +1662,10 @@ export default function SettingsView() {
       setArrivalParkingInstructions(saved.arrivalParkingInstructions || '');
       setArrivalGoogleMapsUrl(saved.arrivalGoogleMapsUrl || '');
       setArrivalWelcomeMessage(saved.arrivalWelcomeMessage ?? DEFAULT_ARRIVAL_WELCOME_MESSAGE);
+      setVoiceTriggerEnabled(Boolean(saved.voiceTriggerEnabled));
+      setVoiceTriggerPhrase(saved.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
+      setVoiceTriggerMessage1(saved.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
+      setVoiceTriggerMessage2(saved.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
       triggerBanner('success', 'Employee App, arrival window, and voice calling settings saved.');
     } catch (err) {
       console.error(err);
@@ -3823,6 +3842,66 @@ export default function SettingsView() {
                   className="text-xs font-mono border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
                 <p className="text-[10px] text-slate-400">Leave blank to trigger on any SMS from the configured trigger sender numbers above.</p>
+              </div>
+            </div>
+
+            {/* Voice-Activated Offline Deterrence Alert */}
+            <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">Voice-Activated Offline Deterrence Alert</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Listens offline for the trigger phrase and speaks two deterrence messages aloud via Android TTS.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={voiceTriggerEnabled}
+                  aria-label="Enable Voice-Activated Offline Deterrence Alert"
+                  data-testid="settings-voice-trigger-enabled"
+                  onClick={() => setVoiceTriggerEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${voiceTriggerEnabled ? 'bg-rose-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${voiceTriggerEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Trigger Phrase</label>
+                <input
+                  type="text"
+                  data-testid="settings-voice-trigger-phrase"
+                  value={voiceTriggerPhrase}
+                  onChange={(e) => setVoiceTriggerPhrase(e.target.value)}
+                  placeholder="emergency"
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Deterrence Message 1</label>
+                  <textarea
+                    rows={2}
+                    data-testid="settings-voice-trigger-message-1"
+                    value={voiceTriggerMessage1}
+                    onChange={(e) => setVoiceTriggerMessage1(e.target.value)}
+                    placeholder={DEFAULT_VOICE_TRIGGER_MESSAGE_1}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Deterrence Message 2</label>
+                  <textarea
+                    rows={2}
+                    data-testid="settings-voice-trigger-message-2"
+                    value={voiceTriggerMessage2}
+                    onChange={(e) => setVoiceTriggerMessage2(e.target.value)}
+                    placeholder={DEFAULT_VOICE_TRIGGER_MESSAGE_2}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
               </div>
             </div>
 

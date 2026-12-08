@@ -657,6 +657,10 @@ class EmployeeAppSettingsInput(BaseModel):
     arrivalParkingInstructions: Optional[str] = Field(default=None, max_length=2000)
     arrivalGoogleMapsUrl: Optional[str] = Field(default=None, max_length=2000)
     arrivalWelcomeMessage: Optional[str] = Field(default=None, max_length=1000)
+    voiceTriggerEnabled: Optional[bool] = None
+    voiceTriggerPhrase: Optional[str] = None
+    voiceTriggerMessage1: Optional[str] = None
+    voiceTriggerMessage2: Optional[str] = None
 
     @field_validator("arrivalGoogleMapsUrl")
     @classmethod
@@ -670,6 +674,13 @@ class EmployeeAppSettingsInput(BaseModel):
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError("arrivalGoogleMapsUrl must be a valid http:// or https:// URL.")
         return trimmed
+
+
+class VoiceTriggerSettingsInput(BaseModel):
+    voiceTriggerEnabled: bool = False
+    voiceTriggerPhrase: str = "emergency"
+    voiceTriggerMessage1: str = "Tori, your current location and request for assistance has been sent to Police."
+    voiceTriggerMessage2: str = "Monitoring continues. Help is on the way Tori."
 
 
 class LocantoMessagePayload(BaseModel):
@@ -743,6 +754,7 @@ __all__ = [
     "WebRtcSignalAnswerInput",
     "WebRtcIceInput",
     "EmployeeAppSettingsInput",
+    "VoiceTriggerSettingsInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",

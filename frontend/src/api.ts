@@ -3950,11 +3950,48 @@ export interface EmployeeAppSettings {
   arrivalGoogleMapsUrl?: string;
   parkingImageUrl?: string;
   arrivalWelcomeMessage?: string;
+  voiceTriggerEnabled?: boolean;
+  voiceTriggerPhrase?: string;
+  voiceTriggerMessage1?: string;
+  voiceTriggerMessage2?: string;
   configVersion?: number;
+}
+
+export const DEFAULT_VOICE_TRIGGER_PHRASE = 'emergency';
+export const DEFAULT_VOICE_TRIGGER_MESSAGE_1 =
+  'Tori, your current location and request for assistance has been sent to Police.';
+export const DEFAULT_VOICE_TRIGGER_MESSAGE_2 =
+  'Monitoring continues. Help is on the way Tori.';
+
+export interface VoiceTriggerSettings {
+  voiceTriggerEnabled: boolean;
+  voiceTriggerPhrase: string;
+  voiceTriggerMessage1: string;
+  voiceTriggerMessage2: string;
+}
+
+function normalizeVoiceTriggerSettings(raw: Record<string, any> | null | undefined): VoiceTriggerSettings {
+  const data = raw ?? {};
+  return {
+    voiceTriggerEnabled: Boolean(data.voiceTriggerEnabled),
+    voiceTriggerPhrase:
+      data.voiceTriggerPhrase === undefined || data.voiceTriggerPhrase === null
+        ? DEFAULT_VOICE_TRIGGER_PHRASE
+        : String(data.voiceTriggerPhrase),
+    voiceTriggerMessage1:
+      data.voiceTriggerMessage1 === undefined || data.voiceTriggerMessage1 === null
+        ? DEFAULT_VOICE_TRIGGER_MESSAGE_1
+        : String(data.voiceTriggerMessage1),
+    voiceTriggerMessage2:
+      data.voiceTriggerMessage2 === undefined || data.voiceTriggerMessage2 === null
+        ? DEFAULT_VOICE_TRIGGER_MESSAGE_2
+        : String(data.voiceTriggerMessage2),
+  };
 }
 
 function normalizeEmployeeAppSettings(raw: Record<string, any>): EmployeeAppSettings {
   const hasTurn = Boolean(raw.hasWebrtcTurnPassword ?? raw.hasTurnCredential);
+  const voiceTrigger = normalizeVoiceTriggerSettings(raw);
   return {
     employeeEnabled: Boolean(raw.employeeEnabled),
     employeeUsername: String(raw.employeeUsername || 'employee'),
@@ -3985,8 +4022,33 @@ function normalizeEmployeeAppSettings(raw: Record<string, any>): EmployeeAppSett
       raw.arrivalWelcomeMessage === undefined || raw.arrivalWelcomeMessage === null
         ? DEFAULT_ARRIVAL_WELCOME_MESSAGE
         : String(raw.arrivalWelcomeMessage),
+    ...voiceTrigger,
     configVersion: Number(raw.configVersion ?? 1),
   };
+}
+
+export async function getVoiceTriggerSettings(): Promise<VoiceTriggerSettings> {
+  const response = await apiFetch(`${API_BASE}/api/employee/voice-trigger-settings`, { cache: 'no-store' });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.detail || `Failed to load voice trigger settings: ${response.statusText}`);
+  }
+  return normalizeVoiceTriggerSettings(await response.json());
+}
+
+export async function saveVoiceTriggerSettings(
+  payload: VoiceTriggerSettings,
+): Promise<VoiceTriggerSettings> {
+  const response = await apiFetch(`${API_BASE}/api/employee/voice-trigger-settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(errorPayload?.detail || `Failed to save voice trigger settings: ${response.statusText}`);
+  }
+  return normalizeVoiceTriggerSettings(await response.json());
 }
 
 export async function getEmployeeAppSettings(): Promise<EmployeeAppSettings> {

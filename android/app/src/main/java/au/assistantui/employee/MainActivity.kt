@@ -212,6 +212,18 @@ class MainActivity : AppCompatActivity() {
 
         if (configStore.hasAuthenticatedSession()) {
             startMonitorSafely()
+            if (configStore.voiceTriggerEnabled &&
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    EmployeeEventForegroundService.refreshVoiceTrigger(this)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Unable to refresh voice trigger FGS from onResume", t)
+                }
+            }
             verifySessionAndBuildIdAsync()
         }
     }

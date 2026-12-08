@@ -1,5 +1,6 @@
 package au.assistantui.employee
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -131,6 +133,16 @@ class EmployeeEventForegroundService : Service() {
                     return START_NOT_STICKY
                 }
             }
+            ACTION_CANCEL_VOICE_ALERT -> {
+                VoiceTriggerManager.getInstance(this).cancelCountdown()
+                if (!configStore.hasAuthenticatedSession()) {
+                    stopMonitorAndSelf()
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_REFRESH_VOICE_TRIGGER -> {
+                syncVoiceTriggerFromConfig()
+            }
         }
 
         if (!configStore.hasAuthenticatedSession()) {
@@ -139,6 +151,7 @@ class EmployeeEventForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        syncVoiceTriggerFromConfig()
         ensureSseWorkerRunning()
         return START_STICKY
     }
@@ -148,6 +161,7 @@ class EmployeeEventForegroundService : Service() {
     override fun onDestroy() {
         running.set(false)
         configStore.sseConnected = false
+        VoiceTriggerManager.getInstance(this).shutdown()
         interruptCurrentCallAndWakeReconnect()
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
@@ -158,12 +172,50 @@ class EmployeeEventForegroundService : Service() {
 
     private fun promoteToForeground(statusText: String) {
         val notification = buildMonitorNotification(statusText)
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val wantsMicFgs = configStore.voiceTriggerEnabled && hasMicPermission
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgsType = if (wantsMicFgs) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            try {
+                ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Microphone FGS promotion denied; falling back to SPECIAL_USE", e)
+                ServiceCompat.startForeground(
+                    this,
+                    FGS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Microphone FGS promotion illegal state; falling back to SPECIAL_USE", e)
+                ServiceCompat.startForeground(
+                    this,
+                    FGS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            }
         } else {
-            0
+            ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, 0)
         }
-        ServiceCompat.startForeground(this, FGS_NOTIFICATION_ID, notification, fgsType)
+    }
+
+    private fun syncVoiceTriggerFromConfig() {
+        VoiceTriggerManager.getInstance(this).syncConfig(
+            enabled = configStore.voiceTriggerEnabled,
+            phrase = configStore.voiceTriggerPhrase,
+            msg1 = configStore.voiceTriggerMessage1,
+            msg2 = configStore.voiceTriggerMessage2
+        )
     }
 
     private fun updateMonitorStatus(statusText: String) {
@@ -196,6 +248,7 @@ class EmployeeEventForegroundService : Service() {
     private fun stopMonitorAndSelf() {
         running.set(false)
         configStore.sseConnected = false
+        VoiceTriggerManager.getInstance(this).shutdown()
         interruptCurrentCallAndWakeReconnect()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -365,6 +418,7 @@ class EmployeeEventForegroundService : Service() {
                 if (rawBody.isBlank()) return false
                 val json = JSONObject(rawBody)
                 val syncResult = configStore.syncFromAppConfigJson(json)
+                syncVoiceTriggerFromConfig()
                 if (syncResult.frontendBuildChanged) {
                     Log.i(
                         TAG,
@@ -483,6 +537,8 @@ class EmployeeEventForegroundService : Service() {
         const val ACTION_STOP_SERVICE = "au.assistantui.employee.ACTION_STOP_SERVICE"
         const val ACTION_ACK_ALERT = "au.assistantui.employee.ACTION_ACK_ALERT"
         const val ACTION_OFFLINE_SMS_ALERT = "au.assistantui.employee.ACTION_OFFLINE_SMS_ALERT"
+        const val ACTION_CANCEL_VOICE_ALERT = "au.assistantui.employee.ACTION_CANCEL_VOICE_ALERT"
+        const val ACTION_REFRESH_VOICE_TRIGGER = "au.assistantui.employee.ACTION_REFRESH_VOICE_TRIGGER"
 
         const val ACTION_WEBVIEW_RELOAD = "au.assistantui.employee.ACTION_WEBVIEW_RELOAD"
         const val ACTION_AUTH_REVOKED = "au.assistantui.employee.ACTION_AUTH_REVOKED"
@@ -494,6 +550,13 @@ class EmployeeEventForegroundService : Service() {
         fun startOrReconnect(context: Context) {
             val intent = Intent(context, EmployeeEventForegroundService::class.java).apply {
                 action = ACTION_START_OR_RECONNECT
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun refreshVoiceTrigger(context: Context) {
+            val intent = Intent(context, EmployeeEventForegroundService::class.java).apply {
+                action = ACTION_REFRESH_VOICE_TRIGGER
             }
             ContextCompat.startForegroundService(context, intent)
         }

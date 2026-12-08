@@ -46,6 +46,8 @@ except ImportError:
 
 
 _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
+    ("GET", re.compile(r"^/api/employee/voice-trigger-settings$")),
+    ("PUT", re.compile(r"^/api/employee/voice-trigger-settings$")),
     ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
     ("POST", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),
     ("DELETE", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),

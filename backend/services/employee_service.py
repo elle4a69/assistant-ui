@@ -75,6 +75,10 @@ DEFAULT_STUN_URLS: List[str] = [
     "stun:stun.cloudflare.com:3478",
 ]
 
+DEFAULT_VOICE_TRIGGER_PHRASE = "emergency"
+DEFAULT_VOICE_TRIGGER_MESSAGE_1 = "Tori, your current location and request for assistance has been sent to Police."
+DEFAULT_VOICE_TRIGGER_MESSAGE_2 = "Monitoring continues. Help is on the way Tori."
+
 DEFAULT_ARRIVAL_QUICK_REPLIES: List[Dict[str, Any]] = [
     {"slot": 0, "label": "5min", "message": "Give me 5 mins, won't be long!"},
     {"slot": 1, "label": "10min", "message": "Give me 10 mins, won't be long!"},
@@ -246,8 +250,41 @@ def _default_employee_config() -> Dict[str, Any]:
         "arrivalGoogleMapsUrl": "",
         "arrivalWelcomeMessage": "You'll receive instructions to find my apartment. I'll send instructions here, so don't close this window.",
         "arrivalQuickReplies": [dict(item) for item in DEFAULT_ARRIVAL_QUICK_REPLIES],
+        "voiceTriggerEnabled": False,
+        "voiceTriggerPhrase": DEFAULT_VOICE_TRIGGER_PHRASE,
+        "voiceTriggerMessage1": DEFAULT_VOICE_TRIGGER_MESSAGE_1,
+        "voiceTriggerMessage2": DEFAULT_VOICE_TRIGGER_MESSAGE_2,
         "configVersion": 1,
     }
+
+
+def _validate_voice_trigger_settings(
+    enabled: Any,
+    phrase: Any,
+    message1: Any,
+    message2: Any,
+) -> Tuple[bool, str, str, str]:
+    """Validate and normalize voice-activated deterrence alert settings."""
+    enabled_bool = bool(enabled)
+    clean_phrase = str(phrase if phrase is not None else "").strip()
+    clean_msg1 = str(message1 if message1 is not None else "").strip()
+    clean_msg2 = str(message2 if message2 is not None else "").strip()
+
+    if enabled_bool:
+        if len(clean_phrase) < 3 or len(clean_phrase) > 100:
+            raise ValueError("voiceTriggerPhrase must be between 3 and 100 characters when voice trigger is enabled.")
+    else:
+        if not clean_phrase:
+            clean_phrase = DEFAULT_VOICE_TRIGGER_PHRASE
+        elif len(clean_phrase) > 100:
+            raise ValueError("voiceTriggerPhrase must be 100 characters or fewer.")
+
+    if not clean_msg1 or len(clean_msg1) > 300:
+        raise ValueError("voiceTriggerMessage1 must be between 1 and 300 characters.")
+    if not clean_msg2 or len(clean_msg2) > 300:
+        raise ValueError("voiceTriggerMessage2 must be between 1 and 300 characters.")
+
+    return enabled_bool, clean_phrase, clean_msg1, clean_msg2
 
 
 def _normalize_arrival_quick_replies(raw: Any) -> List[Dict[str, Any]]:
@@ -342,6 +379,13 @@ def load_employee_app_config() -> Dict[str, Any]:
     else:
         cfg["arrivalWelcomeMessage"] = str(raw_welcome).strip()[:1000]
     cfg["arrivalQuickReplies"] = _normalize_arrival_quick_replies(cfg.get("arrivalQuickReplies"))
+    cfg["voiceTriggerEnabled"] = bool(cfg.get("voiceTriggerEnabled", False))
+    raw_vt_phrase = str(cfg.get("voiceTriggerPhrase") or "").strip()[:100]
+    cfg["voiceTriggerPhrase"] = raw_vt_phrase if len(raw_vt_phrase) >= 3 else DEFAULT_VOICE_TRIGGER_PHRASE
+    raw_vt_msg1 = str(cfg.get("voiceTriggerMessage1") or "").strip()[:300]
+    cfg["voiceTriggerMessage1"] = raw_vt_msg1 or DEFAULT_VOICE_TRIGGER_MESSAGE_1
+    raw_vt_msg2 = str(cfg.get("voiceTriggerMessage2") or "").strip()[:300]
+    cfg["voiceTriggerMessage2"] = raw_vt_msg2 or DEFAULT_VOICE_TRIGGER_MESSAGE_2
     cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
     return cfg
 
@@ -373,6 +417,10 @@ def public_employee_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[
         "arrivalGoogleMapsUrl": resolved["arrivalGoogleMapsUrl"],
         "arrivalWelcomeMessage": resolved["arrivalWelcomeMessage"],
         "arrivalQuickReplies": [dict(item) for item in resolved["arrivalQuickReplies"]],
+        "voiceTriggerEnabled": bool(resolved["voiceTriggerEnabled"]),
+        "voiceTriggerPhrase": resolved["voiceTriggerPhrase"],
+        "voiceTriggerMessage1": resolved["voiceTriggerMessage1"],
+        "voiceTriggerMessage2": resolved["voiceTriggerMessage2"],
         "configVersion": resolved["configVersion"],
     }
 
@@ -451,6 +499,33 @@ def save_employee_app_config(
             else str(updates.get("arrivalWelcomeMessage") or "").strip()[:1000]
         )
 
+        vt_enabled_in = (
+            current["voiceTriggerEnabled"]
+            if updates.get("voiceTriggerEnabled") is None
+            else updates.get("voiceTriggerEnabled")
+        )
+        vt_phrase_in = (
+            current["voiceTriggerPhrase"]
+            if updates.get("voiceTriggerPhrase") is None
+            else updates.get("voiceTriggerPhrase")
+        )
+        vt_msg1_in = (
+            current["voiceTriggerMessage1"]
+            if updates.get("voiceTriggerMessage1") is None
+            else updates.get("voiceTriggerMessage1")
+        )
+        vt_msg2_in = (
+            current["voiceTriggerMessage2"]
+            if updates.get("voiceTriggerMessage2") is None
+            else updates.get("voiceTriggerMessage2")
+        )
+        vt_enabled, vt_phrase, vt_msg1, vt_msg2 = _validate_voice_trigger_settings(
+            vt_enabled_in,
+            vt_phrase_in,
+            vt_msg1_in,
+            vt_msg2_in,
+        )
+
         next_epoch = int(current.get("authEpoch") or 1)
         if (
             password_changed
@@ -489,6 +564,10 @@ def save_employee_app_config(
             "arrivalGoogleMapsUrl": arrival_maps_url,
             "arrivalWelcomeMessage": arrival_welcome,
             "arrivalQuickReplies": [dict(item) for item in current["arrivalQuickReplies"]],
+            "voiceTriggerEnabled": vt_enabled,
+            "voiceTriggerPhrase": vt_phrase,
+            "voiceTriggerMessage1": vt_msg1,
+            "voiceTriggerMessage2": vt_msg2,
             "configVersion": next_version,
         }
 
@@ -512,6 +591,7 @@ def save_employee_app_config(
             "ackEndpoint": None,
             "deepLinkPath": "/bookings",
             "configVersion": saved_payload["configVersion"],
+            "voiceTriggerEnabled": saved_payload["voiceTriggerEnabled"],
             "frontendBuildId": compute_frontend_build_id(),
         },
     )
@@ -569,6 +649,53 @@ def save_arrival_quick_replies(items: Any) -> List[Dict[str, Any]]:
     return [dict(item) for item in load_employee_app_config()["arrivalQuickReplies"]]
 
 
+def save_voice_trigger_settings(
+    enabled: bool,
+    phrase: str,
+    message1: str,
+    message2: str,
+) -> Dict[str, Any]:
+    """Validate and atomically persist voice-trigger deterrence settings and emit config_updated SSE."""
+    valid_enabled, valid_phrase, valid_msg1, valid_msg2 = _validate_voice_trigger_settings(
+        enabled,
+        phrase,
+        message1,
+        message2,
+    )
+
+    with _employee_config_lock:
+        current = load_employee_app_config()
+        next_version = int(current.get("configVersion") or 1) + 1
+        saved_payload = dict(current)
+        saved_payload["voiceTriggerEnabled"] = valid_enabled
+        saved_payload["voiceTriggerPhrase"] = valid_phrase
+        saved_payload["voiceTriggerMessage1"] = valid_msg1
+        saved_payload["voiceTriggerMessage2"] = valid_msg2
+        saved_payload["configVersion"] = next_version
+
+        path = _resolve_employee_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(saved_payload, handle, indent=2)
+        os.replace(tmp_path, path)
+
+    publish_employee_event(
+        event_type="config_updated",
+        payload={
+            "configVersion": next_version,
+            "voiceTriggerEnabled": valid_enabled,
+        },
+    )
+    return {
+        "voiceTriggerEnabled": valid_enabled,
+        "voiceTriggerPhrase": valid_phrase,
+        "voiceTriggerMessage1": valid_msg1,
+        "voiceTriggerMessage2": valid_msg2,
+        "configVersion": next_version,
+    }
+
+
 def build_webrtc_ice_servers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Build standard RTCIceServer entries from saved STUN and TURN settings."""
     resolved = cfg if cfg is not None else load_employee_app_config()
@@ -618,6 +745,10 @@ def build_employee_app_config_response() -> Dict[str, Any]:
         "webrtcIceServers": build_webrtc_ice_servers(cfg),
         "webrtcForceRelay": bool(cfg["webrtcForceRelay"]),
         "arrivalQuickReplies": [dict(item) for item in cfg["arrivalQuickReplies"]],
+        "voiceTriggerEnabled": bool(cfg["voiceTriggerEnabled"]),
+        "voiceTriggerPhrase": cfg["voiceTriggerPhrase"],
+        "voiceTriggerMessage1": cfg["voiceTriggerMessage1"],
+        "voiceTriggerMessage2": cfg["voiceTriggerMessage2"],
         "defaultStartPath": "/bookings",
     }
 
@@ -931,6 +1062,9 @@ __all__ = [
     "SSE_KEEPALIVE_INTERVAL_SECONDS",
     "CALL_RING_TIMEOUT_SECONDS",
     "DEFAULT_STUN_URLS",
+    "DEFAULT_VOICE_TRIGGER_PHRASE",
+    "DEFAULT_VOICE_TRIGGER_MESSAGE_1",
+    "DEFAULT_VOICE_TRIGGER_MESSAGE_2",
     "DEFAULT_ARRIVAL_QUICK_REPLIES",
     "redact_phone_numbers",
     "sanitize_employee_payload",
@@ -940,6 +1074,7 @@ __all__ = [
     "public_employee_settings_view",
     "save_employee_app_config",
     "save_arrival_quick_replies",
+    "save_voice_trigger_settings",
     "build_webrtc_ice_servers",
     "compute_frontend_build_id",
     "build_employee_app_config_response",

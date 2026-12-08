@@ -68,6 +68,7 @@ class EmployeeJsBridge(
             Log.w(TAG, "Blocked enterCallAudioMode from untrusted WebView origin")
             return
         }
+        VoiceTriggerManager.getInstance(appContext).pauseForCall()
         AlarmEngine.getInstance(appContext).stopAndRestoreForVoiceCall()
 
         try {
@@ -113,6 +114,8 @@ class EmployeeJsBridge(
             }
         } catch (t: Throwable) {
             Log.e(TAG, "exitCallAudioMode() failed", t)
+        } finally {
+            VoiceTriggerManager.getInstance(appContext).resumeAfterCall()
         }
     }
 

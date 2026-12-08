@@ -1,3 +1,8 @@
+import java.io.File
+import java.net.URI
+import java.util.UUID
+import java.util.zip.ZipInputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -74,7 +79,72 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.2")
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.alphacephei:vosk-android:0.3.75")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+tasks.register("ensureVoskModel") {
+    val modelDir = file("src/main/assets/model-en-us")
+    val markerFile = file("src/main/assets/model-en-us/am/final.mdl")
+    val uuidFile = file("src/main/assets/model-en-us/uuid")
+    val toolchainDir = rootProject.file("../tmp/android-toolchain")
+    val zipFile = if (toolchainDir.exists()) {
+        File(toolchainDir, "vosk-model-small-en-us-0.15.zip")
+    } else {
+        layout.buildDirectory.file("tmp/vosk-model-small-en-us-0.15.zip").get().asFile
+    }
+
+    doLast {
+        if (!markerFile.exists()) {
+            zipFile.parentFile?.mkdirs()
+            if (!zipFile.exists() || zipFile.length() < 10_000_000L) {
+                val url = URI("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip").toURL()
+                logger.lifecycle("Downloading Vosk model from $url to ${zipFile.absolutePath}...")
+                url.openStream().use { input ->
+                    zipFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            logger.lifecycle("Extracting Vosk model into ${modelDir.absolutePath}...")
+            modelDir.mkdirs()
+            val prefix = "vosk-model-small-en-us-0.15/"
+            ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val relName = if (entry.name.startsWith(prefix)) {
+                        entry.name.removePrefix(prefix)
+                    } else {
+                        entry.name
+                    }
+                    if (relName.isNotEmpty()) {
+                        val outFile = File(modelDir, relName)
+                        if (!outFile.canonicalPath.startsWith(modelDir.canonicalPath + File.separator)) {
+                            throw GradleException("Zip entry escapes modelDir: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            outFile.outputStream().use { out ->
+                                zis.copyTo(out)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        if (!uuidFile.exists()) {
+            uuidFile.parentFile?.mkdirs()
+            uuidFile.writeText(UUID.randomUUID().toString())
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("ensureVoskModel")
 }

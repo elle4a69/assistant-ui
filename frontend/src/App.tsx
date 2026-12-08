@@ -11,16 +11,22 @@ import ArrivalProviderView from './ArrivalProviderView'
 import {
   acknowledgeArrivalSession,
   acknowledgeBookingEndWarning,
+  DEFAULT_VOICE_TRIGGER_MESSAGE_1,
+  DEFAULT_VOICE_TRIGGER_MESSAGE_2,
+  DEFAULT_VOICE_TRIGGER_PHRASE,
   getAdminAuthStatus,
+  getVoiceTriggerSettings,
   listArrivalSessions,
   listBookings,
   listThreads,
   loginAdmin,
   logoutAdmin,
   redactPhoneText,
+  saveVoiceTriggerSettings,
   type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
+  type VoiceTriggerSettings,
 } from './api'
 import {
   dismissArrivalPushNotification,
@@ -54,6 +60,8 @@ import {
   SquareTerminal,
   Clock,
   ShieldAlert,
+  Mic,
+  X,
 } from 'lucide-react'
 
 const AgentConsole = lazy(() => import('./AgentConsole'))
@@ -139,6 +147,55 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const triggeredBookingEndCyclesRef = useRef<Set<string>>(new Set());
   const [employeeBookingsTab, setEmployeeBookingsTab] = useState<'bookings' | 'availability'>(resolveEmployeeBookingsTab);
   const nativeBridge = getEmployeeNativeBridge();
+  const [voiceAlertModalOpen, setVoiceAlertModalOpen] = useState(false);
+  const [voiceAlertLoading, setVoiceAlertLoading] = useState(false);
+  const [voiceAlertSaving, setVoiceAlertSaving] = useState(false);
+  const [voiceAlertError, setVoiceAlertError] = useState('');
+  const [voiceAlertSaved, setVoiceAlertSaved] = useState(false);
+  const [voiceAlertForm, setVoiceAlertForm] = useState<VoiceTriggerSettings>({
+    voiceTriggerEnabled: false,
+    voiceTriggerPhrase: DEFAULT_VOICE_TRIGGER_PHRASE,
+    voiceTriggerMessage1: DEFAULT_VOICE_TRIGGER_MESSAGE_1,
+    voiceTriggerMessage2: DEFAULT_VOICE_TRIGGER_MESSAGE_2,
+  });
+
+  const openVoiceAlertModal = () => {
+    setVoiceAlertModalOpen(true);
+    setVoiceAlertError('');
+    setVoiceAlertSaved(false);
+    setVoiceAlertLoading(true);
+    void getVoiceTriggerSettings()
+      .then((settings) => {
+        setVoiceAlertForm(settings);
+      })
+      .catch((err) => {
+        setVoiceAlertError(err instanceof Error ? err.message : 'Failed to load voice alert settings.');
+      })
+      .finally(() => {
+        setVoiceAlertLoading(false);
+      });
+  };
+
+  const handleSaveVoiceAlert = async (event: FormEvent) => {
+    event.preventDefault();
+    setVoiceAlertSaving(true);
+    setVoiceAlertError('');
+    setVoiceAlertSaved(false);
+    try {
+      const saved = await saveVoiceTriggerSettings({
+        voiceTriggerEnabled: voiceAlertForm.voiceTriggerEnabled,
+        voiceTriggerPhrase: voiceAlertForm.voiceTriggerPhrase.trim(),
+        voiceTriggerMessage1: voiceAlertForm.voiceTriggerMessage1.trim(),
+        voiceTriggerMessage2: voiceAlertForm.voiceTriggerMessage2.trim(),
+      });
+      setVoiceAlertForm(saved);
+      setVoiceAlertSaved(true);
+    } catch (err) {
+      setVoiceAlertError(err instanceof Error ? err.message : 'Failed to save voice alert settings.');
+    } finally {
+      setVoiceAlertSaving(false);
+    }
+  };
 
   const [view, setView] = useState<PortalView>(() => resolveViewFromLocation(initialPath, isEmployee));
 
@@ -665,6 +722,17 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           )}
 
           <div className="flex items-center gap-2">
+            {isEmployee && (
+              <button
+                type="button"
+                data-testid="employee-voice-alert-button"
+                onClick={openVoiceAlertModal}
+                className="flex items-center gap-1.5 rounded-lg border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 hover:bg-rose-900 cursor-pointer"
+                title="Voice-Activated Alert Settings"
+              >
+                <Mic className="h-3.5 w-3.5" /> Voice Alert
+              </button>
+            )}
             {nativeBridge && (
               <button
                 onClick={() => nativeBridge.openDeviceReadiness?.()}
@@ -779,6 +847,143 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             ))}
           </div>
         </nav>
+      )}
+
+      {isEmployee && voiceAlertModalOpen && !isStandalone && (
+        <div
+          data-testid="employee-voice-alert-modal"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="employee-voice-alert-title"
+        >
+          <form
+            onSubmit={handleSaveVoiceAlert}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Mic className="h-4 w-4 text-rose-600" />
+                <h2 id="employee-voice-alert-title" className="text-sm font-black text-slate-800">
+                  Voice-Activated Alert Settings
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoiceAlertModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 cursor-pointer"
+                aria-label="Close voice alert settings"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5 text-xs">
+              {voiceAlertLoading ? (
+                <p className="py-4 text-center text-xs font-semibold text-slate-500">Loading voice alert settings…</p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+                    <div>
+                      <p className="font-bold text-slate-800">Offline Voice Trigger</p>
+                      <p className="text-[11px] text-slate-500">
+                        Listen offline for the trigger phrase and speak deterrence messages aloud.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={voiceAlertForm.voiceTriggerEnabled}
+                      aria-label="Enable Voice-Activated Alert"
+                      data-testid="employee-voice-alert-enabled"
+                      onClick={() => {
+                        setVoiceAlertSaved(false);
+                        setVoiceAlertForm(prev => ({ ...prev, voiceTriggerEnabled: !prev.voiceTriggerEnabled }));
+                      }}
+                      className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${voiceAlertForm.voiceTriggerEnabled ? 'bg-rose-600' : 'bg-slate-300'}`}
+                    >
+                      <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${voiceAlertForm.voiceTriggerEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                    </button>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Trigger Phrase</span>
+                    <input
+                      type="text"
+                      data-testid="employee-voice-alert-phrase"
+                      value={voiceAlertForm.voiceTriggerPhrase}
+                      onChange={(e) => {
+                        setVoiceAlertSaved(false);
+                        setVoiceAlertForm(prev => ({ ...prev, voiceTriggerPhrase: e.target.value }));
+                      }}
+                      placeholder="emergency"
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Deterrence Message 1</span>
+                    <textarea
+                      rows={2}
+                      data-testid="employee-voice-alert-message-1"
+                      value={voiceAlertForm.voiceTriggerMessage1}
+                      onChange={(e) => {
+                        setVoiceAlertSaved(false);
+                        setVoiceAlertForm(prev => ({ ...prev, voiceTriggerMessage1: e.target.value }));
+                      }}
+                      placeholder={DEFAULT_VOICE_TRIGGER_MESSAGE_1}
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Deterrence Message 2</span>
+                    <textarea
+                      rows={2}
+                      data-testid="employee-voice-alert-message-2"
+                      value={voiceAlertForm.voiceTriggerMessage2}
+                      onChange={(e) => {
+                        setVoiceAlertSaved(false);
+                        setVoiceAlertForm(prev => ({ ...prev, voiceTriggerMessage2: e.target.value }));
+                      }}
+                      placeholder={DEFAULT_VOICE_TRIGGER_MESSAGE_2}
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                  </label>
+                </>
+              )}
+
+              {voiceAlertError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  {voiceAlertError}
+                </p>
+              )}
+              {voiceAlertSaved && (
+                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">
+                  Voice alert settings saved.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setVoiceAlertModalOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                data-testid="employee-voice-alert-save"
+                disabled={voiceAlertLoading || voiceAlertSaving}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                {voiceAlertSaving ? 'Saving...' : 'Save Settings'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {newBookingAlert && !isStandalone && (
