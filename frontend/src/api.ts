@@ -3362,6 +3362,7 @@ export interface AiPhotoItem {
   sizeBytes: number;
   createdAt: string;
   url: string;
+  okToShare?: boolean;
 }
 
 export async function getAiPhotos(): Promise<AiPhotoItem[]> {
@@ -3403,6 +3404,26 @@ export async function deleteAiPhoto(photoId: string): Promise<void> {
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.detail || `Failed to delete AI photo (${response.status})`);
   }
+}
+
+export async function updateAiPhoto(
+  photoId: string,
+  patch: { label?: string; okToShare?: boolean },
+): Promise<AiPhotoItem> {
+  const response = await apiFetch(`${API_BASE}/api/settings/ai-photos/${encodeURIComponent(photoId)}`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.detail || `Failed to update AI photo (${response.status})`);
+  }
+  const data = await response.json();
+  return data.photo ?? data;
 }
 
 export interface FileContentResponse {

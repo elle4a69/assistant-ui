@@ -22,6 +22,7 @@ from backend.services.ai_photo_service import (
     MAX_AI_PHOTO_BYTES,
     get_ai_photo_file_path,
     load_ai_photo_attachments,
+    update_ai_photo,
 )
 from backend.services.sms_service import run_sms_reply_logic
 
@@ -96,6 +97,7 @@ def test_ai_photos_rbac_and_crud_endpoints(isolated_ai_photo_env):
     assert unauth.get("/api/settings/ai-photos").status_code == 401
     assert unauth.post("/api/settings/ai-photos", files={"file": ("p.png", PNG_BYTES, "image/png")}).status_code == 401
     assert unauth.delete("/api/settings/ai-photos/abc").status_code == 401
+    assert unauth.patch("/api/settings/ai-photos/abc", json={"label": "x"}).status_code == 401
     assert unauth.get("/api/settings/ai-photos/abc/file").status_code == 401
 
     admin = _login_admin()
@@ -103,6 +105,7 @@ def test_ai_photos_rbac_and_crud_endpoints(isolated_ai_photo_env):
     assert emp.get("/api/settings/ai-photos").status_code == 403
     assert emp.post("/api/settings/ai-photos", files={"file": ("p.png", PNG_BYTES, "image/png")}).status_code == 403
     assert emp.delete("/api/settings/ai-photos/abc").status_code == 403
+    assert emp.patch("/api/settings/ai-photos/abc", json={"label": "x"}).status_code == 403
     assert emp.get("/api/settings/ai-photos/abc/file").status_code == 403
 
     # Validation: 415 bad bytes / GIF, 413 > 1.5MB
@@ -130,6 +133,7 @@ def test_ai_photos_rbac_and_crud_endpoints(isolated_ai_photo_env):
     assert photo1["mediaType"] == "image/png"
     assert photo1["filename"].endswith(".png")
     assert photo1["label"] == "Studio exterior"
+    assert photo1["okToShare"] is True
     assert photo1["url"] == f"/api/settings/ai-photos/{photo1['id']}/file"
 
     up2 = admin.post(
@@ -156,6 +160,33 @@ def test_ai_photos_rbac_and_crud_endpoints(isolated_ai_photo_env):
 
     assert get_ai_photo_file_path("../../etc/passwd") is None
     assert admin.get("/api/settings/ai-photos/missing-id/file").status_code == 404
+
+    # Patch: 400 empty payload, 404 missing, 200 update label/clear label/toggle okToShare
+    assert admin.patch(f"/api/settings/ai-photos/{photo1['id']}", json={}).status_code == 400
+    assert admin.patch("/api/settings/ai-photos/missing-id", json={"label": "Updated"}).status_code == 404
+    assert update_ai_photo("../../etc/passwd", label="Updated") is None
+
+    patch_label = admin.patch(f"/api/settings/ai-photos/{photo1['id']}", json={"label": "Updated studio"})
+    assert patch_label.status_code == 200
+    assert patch_label.json()["photo"]["label"] == "Updated studio"
+    assert patch_label.json()["photo"]["okToShare"] is True
+
+    patch_clear_and_hide = admin.patch(
+        f"/api/settings/ai-photos/{photo1['id']}",
+        json={"label": "   ", "okToShare": False},
+    )
+    assert patch_clear_and_hide.status_code == 200
+    assert patch_clear_and_hide.json()["photo"]["label"] == ""
+    assert patch_clear_and_hide.json()["photo"]["okToShare"] is False
+
+    # Attachments helper skips okToShare=False
+    assert load_ai_photo_attachments([photo1["id"]]) == []
+    assert [a["name"] for a in load_ai_photo_attachments([photo1["id"], photo2["id"]])] == [photo2["filename"]]
+
+    # Re-enable okToShare on photo1 and verify attachments helper returns it
+    patch_show = admin.patch(f"/api/settings/ai-photos/{photo1['id']}", json={"okToShare": True})
+    assert patch_show.status_code == 200
+    assert patch_show.json()["photo"]["okToShare"] is True
 
     # Attachments helper
     atts = load_ai_photo_attachments([photo1["id"]])
@@ -350,3 +381,89 @@ def test_sms_service_send_ai_photos_training_vs_live_mms(isolated_ai_photo_env, 
         ).one()
         meta_live = json.loads(ev_live.meta)
         assert meta_live["mmsPhotoIds"] == [photo["id"]]
+
+
+def test_sms_service_omits_non_shareable_ai_photos(isolated_ai_photo_env, monkeypatch):
+    TestingSession, _ = isolated_ai_photo_env
+    admin = _login_admin()
+    shareable = admin.post(
+        "/api/settings/ai-photos",
+        data={"label": "Front lounge"},
+        files={"file": ("lounge.jpg", JPEG_BYTES, "image/jpeg")},
+    ).json()["photo"]
+    hidden = admin.post(
+        "/api/settings/ai-photos",
+        data={"label": "Private office"},
+        files={"file": ("office.png", PNG_BYTES, "image/png")},
+    ).json()["photo"]
+
+    patch_res = admin.patch(
+        f"/api/settings/ai-photos/{hidden['id']}",
+        json={"okToShare": False},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["photo"]["okToShare"] is False
+
+    now = datetime.utcnow()
+    with TestingSession() as db:
+        db.add_all([
+            Thread(
+                id="t-photo-partial",
+                customer_phone="+61455111444",
+                sms_account_key="primary",
+                state="auto-reply",
+                sla_due_at=now + timedelta(hours=24),
+            ),
+            Thread(
+                id="t-photo-none",
+                customer_phone="+61455111555",
+                sms_account_key="primary",
+                state="auto-reply",
+                sla_due_at=now + timedelta(hours=24),
+            ),
+        ])
+        db.add_all([
+            Message(id="mc-partial", thread_id="t-photo-partial", role="customer", text="Got photos?", at=now),
+            Message(id="mc-none", thread_id="t-photo-none", role="customer", text="Got photos?", at=now),
+        ])
+        db.commit()
+
+    class _NoToolResponses:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(output=[], output_text="Here are our details.")
+
+    # 1. One shareable, one hidden -> only shareable in instructions, send_ai_photos tool present
+    fake_partial = SimpleNamespace(responses=_NoToolResponses())
+    monkeypatch.setattr(main, "openai_client", fake_partial)
+    monkeypatch.setattr(main, "TRAINING_MODE_ENABLED", True)
+
+    with TestingSession() as db:
+        run_sms_reply_logic(db, "t-photo-partial", "Got photos?", "pm-partial-1", now)
+
+    partial_call = fake_partial.responses.calls[0]
+    partial_tool_names = [t["name"] for t in partial_call["tools"]]
+    assert "send_ai_photos" in partial_tool_names
+    assert shareable["id"] in partial_call["instructions"]
+    assert "Front lounge" in partial_call["instructions"]
+    assert hidden["id"] not in partial_call["instructions"]
+    assert "Private office" not in partial_call["instructions"]
+
+    # 2. All photos hidden -> send_ai_photos tool omitted and no gallery section in instructions
+    assert admin.patch(f"/api/settings/ai-photos/{shareable['id']}", json={"okToShare": False}).status_code == 200
+
+    fake_none = SimpleNamespace(responses=_NoToolResponses())
+    monkeypatch.setattr(main, "openai_client", fake_none)
+
+    with TestingSession() as db:
+        run_sms_reply_logic(db, "t-photo-none", "Got photos?", "pm-none-1", now)
+
+    none_call = fake_none.responses.calls[0]
+    none_tool_names = [t["name"] for t in none_call["tools"]]
+    assert "send_ai_photos" not in none_tool_names
+    assert "Available gallery photos" not in none_call["instructions"]
+    assert shareable["id"] not in none_call["instructions"]
+    assert hidden["id"] not in none_call["instructions"]

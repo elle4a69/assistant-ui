@@ -45,6 +45,7 @@ try:
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
+        AiPhotoUpdateInput,
     )
     from backend.services.settings_service import (
         load_business_variables,
@@ -73,6 +74,7 @@ try:
         get_ai_photo_meta,
         load_ai_photos,
         save_ai_photo,
+        update_ai_photo,
     )
     from backend.services.media_asset_service import (
         ImageTooLargeError,
@@ -111,6 +113,7 @@ except ImportError:
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
+        AiPhotoUpdateInput,
     )
     from services.settings_service import (
         load_business_variables,
@@ -139,6 +142,7 @@ except ImportError:
         get_ai_photo_meta,
         load_ai_photos,
         save_ai_photo,
+        update_ai_photo,
     )
     from services.media_asset_service import (
         ImageTooLargeError,
@@ -1109,6 +1113,21 @@ async def upload_ai_photo(
     return {"status": "ok", "photo": photo}
 
 
+@router.patch("/api/settings/ai-photos/{photo_id}")
+def update_ai_photo_endpoint(photo_id: str, payload: AiPhotoUpdateInput):
+    try:
+        updated = update_ai_photo(
+            photo_id,
+            label=payload.label,
+            ok_to_share=payload.okToShare,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="AI photo not found")
+    return {"status": "ok", "photo": updated}
+
+
 @router.delete("/api/settings/ai-photos/{photo_id}")
 def remove_ai_photo(photo_id: str):
     if not delete_ai_photo(photo_id):
@@ -1162,6 +1181,7 @@ __all__ = [
     "get_public_parking_image",
     "list_ai_photos",
     "upload_ai_photo",
+    "update_ai_photo_endpoint",
     "remove_ai_photo",
     "get_ai_photo_file",
 ]

@@ -689,3 +689,63 @@ test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert
   assert.match(appSrc, /getVoiceTriggerSettings\(\)/);
   assert.match(appSrc, /saveVoiceTriggerSettings\(/);
 });
+
+test('updateAiPhoto sends PATCH with credentials include, JSON body, and propagates errors', async () => {
+  const calls = [];
+  const updatedPhoto = {
+    id: 'photo/1',
+    label: 'Lounge & entrance',
+    mediaType: 'image/jpeg',
+    sizeBytes: 20480,
+    createdAt: '2026-12-08T00:00:00Z',
+    url: '/api/settings/ai-photos/photo%2F1',
+    okToShare: false,
+  };
+  const api = await loadApiModule(async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ photo: updatedPhoto }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+
+  const result = await api.updateAiPhoto('photo/1', { label: 'Lounge & entrance', okToShare: false });
+  assert.deepEqual(result, updatedPhoto);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/api\/settings\/ai-photos\/photo%2F1$/);
+  assert.equal(calls[0].init.method, 'PATCH');
+  assert.equal(calls[0].init.credentials, 'include');
+  assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { label: 'Lounge & entrance', okToShare: false });
+
+  const directPhoto = { ...updatedPhoto, id: 'photo-2', okToShare: true };
+  const directApi = await loadApiModule(async () => new Response(JSON.stringify(directPhoto), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  const directResult = await directApi.updateAiPhoto('photo-2', { okToShare: true });
+  assert.deepEqual(directResult, directPhoto);
+
+  const failingApi = await loadApiModule(async () => new Response(JSON.stringify({ detail: 'Photo not found' }), {
+    status: 404,
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  await assert.rejects(
+    () => failingApi.updateAiPhoto('missing', { label: 'New' }),
+    (err) => err instanceof Error && err.message === 'Photo not found',
+  );
+});
+
+test('SettingsView.tsx wires AI Photo Library inline description editing and OK to share controls', async () => {
+  const settingsSrc = await readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8');
+
+  assert.match(settingsSrc, /updateAiPhoto/);
+  assert.match(settingsSrc, /aiPhotoDraftLabels/);
+  assert.match(settingsSrc, /updatingAiPhotoId/);
+  assert.match(settingsSrc, /maxLength=\{120\}/);
+  assert.match(settingsSrc, /data-testid=\{`edit-ai-photo-label-\$\{photo\.id\}`\}/);
+  assert.match(settingsSrc, /data-testid=\{`save-ai-photo-label-\$\{photo\.id\}`\}/);
+  assert.match(settingsSrc, /data-testid=\{`ok-to-share-ai-photo-\$\{photo\.id\}`\}/);
+  assert.match(settingsSrc, /OK to share/);
+  assert.match(settingsSrc, /Library only/);
+});

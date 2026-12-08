@@ -710,6 +710,11 @@ class BootcampProfileInput(BaseModel):
 BootcampProfileApplyInput = BootcampProfileInput
 
 
+class AiPhotoUpdateInput(BaseModel):
+    label: Optional[str] = None
+    okToShare: Optional[bool] = None
+
+
 class BootcampInformationRequestInput(BaseModel):
     information: str = Field(min_length=1, max_length=6000)
 
@@ -797,4 +802,5 @@ __all__ = [
     "BootcampProfileInput",
     "BootcampProfileApplyInput",
     "BootcampInformationRequestInput",
+    "AiPhotoUpdateInput",
 ]

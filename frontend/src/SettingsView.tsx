@@ -11,6 +11,7 @@ import {
   deleteParkingImage,
   getAiPhotos,
   uploadAiPhoto,
+  updateAiPhoto,
   deleteAiPhoto,
   AiPhotoItem,
   downloadMessagesCsv,
@@ -365,9 +366,21 @@ export default function SettingsView() {
   // AI Photos (for MMS) state
   const [aiPhotos, setAiPhotos] = useState<AiPhotoItem[]>([]);
   const [aiPhotoLabel, setAiPhotoLabel] = useState('');
+  const [aiPhotoDraftLabels, setAiPhotoDraftLabels] = useState<Record<string, string>>({});
   const [uploadingAiPhotos, setUploadingAiPhotos] = useState(false);
+  const [updatingAiPhotoId, setUpdatingAiPhotoId] = useState<string | null>(null);
   const [deletingAiPhotoId, setDeletingAiPhotoId] = useState<string | null>(null);
   const aiPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setAiPhotoDraftLabels(prev => {
+      const next: Record<string, string> = {};
+      for (const photo of aiPhotos) {
+        next[photo.id] = prev[photo.id] !== undefined ? prev[photo.id] : (photo.label ?? '');
+      }
+      return next;
+    });
+  }, [aiPhotos]);
 
   // Banners
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -467,6 +480,36 @@ export default function SettingsView() {
     }
   };
 
+  const handleSaveAiPhotoLabel = async (photo: AiPhotoItem) => {
+    if (updatingAiPhotoId) return;
+    const nextLabel = (aiPhotoDraftLabels[photo.id] ?? photo.label ?? '').trim();
+    setUpdatingAiPhotoId(photo.id);
+    try {
+      const updated = await updateAiPhoto(photo.id, { label: nextLabel });
+      setAiPhotos(prev => prev.map(item => (item.id === photo.id ? updated : item)));
+      setAiPhotoDraftLabels(prev => ({ ...prev, [photo.id]: updated.label ?? nextLabel }));
+      triggerBanner('success', 'AI photo description updated.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to update AI photo description.');
+    } finally {
+      setUpdatingAiPhotoId(null);
+    }
+  };
+
+  const handleToggleAiPhotoOkToShare = async (photo: AiPhotoItem, okToShare: boolean) => {
+    if (updatingAiPhotoId) return;
+    setUpdatingAiPhotoId(photo.id);
+    try {
+      const updated = await updateAiPhoto(photo.id, { okToShare });
+      setAiPhotos(prev => prev.map(item => (item.id === photo.id ? updated : item)));
+      triggerBanner('success', updated.okToShare !== false ? 'Photo marked OK to share.' : 'Photo set to library only.');
+    } catch (err) {
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to update AI photo sharing setting.');
+    } finally {
+      setUpdatingAiPhotoId(null);
+    }
+  };
+
   const handleDeleteAiPhoto = async (photoId: string) => {
     if (deletingAiPhotoId) return;
     setDeletingAiPhotoId(photoId);
@@ -508,7 +551,11 @@ export default function SettingsView() {
     try { setServices(await retryOnce(getServices)); } catch (e) { console.error('services fetch failed:', e); }
     try { setServiceAddons(await retryOnce(getServiceAddons)); } catch (e) { console.error('service add-ons fetch failed:', e); }
     try { setBusinessVariables(await retryOnce(getBusinessVariables)); } catch (e) { console.error('business variables fetch failed:', e); }
-    try { setAiPhotos(await retryOnce(getAiPhotos)); } catch (e) { console.error('AI photos fetch failed:', e); }
+    try {
+      const loadedPhotos = await retryOnce(getAiPhotos);
+      setAiPhotos(loadedPhotos);
+      setAiPhotoDraftLabels(Object.fromEntries(loadedPhotos.map(photo => [photo.id, photo.label ?? ''])));
+    } catch (e) { console.error('AI photos fetch failed:', e); }
     try { setSmsTemplate((await retryOnce(getSmsTemplate)).template); } catch (e) { console.error('sms template fetch failed:', e); }
     try { setBookingReminder(await retryOnce(getBookingReminderConfig)); } catch (e) { console.error('booking reminder settings fetch failed:', e); }
     try { setWorkingHours(await retryOnce(getWorkingHours)); } catch (e) { console.error('working hours fetch failed:', e); }
@@ -2093,7 +2140,7 @@ export default function SettingsView() {
                     <div className="min-w-0">
                       <h3 className="text-xs font-bold text-slate-800">AI Photos (for MMS)</h3>
                       <p className="text-[10px] text-slate-500 mt-0.5">
-                        Upload photos the AI can send via MMS when a client asks for additional photos (requires Android SMS Gateway; max 1.5 MB per photo).
+                        Upload photos the AI can send via MMS when a client asks for additional photos (requires Android SMS Gateway; max 1.5 MB per photo, descriptions up to 120 chars).
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2101,9 +2148,9 @@ export default function SettingsView() {
                         type="text"
                         value={aiPhotoLabel}
                         onChange={e => setAiPhotoLabel(e.target.value)}
-                        placeholder="Optional label (e.g. Face, Outfit)"
-                        maxLength={40}
-                        className="w-48 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+                        placeholder="Optional description (e.g. Face, Outfit)"
+                        maxLength={120}
+                        className="w-56 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
                       />
                       <input
                         ref={aiPhotoInputRef}
@@ -2132,34 +2179,82 @@ export default function SettingsView() {
 
                   {aiPhotos.length > 0 && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                      {aiPhotos.map(photo => (
-                        <div key={photo.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs flex flex-col">
-                          <div className="aspect-square w-full bg-slate-100 overflow-hidden">
-                            <img
-                              src={`${API_BASE}${photo.url}`}
-                              alt={photo.label || 'AI photo'}
-                              className="h-full w-full object-cover"
-                            />
-                          </div>
-                          <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                            <div className="min-w-0">
-                              <p className="truncate text-[11px] font-bold text-slate-800">{photo.label || 'Photo'}</p>
-                              <p className="text-[10px] text-slate-500">{Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</p>
+                      {aiPhotos.map(photo => {
+                        const draftLabel = aiPhotoDraftLabels[photo.id] ?? photo.label ?? '';
+                        const isBusy = updatingAiPhotoId === photo.id;
+                        const isLabelUnchanged = draftLabel.trim() === (photo.label ?? '').trim();
+                        const isOkToShare = photo.okToShare !== false;
+                        return (
+                          <div key={photo.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs flex flex-col">
+                            <div className="aspect-square w-full bg-slate-100 overflow-hidden">
+                              <img
+                                src={`${API_BASE}${photo.url}`}
+                                alt={photo.label || 'AI photo'}
+                                className="h-full w-full object-cover"
+                              />
                             </div>
-                            <button
-                              type="button"
-                              data-testid={`delete-ai-photo-${photo.id}`}
-                              disabled={deletingAiPhotoId === photo.id}
-                              onClick={() => void handleDeleteAiPhoto(photo.id)}
-                              aria-label={`Delete ${photo.label || 'Photo'}`}
-                              title="Delete photo"
-                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex flex-col gap-2 p-2.5">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    isOkToShare
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                  }`}
+                                >
+                                  {isOkToShare ? 'OK to share' : 'Library only'}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="text-[10px] text-slate-500">{Math.max(1, Math.round(photo.sizeBytes / 1024))} KB</span>
+                                  <button
+                                    type="button"
+                                    data-testid={`delete-ai-photo-${photo.id}`}
+                                    disabled={deletingAiPhotoId === photo.id || isBusy}
+                                    onClick={() => void handleDeleteAiPhoto(photo.id)}
+                                    aria-label={`Delete ${photo.label || 'Photo'}`}
+                                    title="Delete photo"
+                                    className="rounded-lg p-1 text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  data-testid={`edit-ai-photo-label-${photo.id}`}
+                                  value={draftLabel}
+                                  onChange={e => setAiPhotoDraftLabels(prev => ({ ...prev, [photo.id]: e.target.value }))}
+                                  placeholder="Name / description..."
+                                  maxLength={120}
+                                  disabled={isBusy}
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-indigo-400 disabled:bg-slate-50"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`save-ai-photo-label-${photo.id}`}
+                                  disabled={isBusy || isLabelUnchanged}
+                                  onClick={() => void handleSaveAiPhotoLabel(photo)}
+                                  className="rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-2 py-1 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                              <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  data-testid={`ok-to-share-ai-photo-${photo.id}`}
+                                  checked={isOkToShare}
+                                  disabled={isBusy}
+                                  onChange={event => void handleToggleAiPhotoOkToShare(photo, event.target.checked)}
+                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span>OK to share</span>
+                              </label>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

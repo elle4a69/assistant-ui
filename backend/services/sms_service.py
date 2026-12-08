@@ -1933,7 +1933,7 @@ def run_sms_reply_logic(
                 },
             ]
 
-            ai_photos = load_ai_photos()
+            ai_photos = load_ai_photos(shareable_only=True)
             ai_photo_by_id = {p["id"]: p for p in ai_photos}
             if ai_photos:
                 flat_tools.append({

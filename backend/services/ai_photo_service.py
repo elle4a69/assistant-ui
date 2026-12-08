@@ -21,6 +21,7 @@ except ImportError:
 MAX_AI_PHOTO_BYTES = 1_500_000  # 1.5 MB carrier MMS limit
 _AI_PHOTO_LOCK = threading.Lock()
 _SAFE_FILENAME_RE = re.compile(r"^ai_photo_[A-Za-z0-9_-]+\.(jpg|png|webp)$")
+_VALID_PHOTO_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 _IMAGE_SIGNATURES = {
     b"\xff\xd8\xff": ("jpg", "image/jpeg"),
     b"\x89PNG\r\n\x1a\n": ("png", "image/png"),
@@ -69,6 +70,7 @@ def _read_index_unlocked(photos_dir: str, index_path: str) -> List[Dict[str, Any
             "filename": filename,
             "mediaType": str(item.get("mediaType") or "image/jpeg"),
             "label": str(item.get("label") or ""),
+            "okToShare": True if item.get("okToShare") is None else bool(item.get("okToShare")),
             "createdAt": str(item.get("createdAt") or ""),
             "sizeBytes": int(item.get("sizeBytes") or 0),
             "url": f"/api/settings/ai-photos/{photo_id}/file",
@@ -92,14 +94,17 @@ def _write_json_atomic(dest_path: str, payload: List[Dict[str, Any]]) -> None:
     os.replace(tmp_path, dest_path)
 
 
-def load_ai_photos() -> List[Dict[str, Any]]:
-    """Return all saved AI photo metadata entries."""
+def load_ai_photos(shareable_only: bool = False) -> List[Dict[str, Any]]:
+    """Return saved AI photo metadata entries, optionally filtered to shareable ones."""
     with _AI_PHOTO_LOCK:
         photos_dir, index_path = _paths()
-        return _read_index_unlocked(photos_dir, index_path)
+        items = _read_index_unlocked(photos_dir, index_path)
+        if shareable_only:
+            items = [p for p in items if p.get("okToShare", True)]
+        return items
 
 
-def save_ai_photo(data: bytes, label: str = "") -> Dict[str, Any]:
+def save_ai_photo(data: bytes, label: str = "", ok_to_share: bool = True) -> Dict[str, Any]:
     """Validate image bytes and store photo + index entry atomically."""
     if len(data) > MAX_AI_PHOTO_BYTES:
         raise ValueError("Image exceeds 1.5 MB MMS limit.")
@@ -116,6 +121,7 @@ def save_ai_photo(data: bytes, label: str = "") -> Dict[str, Any]:
         "filename": filename,
         "mediaType": media_type,
         "label": clean_label,
+        "okToShare": bool(ok_to_share),
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "sizeBytes": len(data),
         "url": f"/api/settings/ai-photos/{photo_id}/file",
@@ -136,6 +142,32 @@ def save_ai_photo(data: bytes, label: str = "") -> Dict[str, Any]:
                     pass
             raise
     return entry
+
+
+def update_ai_photo(
+    photo_id: str,
+    *,
+    label: Optional[str] = None,
+    ok_to_share: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """Update label and/or okToShare for an existing AI photo."""
+    target_id = str(photo_id or "").strip()
+    with _AI_PHOTO_LOCK:
+        if label is None and ok_to_share is None:
+            raise ValueError("At least one field (label or okToShare) must be provided.")
+        if not target_id or not _VALID_PHOTO_ID.match(target_id):
+            return None
+        photos_dir, index_path = _paths()
+        current = _read_index_unlocked(photos_dir, index_path)
+        for item in current:
+            if item["id"] == target_id:
+                if label is not None:
+                    item["label"] = str(label).strip()[:120]
+                if ok_to_share is not None:
+                    item["okToShare"] = bool(ok_to_share)
+                _write_json_atomic(index_path, current)
+                return dict(item)
+        return None
 
 
 def delete_ai_photo(photo_id: str) -> bool:
@@ -204,7 +236,7 @@ def load_ai_photo_attachments(photo_ids: List[str]) -> List[Dict[str, str]]:
             if not pid or pid in seen:
                 continue
             item = by_id.get(pid)
-            if not item:
+            if not item or not item.get("okToShare", True):
                 continue
             file_path = os.path.join(photos_dir, item["filename"])
             if not os.path.isfile(file_path):
@@ -225,6 +257,7 @@ __all__ = [
     "detect_ai_photo_image",
     "load_ai_photos",
     "save_ai_photo",
+    "update_ai_photo",
     "delete_ai_photo",
     "get_ai_photo_meta",
     "get_ai_photo_file_path",
