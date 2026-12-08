@@ -1,7 +1,6 @@
 import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Bell,
   CheckCircle2,
   Clock3,
   DoorOpen,
@@ -14,6 +13,7 @@ import {
   PhoneCall,
   PhoneIncoming,
   PhoneOff,
+  RefreshCw,
   Send,
   Volume2,
   VolumeX,
@@ -545,30 +545,30 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             <DoorOpen className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-lg font-black">Customer arrivals</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-black">Customer arrivals</h1>
+              <button
+                type="button"
+                onClick={() => {
+                  void refresh();
+                  void refreshSelected();
+                }}
+                aria-label="Refresh"
+                title="Refresh"
+                data-testid="arrival-refresh-button"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 active:scale-95"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            </div>
             <p className="text-xs font-semibold text-slate-500">{activeCount} waiting now</p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {!isEmployee && <PwaControls onError={setError} />}
-          <span
-            data-testid="arrival-siren-always-on"
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 sm:flex-none"
-          >
-            <Bell className="h-4 w-4" />
-            Siren always on
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              void refresh();
-              void refreshSelected();
-            }}
-            className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold sm:flex-none"
-          >
-            Refresh
-          </button>
-        </div>
+        {!isEmployee && (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <PwaControls onError={setError} />
+          </div>
+        )}
       </header>
 
       {error && (
@@ -649,17 +649,28 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               selected.booking.serviceName,
             );
             const opensLabel = formatBusinessClock(selectedWindow.windowOpensAt);
-            const closesLabel = formatBusinessClock(selectedWindow.windowClosesAt);
-            const windowLabel = opensLabel && closesLabel
-              ? `Active window: ${opensLabel} – ${closesLabel}`
-              : `Window: ${selectedWindow.windowState}`;
+            const startMs = selected.booking.startTime ? Date.parse(selected.booking.startTime) : Number.NaN;
+            const endMs = selected.booking.endTime ? Date.parse(selected.booking.endTime) : Number.NaN;
+            const durationMinutes =
+              typeof selected.booking.durationMinutes === 'number' && selected.booking.durationMinutes > 0
+                ? selected.booking.durationMinutes
+                : Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+                  ? Math.round((endMs - startMs) / 60_000)
+                  : null;
+            const metaParts = [
+              formatBusinessDateTime(selected.booking.startTime),
+              selected.booking.amount !== null && selected.booking.amount !== undefined
+                ? `$${selected.booking.amount}`
+                : '',
+              durationMinutes !== null ? `${durationMinutes}m` : '',
+            ].filter(Boolean);
             const needsAck = Boolean(selected.activatedAt && !selected.acknowledgedAt && selected.status === 'active');
             const expiryLabel = formatArrivalExpiryLabel(selected, nowMs);
 
             return (
               <>
-                <div className="flex min-w-0 flex-col gap-3 border-b border-slate-200 p-4">
-                  <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
@@ -667,26 +678,39 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                           setSelected(null);
                           selectSession(null);
                         }}
-                        className="mb-1 text-xs font-bold text-indigo-600 md:hidden"
+                        className="mb-0.5 text-xs font-bold text-indigo-600 md:hidden"
                       >
                         ← All arrivals
                       </button>
                       <h2 className="truncate text-base font-black text-slate-900">
-                        {isEmployee ? `${parts.clientName} · ${parts.serviceName}` : selected.booking.summary}
+                        {`${parts.clientName} · ${parts.serviceName}`}
                       </h2>
-                      <p className="mt-0.5 text-xs font-semibold text-slate-600">
-                        {isEmployee
-                          ? `${formatBusinessDateTime(selected.booking.startTime)} · ${windowLabel}`
-                          : `${selected.booking.customerPhone || 'No phone'} · ${formatBusinessDateTime(selected.booking.startTime)} · ${windowLabel}`}
-                      </p>
+                      {metaParts.length > 0 && (
+                        <p className="mt-0.5 truncate text-xs font-semibold text-slate-600">
+                          {metaParts.join(' · ')}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                      {expiryLabel && (
+                        <span
+                          data-testid="arrival-session-expiry-badge"
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                            selected.roomDetailsSentAt
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'border border-amber-200 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          <Clock3 className="h-3 w-3" />
+                          {expiryLabel}
+                        </span>
+                      )}
                       {needsAck && !canMessageSelected && (
                         <button
                           type="button"
                           disabled={acknowledging}
                           onClick={() => void handleAcknowledge()}
-                          className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-black text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                          className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <CheckCircle2 className="h-4 w-4" />
                           {acknowledging ? 'Acknowledging…' : 'Acknowledge Arrival'}
@@ -696,55 +720,12 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                         <button
                           type="button"
                           onClick={() => void close()}
-                          className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                          className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
                         >
                           <XCircle className="h-4 w-4" /> Close
                         </button>
                       )}
                     </div>
-                  </div>
-
-                  {/* Arrival & Acknowledgement Timestamp Badges */}
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    {selected.activatedAt ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 font-bold text-emerald-800">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Arrived at {formatBusinessDateTime(selected.activatedAt)}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 font-bold text-amber-800">
-                        <Clock3 className="h-3.5 w-3.5" />
-                        Not yet checked in
-                      </span>
-                    )}
-                    {selected.acknowledgedAt && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 font-bold text-indigo-800">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Acknowledged at {formatBusinessDateTime(selected.acknowledgedAt)}
-                      </span>
-                    )}
-                    {expiryLabel && (
-                      <span
-                        data-testid="arrival-session-expiry-badge"
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-bold ${
-                          selected.roomDetailsSentAt
-                            ? 'bg-sky-100 text-sky-800'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        <Clock3 className="h-3.5 w-3.5" />
-                        {expiryLabel}
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-bold ${
-                        selectedWindow.windowState === 'open'
-                          ? 'bg-teal-50 text-teal-700 border border-teal-200'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {windowLabel}
-                    </span>
                   </div>
 
                   {/* WebRTC Anonymized Voice Call Bar */}
@@ -856,30 +837,47 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
 
                 {/* Chat Transcript */}
                 <div className="min-w-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">
-                  {selected.messages?.filter(message => message.sender !== 'system').map(message => (
-                    <div
-                      key={message.id}
-                      className={`flex ${message.sender === 'provider' ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm shadow-sm ${
-                          message.sender === 'provider'
-                            ? 'rounded-br-md bg-indigo-600 text-white'
-                            : 'rounded-bl-md bg-white text-slate-800'
-                        }`}
-                      >
-                        {Boolean(message.imageUrl?.trim()) && (
-                          <img
-                            src={getArrivalAssetUrl(message.imageUrl)}
-                            alt="Arrival attachment"
-                            className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
-                          />
-                        )}
-                        {isEmployee ? redactPhoneText(message.text) : message.text}
-                      </div>
+                  {selected.activatedAt && !(selected.messages || []).some(m => m.sender === 'system') && (
+                    <div className="mx-auto max-w-[90%] rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-center text-[11px] font-semibold text-slate-600">
+                      Customer arrived · {formatBusinessDateTime(selected.activatedAt)}
                     </div>
+                  )}
+                  {(selected.messages || []).map(message => (
+                    message.sender === 'system' ? (
+                      <div
+                        key={message.id}
+                        className="mx-auto max-w-[90%] rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-center text-[11px] font-semibold text-slate-600"
+                      >
+                        {`${isEmployee ? redactPhoneText(message.text) : message.text} · ${formatBusinessDateTime(message.createdAt)}`}
+                      </div>
+                    ) : (
+                      <div
+                        key={message.id}
+                        className={`flex flex-col ${message.sender === 'provider' ? 'items-end' : 'items-start'}`}
+                      >
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm shadow-sm ${
+                            message.sender === 'provider'
+                              ? 'rounded-br-md bg-indigo-600 text-white'
+                              : 'rounded-bl-md bg-white text-slate-800'
+                          }`}
+                        >
+                          {Boolean(message.imageUrl?.trim()) && (
+                            <img
+                              src={getArrivalAssetUrl(message.imageUrl)}
+                              alt="Arrival attachment"
+                              className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
+                            />
+                          )}
+                          {isEmployee ? redactPhoneText(message.text) : message.text}
+                        </div>
+                        <span className="mt-1 px-1 text-[10px] font-medium text-slate-400">
+                          {formatBusinessDateTime(message.createdAt)}
+                        </span>
+                      </div>
+                    )
                   ))}
-                  {(!selected.messages || selected.messages.filter(m => m.sender !== 'system').length === 0) && (
+                  {(!selected.messages || selected.messages.length === 0) && !selected.activatedAt && (
                     <p className="py-8 text-center text-xs font-semibold text-slate-400">
                       No messages yet for this arrival window. Replies send via real SMS and appear on the client arrival page.
                     </p>

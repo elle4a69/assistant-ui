@@ -200,7 +200,7 @@ test('WebRTC voice call watchdog constants, duration formatting, and role-scoped
 
   assert.match(appSrc, /employee/);
   assert.match(bookingsSrc, /isEmployee/);
-  assert.match(providerSrc, /!isEmployee && <PwaControls/);
+  assert.match(providerSrc, /!isEmployee && [\s\S]*?<PwaControls/);
 
   assert.match(clientSrc, /data-testid="arrival-booking-service"/);
   assert.match(clientSrc, /data-testid="arrival-booking-datetime"/);
@@ -464,15 +464,25 @@ test('arrival siren is permanently on, triggers without threadId, and loops cont
   assert.equal(followupDue[0].followupAlertActive, true);
   assert.equal(followupDue[0].followupReason, 'You have not messaged the client yet.');
 
-  const [appSrc, providerSrc] = await Promise.all([
+  const [appSrc, providerSrc, clientSrc] = await Promise.all([
     readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalClientView.tsx', import.meta.url), 'utf8'),
   ]);
 
   assert.match(appSrc, /startContinuousArrivalSiren\(\)/);
   assert.match(appSrc, /stopIncomingAlarm\(\)/);
   assert.match(appSrc, /if \(!arrival \|\| arrival\.followupAlertActive \|\| acknowledgingArrivalAlert\) return;/);
   assert.match(appSrc, /You must message the client/);
-  assert.match(providerSrc, /Siren always on/);
-  assert.match(providerSrc, /data-testid="arrival-siren-always-on"/);
+  assert.equal(alarm.getArrivalSoundEnabled(), true);
+  assert.doesNotMatch(providerSrc, /Siren always on/);
+  assert.doesNotMatch(providerSrc, /arrival-siren-always-on/);
+  assert.match(providerSrc, /data-testid="arrival-refresh-button"/);
+  assert.match(providerSrc, /<RefreshCw\b/);
+  assert.match(providerSrc, /rounded-full/);
+  assert.match(providerSrc, /selected\.booking\.amount/);
+  assert.match(providerSrc, /durationMinutes/);
+  assert.match(providerSrc, /message\.sender === 'system'/);
+  assert.match(providerSrc, /Customer arrived/);
+  assert.match(clientSrc, /msg\.sender !== 'system'/);
 });
