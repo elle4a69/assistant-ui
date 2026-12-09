@@ -33,6 +33,7 @@ try:
         load_working_hours,
         load_availability_config,
         _booking_reminder_parts,
+        build_booking_time_tokens,
         parse_business_datetime,
         booking_availability_error,
         get_service_for_booking,
@@ -70,6 +71,7 @@ except ImportError:
         load_working_hours,
         load_availability_config,
         _booking_reminder_parts,
+        build_booking_time_tokens,
         parse_business_datetime,
         booking_availability_error,
         get_service_for_booking,
@@ -703,20 +705,20 @@ def create_manual_booking(
             
         template_path = os.path.join(PROMPTS_DIR, "sms_confirmation_template.txt")
         template = (
-            "Hey {name}, your booking for {service} at {time} is confirmed. "
+            "Hey {name},\n"
+            "Just confirming your booking with me {when}.\n\n"
             "Please tap here for address & arrival instructions: {arrival_link}"
         )
         if os.path.exists(template_path):
             with open(template_path, "r", encoding="utf-8") as f:
                 template = f.read()
-                
-        formatted_time = start_dt.strftime("%A, %b %d at %I:%M %p")
+
         confirmation_variables = {
             **strip_business_url_variables(get_business_variable_values()),
             "name": payload.name,
             "service": service_label,
             "provider": provider["name"],
-            "time": formatted_time,
+            **build_booking_time_tokens(start_dt),
             "arrival_link": arrival_link,
         }
         sms_text = render_template_variables(template, confirmation_variables)
@@ -726,7 +728,7 @@ def create_manual_booking(
         # Load website-only display confirmation screen template
         screen_template_path = os.path.join(PROMPTS_DIR, "website_confirmation_template.txt")
         screen_template = (
-            "Hi {name}, your booking for {service} on {time} is confirmed!\n\n"
+            "Hi {name}, your {service} booking {when} is confirmed!\n\n"
             "You will receive an SMS from me shortly with the address details.\n\n"
             "If you do not receive it in the next 20 minutes, please send me a message. See you then! - {provider}"
         )

@@ -141,6 +141,11 @@ const BUILT_IN_TEMPLATE_VARIABLES = [
   { key: 'name', token: '{name}', label: 'Customer name', scope: 'Booking confirmation', description: 'Customer full or first name', required: true, required_status: 'required' },
   { key: 'service', token: '{service}', label: 'Booked service', scope: 'Booking confirmation', description: 'Selected service name', required: true, required_status: 'required' },
   { key: 'time', token: '{time}', label: 'Booking time', scope: 'Booking confirmation', description: 'Confirmed appointment time', required: true, required_status: 'required' },
+  { key: 'when', token: '{when}', label: 'Relative booking phrase', scope: 'Booking confirmation / reminder', description: 'Natural relative date and time (e.g., for tonight at 9:30 PM, on Friday afternoon at 3:00 PM)', required: false, required_status: 'optional' },
+  { key: 'when_day_part', token: '{when_day_part}', label: 'Relative day & part of day', scope: 'Booking confirmation / reminder', description: 'Natural relative day and part of day without clock time (e.g., this afternoon, tonight, tomorrow Thursday morning)', required: false, required_status: 'optional' },
+  { key: 'clock_time', token: '{clock_time}', label: 'Booking clock time', scope: 'Booking confirmation / reminder', description: 'Appointment clock time (e.g., 3:00 PM)', required: false, required_status: 'optional' },
+  { key: 'day', token: '{day}', label: 'Booking weekday', scope: 'Booking confirmation / reminder', description: 'Appointment weekday name (e.g., Friday)', required: false, required_status: 'optional' },
+  { key: 'date', token: '{date}', label: 'Booking short date', scope: 'Booking confirmation / reminder', description: 'Appointment short date (e.g., 15 Apr)', required: false, required_status: 'optional' },
   { key: 'line_information_url', token: '{line_information_url}', label: 'Line information / bio URL', scope: 'SMS Line Profile', description: 'Customer-facing bio/info URL configured per SMS line', required: false, required_status: 'optional' },
   { key: 'line_provider_name', token: '{line_provider_name}', label: 'Line provider name', scope: 'SMS Line Profile', description: 'Provider name configured per SMS line', required: false, required_status: 'optional' },
 ];

@@ -190,6 +190,58 @@ def current_business_time() -> datetime:
     return datetime.now(ZoneInfo("Australia/Hobart"))
 
 
+def build_booking_time_tokens(
+    start_dt: datetime,
+    now_local: Optional[datetime] = None,
+) -> Dict[str, str]:
+    """Build natural relative and formatted time tokens for booking templates."""
+    now_ref = now_local or _dyn("current_business_time", current_business_time)()
+    if start_dt.tzinfo is not None and now_ref.tzinfo is not None:
+        start_local = start_dt.astimezone(now_ref.tzinfo)
+    elif start_dt.tzinfo is not None and now_ref.tzinfo is None:
+        start_local = start_dt.astimezone(ZoneInfo("Australia/Hobart"))
+    else:
+        start_local = start_dt
+
+    clock_time = (
+        f"{start_local.hour % 12 or 12}:{start_local.minute:02d} "
+        f"{'AM' if start_local.hour < 12 else 'PM'}"
+    )
+    weekday = start_local.strftime("%A")
+    date_str = f"{start_local.day} {start_local.strftime('%b')}"
+
+    if start_local.hour < 12:
+        part_of_day = "morning"
+    elif start_local.hour < 17:
+        part_of_day = "afternoon"
+    elif start_local.hour < 21:
+        part_of_day = "evening"
+    else:
+        part_of_day = "night"
+
+    delta_days = (start_local.date() - now_ref.date()).days
+    if delta_days == 0:
+        today_part = "tonight" if part_of_day == "night" else f"this {part_of_day}"
+        when = f"for {today_part} at {clock_time}"
+        when_day_part = today_part
+    elif delta_days == 1:
+        when = f"for tomorrow {weekday} at {clock_time}"
+        when_day_part = f"tomorrow {weekday} {part_of_day}"
+    else:
+        when = f"on {weekday} {part_of_day} at {clock_time}"
+        when_day_part = f"on {weekday} {part_of_day}"
+
+    return {
+        "time": start_local.strftime("%A, %b %d at %I:%M %p"),
+        "clock_time": clock_time,
+        "day": weekday,
+        "date": date_str,
+        "part_of_day": part_of_day,
+        "when": when,
+        "when_day_part": when_day_part,
+    }
+
+
 def parse_business_datetime(value: str) -> datetime:
     """Parse an ISO timestamp and return the same instant in Hobart local time."""
     normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
@@ -922,7 +974,8 @@ def confirm_conversational_booking(
         prompts_dir = _dyn("PROMPTS_DIR", PROMPTS_DIR)
         template_path = os.path.join(prompts_dir, "sms_confirmation_template.txt")
         template = (
-            "Hey {name}, your booking for {service} at {time} is confirmed. "
+            "Hey {name},\n"
+            "Just confirming your booking with me {when}.\n\n"
             "Please tap here for address & arrival instructions: {arrival_link}"
         )
         if os.path.exists(template_path):
@@ -948,7 +1001,7 @@ def confirm_conversational_booking(
             "name": proposal["customer_name"],
             "service": proposal["service_name"],
             "provider": provider_name,
-            "time": start.strftime("%A, %b %d at %I:%M %p"),
+            **build_booking_time_tokens(start),
             "arrival_link": proposal["arrival_link"],
         })
         if "{arrival_link}" not in template:
@@ -1659,8 +1712,6 @@ def process_due_booking_reminders() -> None:
                     booking.summary,
                     booking.sms_account_key,
                 )
-                formatted_time = booking.start_time.strftime("%A, %b %d at %I:%M %p")
-
                 get_vars_fn = _dyn("get_business_variable_values", None)
                 biz_vars = strip_business_url_variables(get_vars_fn() if callable(get_vars_fn) else {})
 
@@ -1670,8 +1721,7 @@ def process_due_booking_reminders() -> None:
                     "service": service,
                     "provider": provider_name,
                     "provider_name": provider_name,
-                    "time": formatted_time,
-                    "date": booking.start_time.strftime("%A, %b %d"),
+                    **build_booking_time_tokens(booking.start_time),
                     "customer_phone": booking.customer_phone or "",
                 }
                 render_fn = _dyn("render_template_variables", None)
@@ -1743,6 +1793,7 @@ __all__ = [
     "asks_for_secondary_booking_confirmation",
     "parse_business_datetime",
     "current_business_time",
+    "build_booking_time_tokens",
     "_availability_policy_inputs",
     "_availability_summary",
     "_add_decision_event",

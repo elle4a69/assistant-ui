@@ -98,8 +98,7 @@ SMS_TYPOGRAPHY_POLICY = """SMS typography rule:
 - Never use an em dash (\u2014) or en dash (\u2013). Use a comma, full stop, or ordinary hyphen instead."""
 
 DEFAULT_BOOKING_REMINDER_TEMPLATE = (
-    "Hi {name}, just a reminder that your booking for {service} is at {time}. "
-    "See you then. - {provider}"
+    "Just a reminder for your {clock_time} booking with me {when_day_part}."
 )
 
 UNSAFE_HOLDING_REPLY_PATTERNS = (
