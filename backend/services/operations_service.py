@@ -1322,7 +1322,7 @@ def create_operations_realtime_session(
         ],
         "tool_choice": "auto",
         "parallel_tool_calls": False,
-        "max_output_tokens": 1200,
+        "max_output_tokens": 450,
         "audio": {
             "input": {
                 "transcription": {"model": "gpt-4o-mini-transcribe", "language": "en"},

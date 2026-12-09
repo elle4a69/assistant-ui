@@ -25,6 +25,7 @@ def test_business_assistant_hard_excludes_coding_and_deployment_tools():
     assert "list_curator_questions" in names
     assert "create_maintenance_handoff" in names
     assert "clear_thread_review_tags" in names
+    assert "remember_operational_learning" in names
 
 
 def test_business_assistant_instructions_define_user_level_boundary():
@@ -138,3 +139,143 @@ def test_technical_handoff_becomes_ticket_and_queues_safe_coding_work(monkeypatc
     assert calls[0][1]["support_ticket_id"] == ticket.id
     assert calls[0][1]["auto_propose_deployment"] is True
     db.close()
+
+
+def test_business_assistant_remember_operational_learning_persists_and_rejects_private_data():
+    engine = create_engine("sqlite:///:memory:")
+    main.Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+
+    try:
+        result = business.execute_business_assistant_tool(
+            db,
+            "remember_operational_learning",
+            {
+                "category": "preference",
+                "title": "Preferred summary style",
+                "content": "Keep owner operational summaries concise with bullet points first.",
+                "evidence": "Owner requested concise bulleted summaries during onboarding.",
+            },
+            "",
+        )
+        assert result["status"] == "remembered"
+        row = db.get(main.OperationsMemory, result["memory_id"])
+        assert row is not None
+        assert row.active is True
+        assert row.category == "preference"
+        assert row.title == "Preferred summary style"
+
+        rejected_pii = business.execute_business_assistant_tool(
+            db,
+            "remember_operational_learning",
+            {
+                "category": "preference",
+                "title": "Customer email",
+                "content": "Reach out to customer@example.com for follow-up.",
+                "evidence": "Owner mentioned email.",
+            },
+            "",
+        )
+        assert rejected_pii["status"] == "rejected"
+
+        rejected_secret = business.execute_business_assistant_tool(
+            db,
+            "remember_operational_learning",
+            {
+                "category": "decision",
+                "title": "Service credential",
+                "content": "Use api_key: supersecretvalue123 when checking status.",
+                "evidence": "Owner pasted key.",
+            },
+            "",
+        )
+        assert rejected_secret["status"] == "rejected"
+        assert db.query(main.OperationsMemory).count() == 1
+    finally:
+        db.close()
+
+
+def test_business_assistant_instructions_voice_mode_toggle():
+    default_text = business.business_assistant_instructions("{}", "[]", "", voice_mode=False)
+    assert "VOICE MODE BREVITY" not in default_text
+    assert "under 30 words" not in default_text
+
+    voice_text = business.business_assistant_instructions("{}", "[]", "", voice_mode=True)
+    assert "VOICE MODE BREVITY" in voice_text
+    assert "1-2 short sentences (aim for under 30 words)" in voice_text
+    assert "stop speaking immediately" in voice_text
+    assert voice_text.index("VOICE MODE BREVITY") < voice_text.index("Current bounded system snapshot:")
+
+
+def test_realtime_session_uses_voice_mode_and_450_max_output_tokens(monkeypatch):
+    import asyncio
+    from urllib import request as url_request
+    from routes import operations as ops_routes
+    from services import operations_service
+
+    captured_voice_flags = []
+    captured_instructions = []
+
+    def fake_instructions(snapshot, memory="[]", conversation="", voice_mode=False):
+        captured_voice_flags.append(voice_mode)
+        return business.business_assistant_instructions(
+            snapshot,
+            memory,
+            conversation,
+            voice_mode=voice_mode,
+        )
+
+    def fake_create_realtime(sdp, snapshot, memory="[]", conversation="", *, instructions_override=None, tool_schemas_override=None):
+        captured_instructions.append(instructions_override)
+        return "v=0\r\n"
+
+    monkeypatch.setattr(ops_routes, "ensure_operations_owner_working_style", lambda db: None)
+    monkeypatch.setattr(ops_routes, "build_operations_ai_snapshot", lambda db: "{}")
+    monkeypatch.setattr(ops_routes, "build_operations_ai_memory_context", lambda db: "[]")
+    monkeypatch.setattr(ops_routes, "_build_agent_conversation_context", lambda db, **kwargs: "")
+    monkeypatch.setattr(ops_routes, "business_assistant_instructions", fake_instructions)
+    monkeypatch.setattr(ops_routes, "create_operations_realtime_session", fake_create_realtime)
+
+    class _FakeRequest:
+        headers = {"content-type": "application/sdp"}
+
+        async def body(self):
+            return b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n"
+
+    response = asyncio.run(ops_routes.start_operations_realtime_session(_FakeRequest(), SimpleNamespace()))
+    assert response.status_code == 200
+    assert captured_voice_flags == [True]
+    assert "VOICE MODE BREVITY" in captured_instructions[0]
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    captured_body = []
+
+    class _FakeUpstreamResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b"v=0\r\n"
+
+    def fake_urlopen(req, timeout=20):
+        captured_body.append(req.data.decode("utf-8"))
+        return _FakeUpstreamResponse()
+
+    monkeypatch.setattr(url_request, "urlopen", fake_urlopen)
+    sdp_answer = operations_service.create_operations_realtime_session(
+        "v=0\r\n",
+        "{}",
+        "[]",
+        "",
+        instructions_override=captured_instructions[0],
+        tool_schemas_override=business.BUSINESS_ASSISTANT_TOOLS,
+    )
+    assert sdp_answer == "v=0\r\n"
+    raw_body = captured_body[0]
+    session_marker = 'name="session"\r\nContent-Type: application/json\r\n\r\n'
+    session_json_str = raw_body.split(session_marker, 1)[1].split("\r\n--", 1)[0]
+    session_payload = json.loads(session_json_str)
+    assert session_payload["max_output_tokens"] == 450

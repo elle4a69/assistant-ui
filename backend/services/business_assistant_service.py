@@ -62,6 +62,7 @@ BUSINESS_ASSISTANT_SHARED_TOOL_NAMES = (
     "search_message_bodies",
     "diagnose_message_handling",
     "recall_operational_memory",
+    "remember_operational_learning",
 )
 
 _BUSINESS_BASE_SCHEMAS = {
@@ -189,7 +190,20 @@ BUSINESS_ASSISTANT_TOOLS = list(BUSINESS_ASSISTANT_TOOL_SCHEMAS)
 BUSINESS_ASSISTANT_TOOL_NAMES = frozenset(item["name"] for item in BUSINESS_ASSISTANT_TOOLS)
 
 
-def business_assistant_instructions(snapshot: str, memory: str = "[]", conversation: str = "") -> str:
+def business_assistant_instructions(
+    snapshot: str,
+    memory: str = "[]",
+    conversation: str = "",
+    voice_mode: bool = False,
+) -> str:
+    voice_block = (
+        "VOICE MODE BREVITY: Give direct, concise answers in 1-2 short sentences (aim for under 30 words) "
+        "unless the owner explicitly asks for full detail. Answer the question first with zero preamble, filler, "
+        "recaps, or multi-item lists. When clarification or a curator question is needed, ask one short direct "
+        "question and stop speaking immediately.\n"
+        if voice_mode
+        else ""
+    )
     return (
         "You are the user's private Business Assistant for onboarding, ongoing business knowledge, curator interviews, "
         "customer-assistant behaviour refinement and general product help. The user never needs to know internal terms "
@@ -213,8 +227,13 @@ def business_assistant_instructions(snapshot: str, memory: str = "[]", conversat
         "Do not design code changes yourself. "
         "Dynamic facts such as current prices, durations, availability and booking times must come from their live "
         "authoritative settings/calendar rather than being memorised as literal rules. Keep shared rules "
-        "business knowledge separated correctly. Be warm, concise and practical, use Australian English and avoid "
-        "unnecessary questions. "
+        "business knowledge separated correctly. "
+        "You may use remember_operational_learning when the owner asks to remember a durable working preference, "
+        "terminology choice or operational pattern, but never store customer PII, secrets or dynamic prices/schedules, "
+        "and never use it to replace draft_business_rule or confirm_business_rule for customer-facing SMS rules. "
+        "Be warm, concise and practical, use Australian English and avoid "
+        "unnecessary questions.\n"
+        f"{voice_block}"
         f"Current bounded system snapshot: {snapshot}\n"
         f"Durable business-assistant memory: {memory}\n"
         f"Recent persistent conversation: {conversation}"

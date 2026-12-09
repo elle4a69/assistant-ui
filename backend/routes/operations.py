@@ -579,6 +579,7 @@ async def start_operations_realtime_session(request: Request, db: Session = Depe
                 current_run_id=f"business-realtime-{uuid.uuid4()}",
                 max_chars=12_000,
             ),
+            voice_mode=True,
         ),
         tool_schemas_override=BUSINESS_ASSISTANT_TOOLS,
     )
