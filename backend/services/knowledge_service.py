@@ -146,6 +146,19 @@ def load_knowledge_base():
     print(f"Loaded {len(target_chunks)} knowledge chunks.")
 
 
+_RETRIEVAL_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "you", "your", "are", "can",
+    "not", "but", "just", "have", "has", "was", "were", "what", "when", "where",
+    "how", "about", "into", "from", "they", "them", "some", "there", "their",
+    "would", "could", "should", "need", "want", "please", "before", "after",
+    "more", "also", "only", "very", "like", "know", "tell", "let", "me", "my",
+    "in", "on", "at", "to", "of", "or", "is", "it", "be", "as", "by", "if",
+    "so", "do", "an", "up", "we", "no", "ok", "any", "all", "get", "got",
+    "im", "ive", "dont", "cant", "wont", "anything", "something", "whether",
+    "really", "actually",
+})
+
+
 def retrieve_knowledge_chunks(
     query: str,
     limit: int = 5,
@@ -159,18 +172,34 @@ def retrieve_knowledge_chunks(
     eligible_chunks = [chunk for chunk in eligible_chunks if chunk.get("type", "text") == "text"]
     if not eligible_chunks:
         return []
-        
-    query_words = [w.strip().lower() for w in query.split() if len(w.strip()) > 1]
-    if not query_words:
+
+    raw_tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
+    if not raw_tokens:
         return eligible_chunks[:limit]
-        
+
+    query_tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in _RETRIEVAL_STOPWORDS]
+    if not query_tokens:
+        query_tokens = [tok for tok in raw_tokens if len(tok) >= 2] or raw_tokens
+
     scored_chunks = []
     for chunk in eligible_chunks:
-        text_lower = chunk["text"].lower()
-        score = sum(1 for word in query_words if word in text_lower)
-        scored_chunks.append((score, chunk))
+        searchable = " ".join(
+            str(chunk.get(field) or "")
+            for field in ("text", "topic", "applies_when", "question")
+        ).lower()
+        chunk_tokens = set(re.findall(r"[a-z0-9]+", searchable))
+        score = 0.0
+        for q_tok in query_tokens:
+            if q_tok in chunk_tokens:
+                score += 2.0
+            elif len(q_tok) >= 4:
+                q_prefix = q_tok[:4]
+                if any(len(c_tok) >= 4 and c_tok[:4] == q_prefix for c_tok in chunk_tokens):
+                    score += 1.0
+        if score > 0:
+            scored_chunks.append((score, chunk))
     scored_chunks.sort(key=lambda x: x[0], reverse=True)
-    return [chunk for score, chunk in scored_chunks[:limit]]
+    return [chunk for _score, chunk in scored_chunks[:limit]]
 
 
 def search_knowledge(query: str, limit: int = 5, account_key: str = "primary") -> str:

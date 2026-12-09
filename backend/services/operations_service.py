@@ -6316,13 +6316,30 @@ async def _run_agent_console(run_id: str, objective: str, max_steps: int) -> Non
         raise
     except Exception as exc:
         logger.exception("Conversational Operations Coding Agent run failed")
+        exc_name = type(exc).__name__
+        if exc_name == "RateLimitError":
+            error_message = (
+                "OpenAI rate limit or billing quota exceeded (RateLimitError). "
+                "Check your OpenAI API credits or retry shortly."
+            )
+        elif exc_name == "AuthenticationError":
+            error_message = (
+                "OpenAI authentication failed (AuthenticationError). "
+                "Check OPENAI_API_KEY configuration."
+            )
+        elif exc_name in {"APITimeoutError", "APIConnectionError"}:
+            error_message = f"OpenAI connection error ({exc_name}). Please retry shortly."
+        else:
+            error_message = (
+                f"The Operations Console encountered a bounded execution error ({exc_name}) and stopped."
+            )
         await asyncio.to_thread(
             _finish_agent_run,
             run_id,
             "failed",
-            "The Operations Console encountered a bounded execution error and stopped.",
+            error_message,
             event_type="error",
-            error=type(exc).__name__,
+            error=exc_name,
         )
 
 

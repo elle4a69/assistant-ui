@@ -656,3 +656,46 @@ def test_start_coding_task_schema_and_tool_forwarding(monkeypatch):
         assert res2["status"] == "queued"
     finally:
         db.close()
+
+
+def test_operations_console_rate_limit_error_surfaces_specific_message(monkeypatch):
+    import asyncio
+
+    class RateLimitError(Exception):
+        pass
+
+    captured = {}
+
+    async def _never_stop(_run_id):
+        return False
+
+    def _raise_rate_limit(_messages, _timeout):
+        raise RateLimitError("Too many requests")
+
+    def _capture_finish(run_id, status, message, **kwargs):
+        captured["run_id"] = run_id
+        captured["status"] = status
+        captured["message"] = message
+        captured.update(kwargs)
+
+    for target in (ops, main):
+        if hasattr(target, "_load_agent_console_context"):
+            monkeypatch.setattr(target, "_load_agent_console_context", lambda _run_id: ([], []))
+        if hasattr(target, "_agent_record_running"):
+            monkeypatch.setattr(target, "_agent_record_running", lambda _run_id: None)
+        if hasattr(target, "_agent_stop_before_next_operation"):
+            monkeypatch.setattr(target, "_agent_stop_before_next_operation", _never_stop)
+        if hasattr(target, "_agent_model_step"):
+            monkeypatch.setattr(target, "_agent_model_step", _raise_rate_limit)
+        if hasattr(target, "_finish_agent_run"):
+            monkeypatch.setattr(target, "_finish_agent_run", _capture_finish)
+
+    asyncio.run(ops._run_agent_console("run-rate-limit", "Check status", 2))
+
+    assert captured["run_id"] == "run-rate-limit"
+    assert captured["status"] == "failed"
+    assert captured["event_type"] == "error"
+    assert captured["error"] == "RateLimitError"
+    assert "RateLimitError" in captured["message"]
+    assert "rate limit" in captured["message"].lower()
+    assert "quota" in captured["message"].lower()

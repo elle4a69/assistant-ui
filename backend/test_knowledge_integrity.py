@@ -292,3 +292,32 @@ def test_non_booking_authority_context_includes_suburb_and_excludes_street_addre
 
     assert "Suburb: Wantirna" in context
     assert "10 Example Street" not in context
+
+
+def test_retrieve_knowledge_chunks_handles_em_dash_stopwords_and_excludes_zero_score(monkeypatch):
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", [
+        record("haircuts", key="services-haircuts", text="We offer haircuts and beard trims."),
+        record("parking", key="parking", text="Free street parking is available out front."),
+        record("hours", key="hours", text="Open Monday to Friday 9am to 5pm."),
+    ])
+    results = main.retrieve_knowledge_chunks(
+        "Just a haircut—shorter on the sides and cleaned up on top.",
+        account_key="primary",
+    )
+    assert [item["id"] for item in results] == ["haircuts"]
+
+
+def test_retrieve_knowledge_chunks_matches_both_address_and_parking_in_long_query(monkeypatch):
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", [
+        record("address", key="exact-address", text="Our exact address is 137 Mountain Hwy, Wantirna."),
+        record("parking", key="parking-entry", text="Parking is available in the rear driveway; use the side entry gate."),
+        record("pricing", key="pricing", text="Standard appointment is $120."),
+    ])
+    results = main.retrieve_knowledge_chunks(
+        "Sam. Before you lock it in, can you confirm the exact address and whether there's anything I need to know about parking or entry?",
+        account_key="primary",
+    )
+    ids = [item["id"] for item in results]
+    assert "address" in ids
+    assert "parking" in ids
+    assert "pricing" not in ids

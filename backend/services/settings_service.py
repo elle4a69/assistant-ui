@@ -341,7 +341,7 @@ def get_live_business_variables_context(include_private_address: bool = False) -
 
 def build_business_context(
     query: str,
-    limit: int = 3,
+    limit: int = 6,
     account_key: str = "primary",
     *,
     include_live_settings: bool = True,
