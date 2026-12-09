@@ -3171,6 +3171,146 @@ async def process_sms_reply_delayed(
     )
 
 
+def recover_interrupted_sms_replies_once(*, max_age_minutes: int = 10) -> List[str]:
+    """Recover recent unanswered customer SMS threads whose reply timer was interrupted."""
+    if not _dyn("AUTO_REPLY_GLOBAL_ENABLED", AUTO_REPLY_GLOBAL_ENABLED):
+        return []
+
+    cutoff = datetime.utcnow() - timedelta(minutes=max(1, int(max_age_minutes)))
+    session_factory = _dyn("SessionLocal", SessionLocal)
+    account_ai_fn = _dyn(
+        "account_allows_conversational_ai",
+        lambda key: key in CONVERSATIONAL_AI_ACCOUNT_KEYS,
+    )
+    blocking_event_types = (
+        "booking_decision",
+        "information-request",
+        "customer-arrived",
+        "draft-created",
+        "ai-reply-cancelled",
+        "blocked-contact-ignored",
+        "first-contact-auto-reply",
+        "startup-reply-recovery",
+    )
+
+    recovered_thread_ids: List[str] = []
+    db = session_factory()
+    try:
+        candidates = (
+            db.query(Thread)
+            .filter(
+                Thread.auto_reply_enabled.is_(True),
+                Thread.state != "taken-over",
+                Thread.updated_at >= cutoff,
+            )
+            .all()
+        )
+        for thread in candidates:
+            if not account_ai_fn(thread.sms_account_key) or is_contact_blocked(
+                db, thread.sms_account_key, thread.customer_phone
+            ):
+                continue
+
+            active_task = None
+            for task_map_name in ("_sms_debounce_tasks", "_sms_reply_tasks"):
+                task_map = _dyn(task_map_name, None)
+                if isinstance(task_map, dict):
+                    candidate_task = task_map.get(thread.id)
+                    if candidate_task is not None and (
+                        not hasattr(candidate_task, "done") or not candidate_task.done()
+                    ):
+                        active_task = candidate_task
+                        break
+            if active_task is not None:
+                continue
+
+            latest_msg = (
+                db.query(Message)
+                .filter(Message.thread_id == thread.id)
+                .order_by(Message.at.desc(), Message.id.desc())
+                .first()
+            )
+            if not latest_msg or latest_msg.role != "customer" or latest_msg.at < cutoff:
+                continue
+
+            blocking_event = (
+                db.query(ThreadEvent.id)
+                .filter(
+                    ThreadEvent.thread_id == thread.id,
+                    ThreadEvent.at >= latest_msg.at,
+                    ThreadEvent.type.in_(blocking_event_types),
+                )
+                .first()
+            )
+            if blocking_event is not None:
+                continue
+
+            active_arrival = (
+                db.query(ArrivalSession.id)
+                .filter(
+                    ArrivalSession.thread_id == thread.id,
+                    ArrivalSession.status == "active",
+                )
+                .first()
+            )
+            if active_arrival is not None:
+                continue
+
+            db.add(ThreadEvent(
+                id=str(uuid.uuid4()),
+                thread_id=thread.id,
+                type="startup-reply-recovery",
+                agent_id="system",
+                meta=json.dumps({"customer_message_id": latest_msg.id}),
+                at=datetime.utcnow(),
+            ))
+            db.commit()
+            logger.info(
+                "[Startup SMS Recovery] Triggering recovery reply for thread %s (message %s)",
+                thread.id,
+                latest_msg.id,
+            )
+            _process_sms_reply(
+                thread.id,
+                latest_msg.text,
+                latest_msg.id,
+                latest_msg.at,
+            )
+            recovered_thread_ids.append(thread.id)
+    finally:
+        db.close()
+
+    if recovered_thread_ids:
+        logger.info(
+            "[Startup SMS Recovery] Recovered %d interrupted SMS reply thread(s): %s",
+            len(recovered_thread_ids),
+            recovered_thread_ids,
+        )
+    else:
+        logger.info("[Startup SMS Recovery] No interrupted SMS replies to recover.")
+    return recovered_thread_ids
+
+
+async def recover_interrupted_sms_replies(
+    *,
+    startup_delay_seconds: float = 5.0,
+    max_age_minutes: int = 10,
+) -> List[str]:
+    """Run startup missed-reply recovery after a brief delay so health checks pass immediately."""
+    try:
+        if startup_delay_seconds > 0:
+            await asyncio.sleep(startup_delay_seconds)
+        return await asyncio.to_thread(
+            recover_interrupted_sms_replies_once,
+            max_age_minutes=max_age_minutes,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("[Startup SMS Recovery] Startup recovery sweep failed unexpectedly")
+        return []
+
+
 def send_first_contact_auto_reply(
     db: Session,
     thread: Thread,
@@ -3535,6 +3675,8 @@ __all__ = [
     "_process_sms_reply",
     "_process_sms_reply_unlocked",
     "process_sms_reply_delayed",
+    "recover_interrupted_sms_replies_once",
+    "recover_interrupted_sms_replies",
     "send_first_contact_auto_reply",
     "_process_first_contact_auto_reply",
     "process_first_contact_auto_reply_delayed",

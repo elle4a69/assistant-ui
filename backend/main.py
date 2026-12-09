@@ -164,6 +164,7 @@ async def lifespan(application: FastAPI):
         asyncio.create_task(booking_reminder_worker()),
         asyncio.create_task(autonomous_knowledge_curator_worker()),
         asyncio.create_task(start_stranded_relay_worker()),
+        asyncio.create_task(recover_interrupted_sms_replies()),
         asyncio.create_task(start_gateway_heartbeat_worker()),
         asyncio.create_task(start_coding_task_watchdog_worker()),
         asyncio.create_task(appointment_workflow_worker()),
