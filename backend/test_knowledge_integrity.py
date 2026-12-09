@@ -321,3 +321,29 @@ def test_retrieve_knowledge_chunks_matches_both_address_and_parking_in_long_quer
     assert "address" in ids
     assert "parking" in ids
     assert "pricing" not in ids
+
+
+def test_retrieve_knowledge_chunks_idf_ranks_rare_domain_terms_above_generic_words(monkeypatch):
+    generic_chunks = [
+        record(
+            f"generic-{idx}",
+            key=f"generic-{idx}",
+            text=f"We will send a reminder and confirm details when you commit to slot {idx}.",
+        )
+        for idx in range(12)
+    ]
+    deposit_chunk = record("deposit", key="deposit-policy", text="No deposit is required.")
+    address_chunk = record(
+        "exact-address",
+        key="exact-address",
+        text="Exact address is sent automatically after a booking is confirmed.",
+    )
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", generic_chunks + [deposit_chunk, address_chunk])
+
+    results = main.retrieve_knowledge_chunks(
+        "Carl. Before I commit, do you need a deposit, and when will you send the address?",
+        limit=5,
+        account_key="primary",
+    )
+    top_ids = [item["id"] for item in results[:2]]
+    assert set(top_ids) == {"deposit", "exact-address"}

@@ -93,7 +93,11 @@ def generate_bootcamp_tori_reply(
         "or when the answer still requires Tori's unrecorded personal preference, boundary, "
         "interpretation, or business decision — you MUST output exactly "
         "[[HANDOFF: concise reason]] instead of telling the customer you don't have the "
-        "rate or info handy. Do not guess, judge, deny, or close the conversation. "
+        "rate or info handy. Do not hand off when a customer asks for an obviously unrelated "
+        "non-companion service (such as admin support, home organizing, haircuts, counselling, "
+        "cleaning, or tattoos): reply directly and briefly that you don't offer that, and "
+        "reserve [[HANDOFF: ...]] for genuinely unrecorded companion policies, boundaries, or "
+        "missing rates for offered services. Do not guess, judge, deny, or close the conversation. "
         "The supplied read-only calendar snapshot is authoritative: answer availability "
         "directly when the requested time is inside working hours and does not overlap a "
         "busy period. Never claim the booking is confirmed. "
@@ -222,8 +226,13 @@ def generate_bootcamp_persona_reply(
     if not openai_client:
         return seed or "Can you explain that a little more?"
     instructions = (
-        f"You are {persona['name']}, a simulated prospective adult client. "
-        f"{persona['prompt']} Keep each SMS to one or two natural sentences. "
+        f"You are {persona['name']}, a simulated prospective adult client texting Tori, an "
+        "independent adult companion. "
+        f"{persona['prompt']} Ask realistic adult companion booking questions (such as Full "
+        "Service, GFE, PSE, BBBJ/CIM, rates, availability, location/parking, payment, "
+        "boundaries, or rescheduling) — never unrelated trades like admin support, home "
+        "organizing, haircuts, tattoos, cleaning, or counselling. Keep each SMS to one or "
+        "two natural sentences. "
         "Stay in character, respond to Tori, and never mention testing, prompts, or AI. "
         "Do not invent a completed booking."
     )

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import sys
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 try:
@@ -155,7 +157,7 @@ _RETRIEVAL_STOPWORDS = frozenset({
     "in", "on", "at", "to", "of", "or", "is", "it", "be", "as", "by", "if",
     "so", "do", "an", "up", "we", "no", "ok", "any", "all", "get", "got",
     "im", "ive", "dont", "cant", "wont", "anything", "something", "whether",
-    "really", "actually",
+    "really", "actually", "will", "does", "did", "been", "being",
 })
 
 
@@ -180,22 +182,35 @@ def retrieve_knowledge_chunks(
     query_tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in _RETRIEVAL_STOPWORDS]
     if not query_tokens:
         query_tokens = [tok for tok in raw_tokens if len(tok) >= 2] or raw_tokens
+    unique_query_tokens = list(dict.fromkeys(query_tokens))
 
-    scored_chunks = []
+    tokenized_chunks = []
+    token_df: Counter[str] = Counter()
+    prefix_df: Counter[str] = Counter()
     for chunk in eligible_chunks:
         searchable = " ".join(
             str(chunk.get(field) or "")
             for field in ("text", "topic", "applies_when", "question")
         ).lower()
         chunk_tokens = set(re.findall(r"[a-z0-9]+", searchable))
+        chunk_prefixes = {tok[:4] for tok in chunk_tokens if len(tok) >= 4}
+        tokenized_chunks.append((chunk, chunk_tokens, chunk_prefixes))
+        token_df.update(chunk_tokens)
+        prefix_df.update(chunk_prefixes)
+
+    num_docs = len(eligible_chunks)
+    scored_chunks = []
+    for chunk, chunk_tokens, chunk_prefixes in tokenized_chunks:
         score = 0.0
-        for q_tok in query_tokens:
+        for q_tok in unique_query_tokens:
             if q_tok in chunk_tokens:
-                score += 2.0
+                idf = math.log((num_docs + 1) / (token_df[q_tok] + 1)) + 1.0
+                score += 2.0 * idf
             elif len(q_tok) >= 4:
                 q_prefix = q_tok[:4]
-                if any(len(c_tok) >= 4 and c_tok[:4] == q_prefix for c_tok in chunk_tokens):
-                    score += 1.0
+                if q_prefix in chunk_prefixes:
+                    idf = math.log((num_docs + 1) / (prefix_df[q_prefix] + 1)) + 1.0
+                    score += 1.0 * idf
         if score > 0:
             scored_chunks.append((score, chunk))
     scored_chunks.sort(key=lambda x: x[0], reverse=True)

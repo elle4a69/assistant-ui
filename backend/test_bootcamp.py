@@ -189,3 +189,49 @@ def test_bootcamp_handoff_can_be_resolved_with_a_tori_retry(tmp_path):
     assert resolved["needsHandoff"] is False
     assert resolved["handoffReason"] is None
     assert resolved["messages"][-1]["text"] == "Yes, couples are welcome."
+
+
+def test_bootcamp_prompts_ground_adult_companion_context_and_reject_unrelated_handoffs(monkeypatch):
+    from types import SimpleNamespace
+    import services.bootcamp_service as bootcamp_service
+
+    captured: list[dict] = []
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(output_text="Sounds good, what are your rates for GFE?")
+
+    monkeypatch.setattr(
+        bootcamp_service,
+        "openai_client",
+        SimpleNamespace(responses=FakeResponses()),
+    )
+    monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 2pm-5pm")
+    monkeypatch.setattr(
+        bootcamp_service,
+        "build_sms_prompt_bundle",
+        lambda *_args, **_kwargs: ("Base instructions", "Enriched user prompt", {}, True),
+    )
+
+    persona_reply = bootcamp_service.generate_bootcamp_persona_reply(
+        {"name": "Curly Carl", "prompt": "Be direct."},
+        [{"role": "tori", "text": "Hi, how can I help?"}],
+        seed=None,
+    )
+    assert persona_reply
+    persona_instructions = captured[0]["instructions"]
+    assert "independent adult companion" in persona_instructions
+    assert "admin support" in persona_instructions
+    assert "home organizing" in persona_instructions
+    assert "haircuts" in persona_instructions
+
+    tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
+        [{"role": "persona", "text": "Do you offer haircuts or admin support?"}],
+        DEFAULT_STYLE_PROFILE,
+    )
+    assert tori_reply
+    assert handoff is None
+    tori_instructions = captured[1]["instructions"]
+    assert "unrelated non-companion service" in tori_instructions
+    assert "[[HANDOFF: ...]]" in tori_instructions
