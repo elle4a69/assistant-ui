@@ -1,3 +1,4 @@
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 import main
@@ -38,3 +39,29 @@ def test_portal_write_requests_and_admin_apis_remain_protected():
     assert not main.is_public_request(request_for("/arrivals", "POST"))
     assert not main.is_public_request(request_for("/api/threads"))
     assert not main.is_public_request(request_for("/api/settings"))
+
+
+def test_arrival_and_public_pwa_icon_assets_never_trigger_basic_auth(monkeypatch):
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "test-admin-secret-pw")
+    client = TestClient(main.app)
+
+    public_paths = [
+        "/arrival",
+        "/manifest.json",
+        "/sw.js",
+        "/favicon.ico",
+        "/tori_avatar.jpg",
+        "/pwa-icon-192.svg",
+        "/pwa-icon-512.svg",
+        "/apple-touch-icon.png",
+        "/apple-touch-icon-precomposed.png",
+    ]
+    for path in public_paths:
+        response = client.get(path)
+        assert response.status_code != 401, f"{path} unexpectedly returned 401"
+        assert "www-authenticate" not in {k.lower() for k in response.headers}, (
+            f"{path} unexpectedly returned WWW-Authenticate header"
+        )
+
+    protected = client.get("/api/threads")
+    assert protected.status_code == 401

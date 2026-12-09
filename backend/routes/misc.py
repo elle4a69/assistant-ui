@@ -1101,12 +1101,21 @@ async def serve_spa(full_path: str, request: Request):
     if (
         full_path.startswith("assets/")
         or full_path.startswith("images/")
-        or full_path in ("favicon.ico", "manifest.json", "sw.js")
+        or full_path in (
+            "favicon.ico",
+            "manifest.json",
+            "sw.js",
+            "tori_avatar.jpg",
+            "pwa-icon-192.svg",
+            "pwa-icon-512.svg",
+            "apple-touch-icon.png",
+            "apple-touch-icon-precomposed.png",
+        )
     ):
         file_path = os.path.join(frontend_dist, full_path)
         if os.path.exists(file_path) and os.path.isfile(file_path):
             return FileResponse(file_path)
-        return None
+        return Response(status_code=404)
 
     # Check if public webpage is disabled
     load_webpage_fn = _dyn("load_public_webpage_enabled", load_public_webpage_enabled)
