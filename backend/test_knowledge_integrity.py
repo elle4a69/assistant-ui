@@ -347,3 +347,31 @@ def test_retrieve_knowledge_chunks_idf_ranks_rare_domain_terms_above_generic_wor
     )
     top_ids = [item["id"] for item in results[:2]]
     assert set(top_ids) == {"deposit", "exact-address"}
+
+
+def test_build_business_context_preserves_non_schedule_available_and_filters_schedule_availability(tmp_path, monkeypatch):
+    (tmp_path / "line_1_services.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "line_2_services.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", [
+        record(
+            "parking-discreet",
+            key="parking-discreet",
+            text="Off-street parking is available, with multiple options to park out of sight.",
+        ),
+        record(
+            "schedule-at-915",
+            key="schedule-at-915",
+            text="I am available at 9:15 for discreet visits.",
+        ),
+        record(
+            "schedule-free-tonight",
+            key="schedule-free-tonight",
+            text="Free tonight after 8 near parking.",
+        ),
+    ])
+
+    context = main.build_business_context("Is parking discreet and private?", account_key="primary")
+    assert "Off-street parking is available, with multiple options to park out of sight." in context
+    assert "I am available at 9:15" not in context
+    assert "Free tonight after 8" not in context

@@ -328,6 +328,16 @@ _SERVICE_ADDONS_QUERY_RE = re.compile(
     r"\b(?:add[\s-]*ons?|extras?|natural|bareback|raw|bb|unprotected)\b",
     re.IGNORECASE,
 )
+_VOLATILE_KNOWLEDGE_RE = re.compile(
+    r"(?:"
+    r"\$\s*\d"
+    r"|\b\d+\s*(?:minutes?|mins?|hours?|hrs?)\b"
+    r"|\b(?:booked\s+out|no\s+openings?|open\s+slots?|time\s+slots?)\b"
+    r"|\b(?:available|free)\s+(?:at|on|from|until|till|after|before|today|tomorrow|tonight|now|later|this|next|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d)\b"
+    r"|\b(?:today|tomorrow|tonight|this\s+(?:morning|afternoon|evening|week|weekend))\b.{0,24}\b(?:available|free|openings?|slots?)\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _query_mentions_service_addons(query: str) -> bool:
@@ -374,10 +384,7 @@ def build_business_context(
             # authorities. They must come from Settings or the live calendar.
             # This also protects legacy uploaded records that predate the
             # classification field.
-            if re.search(
-                r"(?:\$\s*\d|\b\d+\s*(?:minutes?|mins?|hours?|hrs?)\b|\b(?:available|availability|free|opening|slot|booked\s+out)\b)",
-                str(result.get("text") or ""), re.IGNORECASE,
-            ):
+            if _VOLATILE_KNOWLEDGE_RE.search(str(result.get("text") or "")):
                 _knowledge_reason("knowledge_authority_overridden", str(result.get("id") or ""))
                 continue
             # Learning templates may contain line/profile and semantic service

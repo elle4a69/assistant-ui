@@ -114,3 +114,86 @@ def test_same_day_naive_tonight_tokens_with_now_local():
     )
 
     assert tokens["when_day_part"] == "tonight"
+
+
+def test_process_due_booking_reminders_uses_business_time_not_utc(tmp_path, monkeypatch):
+    import sys
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from backend.core.database import Base
+    from backend.models import CalendarEvent
+    from backend.services import booking_service
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine)
+
+    with TestingSession() as db:
+        db.add(
+            CalendarEvent(
+                id="past-night",
+                summary="Carl - Dinner (Tori)",
+                start_time=datetime(2026, 12, 9, 22, 15),
+                end_time=datetime(2026, 12, 9, 23, 15),
+                status="scheduled",
+                customer_phone="+61411111111",
+                sms_account_key="primary",
+            )
+        )
+        db.add(
+            CalendarEvent(
+                id="upcoming-morning",
+                summary="Ben - Coffee (Tori)",
+                start_time=datetime(2026, 12, 10, 9, 0),
+                end_time=datetime(2026, 12, 10, 10, 0),
+                status="scheduled",
+                customer_phone="+61422222222",
+                sms_account_key="primary",
+            )
+        )
+        db.commit()
+
+    sent_sms: list[dict] = []
+    sent_path = str(tmp_path / "sent_reminders.json")
+    reminder_config = lambda: {
+        "enabled": True,
+        "minutesBefore": 60,
+        "template": DEFAULT_BOOKING_REMINDER_TEMPLATE,
+    }
+    business_now = lambda: datetime(2026, 12, 10, 8, 15, tzinfo=HOBART_TZ)
+
+    targets = [booking_service]
+    for mod_name in ("backend.main", "main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            targets.append(mod)
+
+    for target in targets:
+        monkeypatch.setattr(target, "SessionLocal", TestingSession, raising=False)
+        monkeypatch.setattr(target, "BOOKING_REMINDER_SENT_PATH", sent_path, raising=False)
+        monkeypatch.setattr(target, "load_booking_reminder_config", reminder_config, raising=False)
+        monkeypatch.setattr(target, "current_business_time", business_now, raising=False)
+
+    monkeypatch.setattr(
+        booking_service.mobilemessage_service,
+        "send_sms",
+        lambda to, body, **kwargs: sent_sms.append({"to": to, "body": body, **kwargs}) or {"id": "msg-1"},
+    )
+    monkeypatch.setattr(
+        booking_service.mobilemessage_service,
+        "delivery_error",
+        lambda _result: None,
+    )
+
+    booking_service.process_due_booking_reminders()
+
+    assert len(sent_sms) == 1
+    assert sent_sms[0]["to"] == "+61422222222"
+    assert sent_sms[0]["idempotency_key"] == "booking-reminder:upcoming-morning"
+    assert "this morning" in sent_sms[0]["body"]

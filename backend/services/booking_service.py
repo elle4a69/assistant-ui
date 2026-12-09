@@ -1691,7 +1691,8 @@ def process_due_booking_reminders() -> None:
     config = config_loader()
     if not config["enabled"]:
         return
-    now = datetime.now()
+    now_business = _dyn("current_business_time", current_business_time)()
+    now = now_business.replace(tzinfo=None)
     due_limit = now + timedelta(minutes=config["minutesBefore"])
     session_factory = _dyn("SessionLocal", SessionLocal)
     db = session_factory()

@@ -235,3 +235,39 @@ def test_bootcamp_prompts_ground_adult_companion_context_and_reject_unrelated_ha
     tori_instructions = captured[1]["instructions"]
     assert "unrelated non-companion service" in tori_instructions
     assert "[[HANDOFF: ...]]" in tori_instructions
+
+
+def test_bootcamp_tori_instructions_prefer_answering_from_supplied_knowledge(monkeypatch):
+    from types import SimpleNamespace
+    import services.bootcamp_service as bootcamp_service
+
+    captured: list[dict] = []
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(output_text="Yep, off-street parking is available out of sight.")
+
+    monkeypatch.setattr(
+        bootcamp_service,
+        "openai_client",
+        SimpleNamespace(responses=FakeResponses()),
+    )
+    monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 2pm-5pm")
+    monkeypatch.setattr(
+        bootcamp_service,
+        "build_sms_prompt_bundle",
+        lambda *_args, **_kwargs: ("Base instructions", "Enriched user prompt", {}, False),
+    )
+
+    tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
+        [{"role": "persona", "text": "Is parking discreet and private?"}],
+        DEFAULT_STYLE_PROFILE,
+    )
+    assert tori_reply
+    assert handoff is None
+    tori_instructions = captured[0]["instructions"]
+    assert "general boundaries" in tori_instructions
+    assert "parking, privacy, payment, or booking steps" in tori_instructions
+    assert "answer naturally and directly in casual first-person voice instead of handing off" in tori_instructions
+    assert "[[HANDOFF: concise reason]]" in tori_instructions
