@@ -1884,44 +1884,58 @@ def handle_client_workflow_reply(
     return {"handled": True, "outcome": "unclear_escalated", "caseId": case.id}
 
 
-def handle_user_enquiry_message(
+def _get_or_create_workflow_case(
     db: Session,
-    *,
-    message: str,
-    booking_id: Optional[str] = None,
-    sender_role: str = "user",
-) -> Dict[str, Any]:
-    """Answer a natural-language staff/user enquiry using deterministic live DB context + OpenAI."""
-    now_utc = _now_utc()
-    now_hobart = to_hobart_naive(now_utc.replace(tzinfo=timezone.utc))
-    cfg = _dyn("load_user_app_config", load_user_app_config)()
-
-    user_msg, _ = post_assistant_message(
-        db,
-        sender=sender_role,
-        text_body=message,
-        booking_id=booking_id,
-        requires_alert=False,
-        created_at=now_utc,
+    booking: CalendarEvent,
+    now_utc: datetime,
+) -> AppointmentWorkflowCase:
+    """Return an existing AppointmentWorkflowCase for `booking`, or create one on demand."""
+    case = (
+        db.query(AppointmentWorkflowCase)
+        .filter(AppointmentWorkflowCase.booking_id == booking.id)
+        .first()
     )
-    db.commit()
-    db.refresh(user_msg)
+    thread = _resolve_booking_thread(db, booking)
+    thread_id = thread.id if thread else booking.thread_id
+    account_key = booking.sms_account_key or (thread.sms_account_key if thread else "primary") or "primary"
 
-    bookings_q = db.query(CalendarEvent)
-    if booking_id:
-        bookings = bookings_q.filter(CalendarEvent.id == booking_id).all()
-    else:
-        day_start = now_hobart.replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end = day_start + timedelta(days=2)
-        bookings = (
-            bookings_q.filter(
-                CalendarEvent.start_time >= day_start - timedelta(hours=6),
-                CalendarEvent.start_time <= day_end,
-            )
-            .order_by(CalendarEvent.start_time.asc())
-            .limit(20)
-            .all()
+    if case is None:
+        case = AppointmentWorkflowCase(
+            id=str(uuid.uuid4()),
+            booking_id=booking.id,
+            thread_id=thread_id,
+            sms_account_key=account_key,
+            state="monitoring",
+            monitored_start_time=booking.start_time,
+            followup_count=0,
+            requires_user_attention=False,
+            created_at=now_utc,
+            updated_at=now_utc,
         )
+        db.add(case)
+        db.commit()
+        db.refresh(case)
+    elif thread_id and not case.thread_id:
+        case.thread_id = thread_id
+        case.updated_at = now_utc
+        db.commit()
+        db.refresh(case)
+
+    return case
+
+
+def _build_enquiry_booking_snapshots(
+    db: Session,
+    bookings: List[CalendarEvent],
+    now_utc: datetime,
+    now_hobart: datetime,
+    cfg: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Build deterministic, phone-scrubbed live booking snapshots with exact timing status."""
+    settings = _extract_workflow_settings(cfg)
+    no_show_window = max(int(settings["appointmentNoShowThresholdMinutes"]), 30)
+    grace_minutes = int(settings["appointmentGraceMinutes"])
+    workflow_enabled = bool(settings["appointmentWorkflowEnabled"])
 
     booking_snapshots: List[Dict[str, Any]] = []
     for b in bookings:
@@ -1959,36 +1973,194 @@ def handle_user_enquiry_message(
             .limit(5)
             .all()
         )
+
+        arrival_status = sess.status if sess else "none"
+        arrived_at = sess.activated_at if sess and sess.activated_at else None
+        is_checked_in = bool(arrival_status in {"arrived", "active"} or arrived_at is not None)
+
+        start_utc = hobart_naive_to_utc_naive(b.start_time)
+        end_utc = hobart_naive_to_utc_naive(b.end_time)
+
+        minutes_until_start = (
+            int(round((start_utc - now_utc).total_seconds() / 60.0))
+            if start_utc > now_utc
+            else 0
+        )
+        minutes_overdue = (
+            int(round((now_utc - start_utc).total_seconds() / 60.0))
+            if (now_utc >= start_utc and not is_checked_in)
+            else 0
+        )
+
+        if (b.status or "").lower() in {"cancelled", "canceled"}:
+            timing_status = "cancelled"
+        elif now_utc < start_utc:
+            timing_status = "upcoming"
+        elif start_utc <= now_utc < end_utc and is_checked_in:
+            timing_status = "in_progress_checked_in"
+        elif (
+            not is_checked_in
+            and now_utc >= start_utc
+            and (now_utc < end_utc or minutes_overdue <= no_show_window)
+        ):
+            timing_status = "overdue_not_checked_in"
+        elif now_utc >= end_utc and is_checked_in:
+            timing_status = "past_completed"
+        else:
+            timing_status = "past_not_checked_in"
+
+        has_customer_phone = bool((b.customer_phone or "").strip())
+        not_contacted_yet = case is None or (
+            int(case.followup_count or 0) == 0 and case.last_client_contact_at is None
+        )
+        auto_followup_due_in_minutes: Optional[int] = (
+            max(0, grace_minutes - minutes_overdue)
+            if (
+                timing_status == "overdue_not_checked_in"
+                and workflow_enabled
+                and not_contacted_yet
+            )
+            else None
+        )
+
         booking_snapshots.append({
             "bookingId": b.id,
             "summary": _scrub_text(b.summary),
             "status": b.status,
             "startTime": format_hobart_iso(b.start_time),
             "endTime": format_hobart_iso(b.end_time),
-            "arrivalStatus": sess.status if sess else "none",
-            "arrivedAt": _format_utc_iso(sess.activated_at) if sess and sess.activated_at else None,
+            "timingStatus": timing_status,
+            "isCheckedIn": is_checked_in,
+            "minutesUntilStart": minutes_until_start,
+            "minutesOverdue": minutes_overdue,
+            "hasCustomerPhone": has_customer_phone,
+            "autoFollowupDueInMinutes": auto_followup_due_in_minutes,
+            "arrivalStatus": arrival_status,
+            "arrivedAt": _format_utc_iso(arrived_at) if arrived_at else None,
             "workflowCase": serialize_workflow_case(db, case, cfg=cfg) if case else None,
             "recentMessages": recent_msgs,
             "recentAudit": [serialize_audit_log(a) for a in reversed(audits)],
         })
 
+    return booking_snapshots
+
+
+def handle_user_enquiry_message(
+    db: Session,
+    *,
+    message: str,
+    booking_id: Optional[str] = None,
+    sender_role: str = "user",
+) -> Dict[str, Any]:
+    """Answer a natural-language staff/user enquiry using deterministic live DB context + OpenAI."""
+    now_utc = _now_utc()
+    now_hobart = to_hobart_naive(now_utc.replace(tzinfo=timezone.utc))
+    cfg = _dyn("load_user_app_config", load_user_app_config)()
+    settings = _extract_workflow_settings(cfg)
+
+    user_msg, _ = post_assistant_message(
+        db,
+        sender=sender_role,
+        text_body=message,
+        booking_id=booking_id,
+        requires_alert=False,
+        created_at=now_utc,
+    )
+    db.commit()
+    db.refresh(user_msg)
+
+    bookings_q = db.query(CalendarEvent)
+    if booking_id:
+        bookings = bookings_q.filter(CalendarEvent.id == booking_id).all()
+    else:
+        day_start = now_hobart.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=2)
+        bookings = (
+            bookings_q.filter(
+                CalendarEvent.start_time >= day_start - timedelta(hours=6),
+                CalendarEvent.start_time <= day_end,
+            )
+            .order_by(CalendarEvent.start_time.asc())
+            .limit(20)
+            .all()
+        )
+
+    booking_snapshots = _build_enquiry_booking_snapshots(db, bookings, now_utc, now_hobart, cfg)
+
+    history_rows = (
+        db.query(AppointmentAssistantMessage)
+        .filter(AppointmentAssistantMessage.id != user_msg.id)
+        .order_by(AppointmentAssistantMessage.created_at.desc())
+        .limit(8)
+        .all()
+    )
+    history_rows.reverse()
+    recent_conversation = [
+        {
+            "sender": (row.sender or "assistant").lower(),
+            "text": _scrub_text(row.text),
+            "bookingId": row.booking_id,
+            "caseId": row.case_id,
+            "createdAt": _format_utc_iso(row.created_at),
+        }
+        for row in history_rows
+    ]
+
+    overdue_not_checked_in_count = sum(
+        1 for s in booking_snapshots if s["timingStatus"] == "overdue_not_checked_in"
+    )
+    upcoming_count = sum(
+        1 for s in booking_snapshots if s["timingStatus"] == "upcoming"
+    )
+
+    enquiry_payload = {
+        "currentLocalTime": format_hobart_iso(now_hobart),
+        "workflowEnabled": settings["appointmentWorkflowEnabled"],
+        "graceMinutes": settings["appointmentGraceMinutes"],
+        "overdueNotCheckedInCount": overdue_not_checked_in_count,
+        "upcomingCount": upcoming_count,
+        "bookings": booking_snapshots,
+        "recentConversation": recent_conversation,
+        "staffMessage": _scrub_text(message),
+    }
+
     system_prompt = (
         "You are the Appointment Assistant helping staff check on bookings, late clients, ETAs, "
         "arrival check-ins, and reschedules. Answer clearly and concisely using ONLY the verified "
-        "live data provided. Never invent bookings, ETAs, or phone numbers, and never include phone numbers."
-    )
-    user_prompt = (
-        f"Current Australia/Hobart time: {format_hobart_iso(now_hobart)}\n"
-        f"Live booking data:\n{json.dumps(booking_snapshots, ensure_ascii=False)}\n\n"
-        f"Staff question: {_scrub_text(message)}"
+        "live data provided. Never invent bookings, ETAs, or phone numbers, and never include raw phone numbers.\n\n"
+        "MANDATORY REPORTING RULES:\n"
+        "1. Whenever ANY booking has timingStatus == \"overdue_not_checked_in\", ALWAYS report it FIRST "
+        "(include client name, scheduled time, exact minutesOverdue, arrivalStatus, and whether auto-follow-up "
+        "is still in its grace period using autoFollowupDueInMinutes or if workflowEnabled is false), and THEN "
+        "mention the next \"upcoming\" booking.\n"
+        "2. When an \"overdue_not_checked_in\" booking has hasCustomerPhone == true and has not just been contacted "
+        "(workflowCase is null or followupCount == 0), concisely offer to message them to check on their ETA.\n"
+        "3. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n\n"
+        "RESPONSE FORMAT (STRICT JSON ONLY, NO MARKDOWN FENCES):\n"
+        "{\"reply\": \"<concise answer>\", \"action\": null | {\"type\": \"send_followup\", \"bookingId\": \"<id>\", \"note\": \"<optional context>\"}}\n\n"
+        "CRITICAL ACTION RULE:\n"
+        "- Only emit \"action\" with type=\"send_followup\" when the staff member EXPLICITLY asks or confirms in "
+        "the current staffMessage to message/text/follow up with that specific client.\n"
+        "- NEVER emit \"action\" on a read-only question or status check — set \"action\": null."
     )
 
     try:
-        reply_text = _call_workflow_openai(
+        ai_payload = _call_workflow_openai(
             system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            expect_json=False,
+            user_prompt=json.dumps(enquiry_payload, ensure_ascii=False),
+            expect_json=True,
         )
+        if not isinstance(ai_payload, dict):
+            raise ValueError("OpenAI enquiry response must be a JSON object.")
+        raw_reply = ai_payload.get("reply")
+        if not isinstance(raw_reply, str) or not raw_reply.strip():
+            raise ValueError("OpenAI enquiry response missing non-empty 'reply'.")
+        reply_text = _scrub_text(raw_reply)
+        if not reply_text:
+            raise ValueError("OpenAI enquiry response 'reply' is empty.")
+        raw_action = ai_payload.get("action")
+        if raw_action is not None and not isinstance(raw_action, dict):
+            raise ValueError("OpenAI enquiry response 'action' must be null or an object.")
     except Exception as exc:
         err_text = f"Appointment Assistant is unavailable right now ({_scrub_text(str(exc))})."
         logger.warning("Appointment Assistant enquiry failed closed: %s", type(exc).__name__)
@@ -2001,7 +2173,7 @@ def handle_user_enquiry_message(
                 summary=f"Enquiry failed closed: {_scrub_text(str(exc))}",
                 created_at=_now_utc(),
             )
-        assistant_msg, _ = post_assistant_message(
+        post_assistant_message(
             db,
             sender="assistant",
             text_body=err_text,
@@ -2013,16 +2185,85 @@ def handle_user_enquiry_message(
         db.commit()
         raise HTTPException(status_code=503, detail=err_text) from exc
 
-    assistant_msg, _ = post_assistant_message(
-        db,
-        sender="assistant",
-        text_body=reply_text,
-        booking_id=booking_id,
-        requires_alert=False,
-        created_at=_now_utc(),
-    )
-    db.commit()
-    db.refresh(assistant_msg)
+    assistant_msg: Optional[AppointmentAssistantMessage] = None
+    if isinstance(raw_action, dict) and (raw_action.get("type") or "").strip().lower() == "send_followup":
+        target_booking_id = str(raw_action.get("bookingId") or "").strip()
+        bookings_by_id = {b.id: b for b in bookings}
+        target_booking = bookings_by_id.get(target_booking_id)
+        if target_booking is not None:
+            case = _get_or_create_workflow_case(db, target_booking, _now_utc())
+            action_note = (
+                _scrub_text(raw_action.get("note"))
+                if raw_action.get("note")
+                else f"Staff requested follow-up in chat: {_scrub_text(message)}"
+            )
+            action_result = execute_user_case_action(
+                db,
+                case_id=case.id,
+                action="send_followup",
+                note=action_note,
+                actor_role=sender_role,
+            )
+            action_msg_id = (action_result.get("assistantMessage") or {}).get("id")
+            if action_msg_id:
+                assistant_msg = (
+                    db.query(AppointmentAssistantMessage)
+                    .filter(AppointmentAssistantMessage.id == action_msg_id)
+                    .first()
+                )
+            confirm_text = (action_result.get("assistantMessage") or {}).get("text") or ""
+            combined_text = (
+                reply_text
+                if (not confirm_text or confirm_text.lower() in reply_text.lower())
+                else f"{reply_text}\n\n{confirm_text}"
+            )
+            if assistant_msg is not None:
+                assistant_msg.text = _scrub_text(combined_text)
+                meta = _parse_json_dict(assistant_msg.metadata_json)
+                meta["executedAction"] = "send_followup"
+                meta["actionBookingId"] = target_booking.id
+                assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
+                db.commit()
+                db.refresh(assistant_msg)
+            else:
+                assistant_msg, _ = post_assistant_message(
+                    db,
+                    sender="assistant",
+                    text_body=combined_text,
+                    case_id=case.id,
+                    booking_id=target_booking.id,
+                    metadata={
+                        "caseState": "awaiting_client_reply",
+                        "executedAction": "send_followup",
+                        "actionBookingId": target_booking.id,
+                    },
+                    requires_alert=False,
+                    created_at=_now_utc(),
+                )
+                db.commit()
+                db.refresh(assistant_msg)
+        else:
+            logger.warning(
+                "Appointment Assistant emitted send_followup for unverified bookingId=%s; skipping SMS.",
+                _scrub_text(target_booking_id),
+            )
+            reply_text = (
+                f"{reply_text}\n\n"
+                "(No SMS was sent because the referenced booking could not be verified.)"
+            )
+
+    if assistant_msg is None:
+        assistant_msg, _ = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=reply_text,
+            booking_id=booking_id,
+            requires_alert=False,
+            created_at=_now_utc(),
+        )
+        db.commit()
+        db.refresh(assistant_msg)
+
     state = get_assistant_thread_state(db, limit=1)
     return {
         "userMessage": serialize_assistant_message(db, user_msg),

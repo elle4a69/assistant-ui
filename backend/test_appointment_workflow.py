@@ -619,7 +619,12 @@ def test_user_role_rbac_and_phone_scrubbing_on_assistant_endpoints(wf_env, monke
     monkeypatch.setattr(
         main,
         "openai_client",
-        _StubOpenAIClient(lambda _kw: "Alex (+61412345678) is 10 mins away."),
+        _StubOpenAIClient(
+            lambda _kw: json.dumps({
+                "reply": "Alex (+61412345678) is 10 mins away.",
+                "action": None,
+            })
+        ),
     )
 
     db = TestingSession()
@@ -713,3 +718,189 @@ def test_user_role_rbac_and_phone_scrubbing_on_assistant_endpoints(wf_env, monke
     assert act_resp.status_code == 200
     assert act_resp.json()["ok"] is True
     assert act_resp.json()["case"]["state"] == "resolved_dismissed"
+
+
+# ---------------------------------------------------------------------------
+# 7. Enquiry timing snapshots (overdue before upcoming) & conversation history
+# ---------------------------------------------------------------------------
+def test_enquiry_context_flags_overdue_booking_before_upcoming_and_includes_history(wf_env, monkeypatch):
+    TestingSession, _, stub_sms, _ = wf_env
+    now_hobart = datetime(2026, 12, 10, 17, 18, 0)
+    now_utc = hobart_naive_to_utc_naive(now_hobart)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    phil, _ = _seed_booking_and_thread(
+        db,
+        booking_id="bk-phil-ctx",
+        start_hobart=datetime(2026, 12, 10, 17, 15, 0),
+        duration_minutes=15,
+        phone="+61411111222",
+        summary="Phil - 15min",
+    )
+    sam, _ = _seed_booking_and_thread(
+        db,
+        booking_id="bk-sam-ctx",
+        start_hobart=datetime(2026, 12, 10, 17, 45, 0),
+        duration_minutes=15,
+        phone="+61433333444",
+        summary="Sam - 15min",
+    )
+    db.add(ArrivalSession(
+        id="arr-phil-ctx",
+        booking_id=phil.id,
+        invite_token_hash="tok-phil-ctx",
+        status="invited",
+        activated_at=None,
+        created_at=now_utc - timedelta(minutes=20),
+        expires_at=now_utc + timedelta(hours=2),
+    ))
+    db.add(ArrivalSession(
+        id="arr-sam-ctx",
+        booking_id=sam.id,
+        invite_token_hash="tok-sam-ctx",
+        status="invited",
+        activated_at=None,
+        created_at=now_utc - timedelta(minutes=15),
+        expires_at=now_utc + timedelta(hours=2),
+    ))
+    post_assistant_message(
+        db,
+        sender="user",
+        text_body="Any bookings coming up soon?",
+        created_at=now_utc - timedelta(minutes=5),
+    )
+    post_assistant_message(
+        db,
+        sender="assistant",
+        text_body="Phil is scheduled at 5:15 PM (phone +61411111222) and Sam at 5:45 PM.",
+        created_at=now_utc - timedelta(minutes=4),
+    )
+    db.commit()
+    db.close()
+
+    stub_ai = _StubOpenAIClient(
+        lambda _kw: json.dumps({
+            "reply": "Phil (5:15 PM) is 3 minutes overdue and hasn't checked in yet. Would you like me to message him? Sam is next at 5:45 PM.",
+            "action": None,
+        })
+    )
+    monkeypatch.setattr(main, "openai_client", stub_ai)
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/appointment-assistant/messages",
+        json={"message": "Who is next?"},
+        auth=("admin", "super-secret-admin"),
+    )
+    assert resp.status_code == 200
+    assert len(stub_sms.sent) == 0
+    assert len(stub_ai.responses.calls) == 1
+
+    user_prompt_str = stub_ai.responses.calls[0]["input"][1]["content"]
+    assert "61411111222" not in user_prompt_str
+    assert "61433333444" not in user_prompt_str
+    payload = json.loads(user_prompt_str)
+
+    assert payload["overdueNotCheckedInCount"] == 1
+    assert payload["upcomingCount"] == 1
+    assert payload["workflowEnabled"] is True
+    assert payload["graceMinutes"] == 5
+
+    by_id = {b["bookingId"]: b for b in payload["bookings"]}
+    assert by_id["bk-phil-ctx"]["timingStatus"] == "overdue_not_checked_in"
+    assert by_id["bk-phil-ctx"]["minutesOverdue"] == 3
+    assert by_id["bk-phil-ctx"]["isCheckedIn"] is False
+    assert by_id["bk-phil-ctx"]["hasCustomerPhone"] is True
+    assert by_id["bk-phil-ctx"]["autoFollowupDueInMinutes"] == 2
+
+    assert by_id["bk-sam-ctx"]["timingStatus"] == "upcoming"
+    assert by_id["bk-sam-ctx"]["minutesUntilStart"] == 27
+    assert by_id["bk-sam-ctx"]["minutesOverdue"] == 0
+    assert by_id["bk-sam-ctx"]["autoFollowupDueInMinutes"] is None
+
+    history = payload["recentConversation"]
+    assert len(history) == 2
+    assert history[0]["sender"] == "user"
+    assert history[0]["text"] == "Any bookings coming up soon?"
+    assert history[1]["sender"] == "assistant"
+    assert "61411111222" not in history[1]["text"]
+
+
+# ---------------------------------------------------------------------------
+# 8. Chat-triggered follow-up during 0-5 min grace window creates case & sends SMS
+# ---------------------------------------------------------------------------
+def test_enquiry_chat_triggered_followup_creates_case_and_sends_sms(wf_env, monkeypatch):
+    TestingSession, _, stub_sms, _ = wf_env
+    now_hobart = datetime(2026, 12, 10, 17, 18, 0)
+    now_utc = hobart_naive_to_utc_naive(now_hobart)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    phil, _ = _seed_booking_and_thread(
+        db,
+        booking_id="bk-phil-fu",
+        start_hobart=datetime(2026, 12, 10, 17, 15, 0),
+        duration_minutes=15,
+        phone="+61411111222",
+        summary="Phil - 15min",
+    )
+    db.add(ArrivalSession(
+        id="arr-phil-fu",
+        booking_id=phil.id,
+        invite_token_hash="tok-phil-fu",
+        status="invited",
+        activated_at=None,
+        created_at=now_utc - timedelta(minutes=20),
+        expires_at=now_utc + timedelta(hours=2),
+    ))
+    db.commit()
+    assert db.query(AppointmentWorkflowCase).filter_by(booking_id=phil.id).first() is None
+    db.close()
+
+    call_idx = {"n": 0}
+
+    def _ai_handler(_kw):
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return json.dumps({
+                "reply": "Sure, reaching out to Phil now to check on his ETA.",
+                "action": {
+                    "type": "send_followup",
+                    "bookingId": "bk-phil-fu",
+                    "note": "Staff confirmed follow-up in chat",
+                },
+            })
+        return "Hi Phil, just checking if you're still on your way for your 5:15 PM appointment?"
+
+    monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_handler))
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/appointment-assistant/messages",
+        json={"message": "Yes, please message Phil"},
+        auth=("admin", "super-secret-admin"),
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # SMS actually dispatched to Phil
+    assert len(stub_sms.sent) == 1
+    assert stub_sms.sent[0]["phone"] == "+61411111222"
+    assert "Phil" in stub_sms.sent[0]["text"]
+
+    # Workflow case was created on demand and updated
+    db = TestingSession()
+    case = db.query(AppointmentWorkflowCase).filter_by(booking_id="bk-phil-fu").one()
+    assert case.state == "awaiting_client_reply"
+    assert case.followup_count == 1
+    assert case.last_client_contact_at is not None
+
+    audits = db.query(AppointmentAuditLog).filter_by(booking_id="bk-phil-fu").all()
+    assert any(a.event_type == "manual_followup_sent" for a in audits)
+    db.close()
+
+    # Response returns the updated cases and confirms SMS sent
+    assert any(c["bookingId"] == "bk-phil-fu" and c["state"] == "awaiting_client_reply" for c in data["cases"])
+    assert "Sent follow-up SMS" in data["assistantMessage"]["text"]
+    assert data["assistantMessage"]["metadata"]["executedAction"] == "send_followup"
