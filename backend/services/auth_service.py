@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import inspect
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -434,15 +435,40 @@ def build_authority_context(query: str, account_key: str, *, booking_or_availabi
         k_reason = _dyn("_knowledge_reason", None)
         if callable(k_reason):
             k_reason("knowledge_authority_overridden")
-        get_live = _dyn("get_live_services_context", None)
-        live_services = get_live(account_key) if callable(get_live) else ""
-        return (
+        header = (
             "[Authority matrix]\n"
             "Availability and time slots: current live calendar only.\n"
             "Service names, prices and durations: current account Settings catalogue only.\n"
-            "Durable knowledge is deliberately omitted for this booking or availability turn.\n\n"
-            + live_services
+            "Durable policy and FAQ knowledge is filtered to exclude prices, durations and availability."
         )
+        parts = [header]
+        get_live = _dyn("get_live_services_context", None)
+        live_services = get_live(account_key) if callable(get_live) else ""
+        if live_services:
+            parts.append(live_services)
+        get_live_vars = _dyn("get_live_business_variables_context", None)
+        live_vars = get_live_vars() if callable(get_live_vars) else ""
+        if live_vars:
+            parts.append(live_vars)
+        build_biz = _dyn("build_business_context", None)
+        if callable(build_biz):
+            try:
+                sig = inspect.signature(build_biz)
+                params = sig.parameters
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (ValueError, TypeError):
+                params = {}
+                has_var_kw = False
+            if "include_live_settings" in params or has_var_kw:
+                biz_kwargs: dict[str, Any] = {"include_live_settings": False}
+                if "account_key" in params or has_var_kw:
+                    biz_kwargs["account_key"] = account_key
+                safe_knowledge = build_biz(query, **biz_kwargs)
+                if safe_knowledge:
+                    parts.append(safe_knowledge)
+        return "\n\n".join(parts)
     build_biz = _dyn("build_business_context", None)
     business_context = ""
     if callable(build_biz):

@@ -322,8 +322,16 @@ def effective_line_user_prompt(account_key: str, shared_prompt: str) -> str:
         return _clients_elup(account_key, shared_prompt)
 
 
-def get_live_business_variables_context() -> str:
-    variables = [item for item in load_business_variables() if item.get("value", "").strip()]
+PRIVATE_PRE_BOOKING_VARIABLE_KEYS = frozenset({"street_address", "booking_arrival_notes"})
+
+
+def get_live_business_variables_context(include_private_address: bool = False) -> str:
+    variables = [
+        item
+        for item in load_business_variables()
+        if item.get("value", "").strip()
+        and (include_private_address or item.get("key") not in PRIVATE_PRE_BOOKING_VARIABLE_KEYS)
+    ]
     if not variables:
         return ""
     rendered = ["[Authoritative business details from Settings]"]
@@ -331,7 +339,13 @@ def get_live_business_variables_context() -> str:
     return "\n".join(rendered)
 
 
-def build_business_context(query: str, limit: int = 3, account_key: str = "primary") -> str:
+def build_business_context(
+    query: str,
+    limit: int = 3,
+    account_key: str = "primary",
+    *,
+    include_live_settings: bool = True,
+) -> str:
     """Combine optional uploaded knowledge with authoritative live Settings."""
     try:
         from backend.services.knowledge_service import retrieve_knowledge_chunks, resolve_knowledge_template
@@ -362,11 +376,19 @@ def build_business_context(query: str, limit: int = 3, account_key: str = "prima
                 continue
             output_parts.append(f"[Source: {result['source']}]\n{rendered}")
 
-    fn_services = _dyn("get_live_services_context", get_live_services_context)
-    services_context = fn_services(account_key)
-    if services_context:
-        output_parts.append(services_context)
-    return "\n\n".join(output_parts) or "No relevant business records found."
+    if include_live_settings:
+        fn_vars = _dyn("get_live_business_variables_context", get_live_business_variables_context)
+        variables_context = fn_vars() if callable(fn_vars) else ""
+        if variables_context:
+            output_parts.append(variables_context)
+
+        fn_services = _dyn("get_live_services_context", get_live_services_context)
+        services_context = fn_services(account_key) if callable(fn_services) else ""
+        if services_context:
+            output_parts.append(services_context)
+        return "\n\n".join(output_parts) or "No relevant business records found."
+
+    return "\n\n".join(output_parts)
 
 
 def account_allows_conversational_ai(account_key: str) -> bool:

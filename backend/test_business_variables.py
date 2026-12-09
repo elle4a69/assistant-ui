@@ -77,3 +77,25 @@ def test_curation_variables_are_available_in_defaults():
     default_keys = {item["key"] for item in main.BUSINESS_VARIABLE_DEFAULTS}
 
     assert "booking_url" in default_keys
+
+
+def test_live_business_variables_context_excludes_private_address_by_default(tmp_path, monkeypatch):
+    variables_path = tmp_path / "business_variables.json"
+    variables_path.write_text(json.dumps([
+        {"key": "suburb", "label": "Suburb", "value": "Wantirna"},
+        {"key": "state", "label": "State", "value": "VIC"},
+        {"key": "street_address", "label": "Street address", "value": "137 Mountain Hwy"},
+        {"key": "booking_arrival_notes", "label": "Booking arrival notes", "value": "Ring bell on arrival"},
+    ]), encoding="utf-8")
+    monkeypatch.setattr(main, "BUSINESS_VARIABLES_PATH", str(variables_path))
+
+    public_context = main.get_live_business_variables_context()
+    assert "Suburb: Wantirna" in public_context
+    assert "State: VIC" in public_context
+    assert "137 Mountain Hwy" not in public_context
+    assert "Ring bell on arrival" not in public_context
+
+    private_context = main.get_live_business_variables_context(include_private_address=True)
+    assert "Suburb: Wantirna" in private_context
+    assert "Street address: 137 Mountain Hwy" in private_context
+    assert "Booking arrival notes: Ring bell on arrival" in private_context

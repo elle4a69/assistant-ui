@@ -240,3 +240,55 @@ def test_editing_a_learned_record_increments_its_revision(tmp_path, monkeypatch)
     assert saved["status"] == "quarantined"
     assert saved["review_status"] == "pending"
     assert saved["retrieval_enabled"] is False
+
+
+def test_booking_authority_context_includes_public_location_and_safe_payment_policy(tmp_path, monkeypatch):
+    variables_path = tmp_path / "business_variables.json"
+    variables_path.write_text(json.dumps([
+        {"key": "suburb", "label": "Suburb", "value": "Wantirna"},
+        {"key": "street_address", "label": "Street address", "value": "137 Mountain Hwy"},
+    ]), encoding="utf-8")
+    (tmp_path / "line_1_services.json").write_text(json.dumps([
+        {"id": "svc-1", "name": "60 Minute Consultation", "price": 200, "duration": 60},
+    ]), encoding="utf-8")
+    (tmp_path / "line_2_services.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(main, "BUSINESS_VARIABLES_PATH", str(variables_path))
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", [
+        record("payment", key="payment-policy", source="payment.md", text="Cash on arrival or PayID is preferred for payment."),
+        record("availability", key="availability-note", source="availability.md", text="I am available at 9:15 today."),
+    ])
+
+    context = main.build_authority_context(
+        "How about 3 pm Friday? What area are you in and how do you prefer payment?",
+        "primary",
+        booking_or_availability=True,
+    )
+
+    assert "Suburb: Wantirna" in context
+    assert "137 Mountain Hwy" not in context
+    assert "Cash on arrival or PayID is preferred for payment." in context
+    assert "60 Minute Consultation" in context
+    assert "available at 9:15" not in context
+
+
+def test_non_booking_authority_context_includes_suburb_and_excludes_street_address(tmp_path, monkeypatch):
+    variables_path = tmp_path / "business_variables.json"
+    variables_path.write_text(json.dumps([
+        {"key": "suburb", "label": "Suburb", "value": "Wantirna"},
+        {"key": "street_address", "label": "Street address", "value": "10 Example Street"},
+    ]), encoding="utf-8")
+    (tmp_path / "line_1_services.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "line_2_services.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(main, "BUSINESS_VARIABLES_PATH", str(variables_path))
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "KNOWLEDGE_CHUNKS", [])
+
+    context = main.build_authority_context(
+        "What area are you based in?",
+        "primary",
+        booking_or_availability=False,
+    )
+
+    assert "Suburb: Wantirna" in context
+    assert "10 Example Street" not in context
