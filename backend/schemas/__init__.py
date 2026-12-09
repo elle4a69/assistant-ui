@@ -81,6 +81,9 @@ try:
         WorkingHoursInput,
         AvailabilitySlotDay,
         AvailabilityConfigInput,
+        AppointmentAssistantMessageInput,
+        AppointmentCaseActionInput,
+        AppointmentAlertAckInput,
     )
 except ImportError:
     from schemas.domain import (
@@ -158,6 +161,9 @@ except ImportError:
         WorkingHoursInput,
         AvailabilitySlotDay,
         AvailabilityConfigInput,
+        AppointmentAssistantMessageInput,
+        AppointmentCaseActionInput,
+        AppointmentAlertAckInput,
     )
 
 __all__ = [
@@ -235,4 +241,7 @@ __all__ = [
     "BootcampProfileInput",
     "BootcampProfileApplyInput",
     "BootcampInformationRequestInput",
+    "AppointmentAssistantMessageInput",
+    "AppointmentCaseActionInput",
+    "AppointmentAlertAckInput",
 ]

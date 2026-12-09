@@ -608,6 +608,7 @@ class GoogleCalendarService:
         end: datetime,
         *,
         require_authoritative: bool = False,
+        include_buffers: bool = True,
     ) -> List[Dict[str, datetime]]:
         tz_hobart = ZoneInfo("Australia/Hobart")
 
@@ -616,7 +617,7 @@ class GoogleCalendarService:
         end_aware = end.astimezone(tz_hobart) if end.tzinfo is not None else end.replace(tzinfo=tz_hobart)
 
         # Cache lookup
-        cache_key = (start_aware.isoformat(), end_aware.isoformat())
+        cache_key = (start_aware.isoformat(), end_aware.isoformat(), bool(include_buffers))
         now_ts = time.time()
         if not require_authoritative and hasattr(self, "_cache") and cache_key in self._cache:
             cached_ts, cached_val = self._cache[cache_key]
@@ -649,15 +650,16 @@ class GoogleCalendarService:
                 print(f"Error querying Google Calendar freebusy: {e}. Falling back to SQLite.")
 
         CalendarEvent = self._get_calendar_event_model()
-        if CalendarEvent is not None:
+        if CalendarEvent is not None and (not google_success or include_buffers):
             db = self._get_db_session()
             if db is not None:
                 try:
                     start_naive = start_aware.replace(tzinfo=None)
                     end_naive = end_aware.replace(tzinfo=None)
+                    lookback_minutes = 240 if include_buffers else 0
                     query = db.query(CalendarEvent).filter(
                         (CalendarEvent.start_time < end_naive)
-                        & (CalendarEvent.end_time > start_naive - timedelta(minutes=240)),
+                        & (CalendarEvent.end_time > start_naive - timedelta(minutes=lookback_minutes)),
                         or_(
                             CalendarEvent.status.is_(None),
                             ~CalendarEvent.status.in_(["cancelled", "canceled"]),
@@ -667,7 +669,7 @@ class GoogleCalendarService:
                         query = query.filter(CalendarEvent.buffer_minutes > 0)
                     events = query.all()
                     for e in events:
-                        buf = max(0, int(getattr(e, "buffer_minutes", 0) or 0))
+                        buf = max(0, int(getattr(e, "buffer_minutes", 0) or 0)) if include_buffers else 0
                         effective_end = e.end_time.replace(tzinfo=tz_hobart) + timedelta(minutes=buf)
                         if effective_end > start_aware:
                             parsed_busy.append({
@@ -686,9 +688,11 @@ class GoogleCalendarService:
         self,
         start: datetime,
         end: datetime,
+        *,
+        include_buffers: bool = True,
     ) -> List[Dict[str, datetime]]:
         """Fail closed instead of treating a Google outage as an empty calendar."""
-        return self.get_busy_slots(start, end, require_authoritative=True)
+        return self.get_busy_slots(start, end, require_authoritative=True, include_buffers=include_buffers)
 
     def get_busy_slots_for_account(
         self,
@@ -697,11 +701,17 @@ class GoogleCalendarService:
         sms_account_key: str,
         *,
         require_authoritative: bool = False,
+        include_buffers: bool = True,
     ) -> List[Dict[str, datetime]]:
         """Return shared-room occupancy after binding a valid SMS account."""
         try:
             resolve_provider_context(sms_account_key)
-            return self.get_busy_slots(start, end, require_authoritative=require_authoritative)
+            return self.get_busy_slots(
+                start,
+                end,
+                require_authoritative=require_authoritative,
+                include_buffers=include_buffers,
+            )
         except (OSError, RuntimeError, ValueError) as exc:
             raise OSError("Shared calendar availability could not be verified.") from exc
 

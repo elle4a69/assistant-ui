@@ -22,6 +22,7 @@ def test_portal_pages_can_load_the_login_shell_without_an_admin_cookie():
     expected_paths = {
         "/agent-console",
         "/arrivals",
+        "/assistant",
         "/bookings",
         "/bootcamp",
         "/chat",

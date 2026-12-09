@@ -8,13 +8,16 @@ import MobileInboxView from './MobileInboxView'
 import BootcampView from './BootcampView'
 import ArrivalClientView from './ArrivalClientView'
 import ArrivalProviderView from './ArrivalProviderView'
+import AppointmentAssistantView from './AppointmentAssistantView'
 import {
+  acknowledgeAppointmentAssistantAlerts,
   acknowledgeArrivalSession,
   acknowledgeBookingEndWarning,
   DEFAULT_VOICE_TRIGGER_MESSAGE_1,
   DEFAULT_VOICE_TRIGGER_MESSAGE_2,
   DEFAULT_VOICE_TRIGGER_PHRASE,
   getAdminAuthStatus,
+  getAppointmentAssistantThread,
   getVoiceTriggerSettings,
   listArrivalSessions,
   listBookings,
@@ -23,6 +26,7 @@ import {
   logoutAdmin,
   redactPhoneText,
   saveVoiceTriggerSettings,
+  type AppointmentAssistantAlert,
   type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
@@ -60,6 +64,7 @@ import {
   SquareTerminal,
   Clock,
   ShieldAlert,
+  Sparkles,
   Mic,
   X,
 } from 'lucide-react'
@@ -95,7 +100,8 @@ type PortalView =
   | 'chat'
   | 'bootcamp'
   | 'arrival'
-  | 'arrivals';
+  | 'arrivals'
+  | 'assistant';
 
 function resolveUserBookingsTab(): 'bookings' | 'availability' {
   if (typeof window === 'undefined') return 'bookings';
@@ -108,11 +114,13 @@ function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   if (path === '/arrival') return 'arrival';
   if (isUser) {
     if (path === '/arrivals') return 'arrivals';
+    if (path === '/assistant') return 'assistant';
     return 'bookings';
   }
   if (path === '/booking' || path.startsWith('/v2')) return 'booking';
   if (path === '/bookings' || path === '/availability') return 'bookings';
   if (path === '/arrivals') return 'arrivals';
+  if (path === '/assistant') return 'assistant';
   if (path === '/chat') return 'chat';
   if (path === '/bootcamp') return 'bootcamp';
   if (path === '/agent-console') return 'runner';
@@ -146,6 +154,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
   const [bookingEndWarningError, setBookingEndWarningError] = useState<string | null>(null);
   const triggeredBookingEndCyclesRef = useRef<Set<string>>(new Set());
+  const [appointmentAssistantAlerts, setAppointmentAssistantAlerts] = useState<AppointmentAssistantAlert[]>([]);
+  const [acknowledgingAssistantAlert, setAcknowledgingAssistantAlert] = useState(false);
+  const [assistantAlertError, setAssistantAlertError] = useState<string | null>(null);
+  const seenAssistantAlertIdsRef = useRef<Set<string>>(new Set());
   const [userBookingsTab, setUserBookingsTab] = useState<'bookings' | 'availability'>(resolveUserBookingsTab);
   const nativeBridge = getUserNativeBridge();
   const [voiceAlertModalOpen, setVoiceAlertModalOpen] = useState(false);
@@ -204,7 +216,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   useEffect(() => {
     if (!isUser || isStandaloneArrival) return;
     const path = window.location.pathname;
-    if (path !== '/bookings' && path !== '/availability' && path !== '/arrivals') {
+    if (path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
       window.history.replaceState(null, '', '/bookings');
       setView('bookings');
       setUserBookingsTab('bookings');
@@ -236,7 +248,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const handlePopState = () => {
       const path = window.location.pathname;
       const params = new URLSearchParams(window.location.search);
-      if (isUser && path !== '/arrival' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals') {
+      if (isUser && path !== '/arrival' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
         window.history.replaceState(null, '', '/bookings');
         setSelectedThreadId(null);
         setUserBookingsTab('bookings');
@@ -263,6 +275,23 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     window.addEventListener('pointerdown', unlockAudio, { once: true });
     window.addEventListener('keydown', unlockAudio, { once: true });
 
+    const pollAssistantAlerts = async () => {
+      try {
+        const assistantThread = await getAppointmentAssistantThread(20);
+        const activeAlerts = Array.isArray(assistantThread.activeAlerts) ? assistantThread.activeAlerts : [];
+        setAppointmentAssistantAlerts(activeAlerts);
+        const hasNewAlert = activeAlerts.some((item) => !seenAssistantAlertIdsRef.current.has(item.id));
+        if (hasNewAlert) {
+          activeAlerts.forEach((item) => seenAssistantAlertIdsRef.current.add(item.id));
+          void playBookingAlarm().catch((error) => {
+            console.warn('Appointment assistant alert sound was blocked by the browser:', error);
+          });
+        }
+      } catch (error) {
+        console.warn('Appointment assistant alert check failed:', error);
+      }
+    };
+
     const pollOnce = async () => {
       try {
         if (isUser) {
@@ -271,6 +300,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             listArrivalSessions(),
             listBookings(),
           ]);
+          void pollAssistantAlerts();
           const dueArrivals = processArrivalSessionSnapshot(arrivalSessions);
           setCustomerArrivalAlerts(current => (
             mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals)
@@ -303,6 +333,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           listArrivalSessions(),
           listBookings(),
         ]);
+        void pollAssistantAlerts();
         processArrivalThreadSnapshot(threads);
         const dueArrivals = processArrivalSessionSnapshot(arrivalSessions);
         setCustomerArrivalAlerts(current => (
@@ -333,10 +364,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       }
     };
 
-    const handleNativeSse = () => {
-      if (active) {
-        void pollOnce();
+    const handleNativeSse = (event: Event) => {
+      if (!active) return;
+      const detail = (event as CustomEvent<{ type?: string } | undefined>)?.detail;
+      if (detail?.type === 'appointment_assistant_alert') {
+        void pollAssistantAlerts();
+        return;
       }
+      void pollOnce();
     };
     window.addEventListener('user-native-sse', handleNativeSse);
     window.addEventListener('employee-native-sse', handleNativeSse);
@@ -378,6 +413,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     if (isUser) {
       if (nextView === 'arrivals') {
         setView('arrivals');
+        window.history.pushState(null, '', urlPath);
+        return;
+      }
+      if (nextView === 'assistant') {
+        setView('assistant');
         window.history.pushState(null, '', urlPath);
         return;
       }
@@ -532,6 +572,45 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     }
   };
 
+  const appointmentAssistantAlert = appointmentAssistantAlerts[0] || null;
+  const showAppointmentAssistantModal = Boolean(
+    appointmentAssistantAlert && !isStandalone && view !== 'assistant',
+  );
+
+  useEffect(() => {
+    setAssistantAlertError(null);
+  }, [appointmentAssistantAlert?.id]);
+
+  const dismissAppointmentAssistantAlert = async () => {
+    const alert = appointmentAssistantAlert;
+    if (!alert || acknowledgingAssistantAlert) return;
+    setAcknowledgingAssistantAlert(true);
+    setAssistantAlertError(null);
+    try {
+      await acknowledgeAppointmentAssistantAlerts({ alertId: alert.id });
+      stopIncomingAlarm();
+      setAppointmentAssistantAlerts(current => current.filter(item => item.id !== alert.id));
+    } catch (err) {
+      setAssistantAlertError(err instanceof Error ? err.message : 'Failed to dismiss alert.');
+    } finally {
+      setAcknowledgingAssistantAlert(false);
+    }
+  };
+
+  const openAppointmentAssistantFromAlert = async () => {
+    const alert = appointmentAssistantAlert;
+    stopIncomingAlarm();
+    setAssistantAlertError(null);
+    navigateTo('assistant', '/assistant');
+    if (!alert) return;
+    try {
+      await acknowledgeAppointmentAssistantAlerts({ alertId: alert.id });
+      setAppointmentAssistantAlerts(current => current.filter(item => item.id !== alert.id));
+    } catch (err) {
+      setAssistantAlertError(err instanceof Error ? err.message : 'Failed to acknowledge alert.');
+    }
+  };
+
   const customerArrivalAlert = customerArrivalAlerts[0] || null;
   const showCustomerArrivalModal = Boolean(
     customerArrivalAlert
@@ -634,6 +713,26 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 <DoorOpen className="w-3.5 h-3.5" />
                 Arrivals
               </button>
+              <button
+                data-testid="nav-assistant-tab"
+                onClick={() => navigateTo('assistant', '/assistant')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
+                  view === 'assistant'
+                    ? 'bg-amber-500 text-slate-950 shadow font-bold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Assistant
+                {appointmentAssistantAlerts.length > 0 && (
+                  <span
+                    data-testid="nav-assistant-badge"
+                    className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white"
+                  >
+                    {appointmentAssistantAlerts.length}
+                  </span>
+                )}
+              </button>
             </div>
           ) : (
             <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
@@ -700,6 +799,24 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               >
                 <DoorOpen className="w-3.5 h-3.5" />
                 Arrivals
+              </button>
+              <button
+                data-testid="nav-assistant-tab"
+                onClick={() => navigateTo('assistant', '/assistant')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
+                  view === 'assistant' ? 'bg-amber-500 text-slate-950 shadow font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Assistant
+                {appointmentAssistantAlerts.length > 0 && (
+                  <span
+                    data-testid="nav-assistant-badge"
+                    className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white"
+                  >
+                    {appointmentAssistantAlerts.length}
+                  </span>
+                )}
               </button>
               <button
                 onClick={() => navigateTo('bookings', '/bookings')}
@@ -789,6 +906,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         {!isUser && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
         {view === 'arrival' && <ArrivalClientView />}
         {view === 'arrivals' && <ArrivalProviderView role={isUser ? 'user' : 'admin'} />}
+        {view === 'assistant' && <AppointmentAssistantView role={isUser ? 'user' : 'admin'} />}
       </main>
 
       {/* Mobile Bottom Navigation Bar (the final row of the full-height app) */}
@@ -817,6 +935,15 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                     label: 'Arrivals',
                     icon: <DoorOpen className="w-4.5 h-4.5" />,
                     action: () => navigateTo('arrivals', '/arrivals'),
+                    badge: 0,
+                  },
+                  {
+                    id: 'user-assistant',
+                    active: view === 'assistant',
+                    label: 'Assistant',
+                    icon: <Sparkles className="w-4.5 h-4.5" />,
+                    action: () => navigateTo('assistant', '/assistant'),
+                    badge: appointmentAssistantAlerts.length,
                   },
                   ...(nativeBridge
                     ? [
@@ -844,7 +971,8 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                   { id: 'customer', active: view === 'customer', label: 'SMS Sim', icon: <Smartphone className="w-4.5 h-4.5" />, action: () => navigateTo('customer', '/sim') },
                   { id: 'bootcamp', active: view === 'bootcamp', label: 'Camp', icon: <Bot className="w-4.5 h-4.5" />, action: () => navigateTo('bootcamp', '/bootcamp') },
                   { id: 'bookings', active: view === 'bookings', label: 'Bookings', icon: <CalendarCheck className="w-4.5 h-4.5" />, action: () => navigateTo('bookings', '/bookings') },
-                  { id: 'arrivals', active: view === 'arrivals', label: 'Arrivals', icon: <DoorOpen className="w-4.5 h-4.5" />, action: () => navigateTo('arrivals', '/arrivals') },
+                  { id: 'arrivals', active: view === 'arrivals', label: 'Arrivals', icon: <DoorOpen className="w-4.5 h-4.5" />, action: () => navigateTo('arrivals', '/arrivals'), badge: 0 },
+                  { id: 'assistant', active: view === 'assistant', label: 'Assistant', icon: <Sparkles className="w-4.5 h-4.5" />, action: () => navigateTo('assistant', '/assistant'), badge: appointmentAssistantAlerts.length },
                   { id: 'booking', active: view === 'booking', label: 'Form', icon: <Calendar className="w-4.5 h-4.5" />, action: () => navigateTo('booking', '/booking') },
                   { id: 'settings', active: view === 'settings', label: 'Settings', icon: <Settings className="w-4.5 h-4.5" />, action: () => navigateTo('settings', '/settings') },
                   { id: 'logout', active: false, label: 'Log out', icon: <LogOut className="w-4.5 h-4.5" />, action: onLogout },
@@ -853,11 +981,18 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               <button
                 key={tab.id}
                 onClick={tab.action}
-                className={`flex flex-col items-center justify-center flex-1 min-w-[54px] py-1 transition-colors cursor-pointer bg-transparent border-none ${
+                className={`relative flex flex-col items-center justify-center flex-1 min-w-[54px] py-1 transition-colors cursor-pointer bg-transparent border-none ${
                   tab.active ? 'text-indigo-400 font-bold' : 'text-slate-400'
                 }`}
               >
-                <div className="mb-0.5">{tab.icon}</div>
+                <div className="relative mb-0.5">
+                  {tab.icon}
+                  {'badge' in tab && typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-black text-white">
+                      {tab.badge}
+                    </span>
+                  )}
+                </div>
                 <span className="text-[9.5px] tracking-tight">{tab.label}</span>
               </button>
             ))}
@@ -1041,6 +1176,62 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             <div className="grid grid-cols-2 gap-3 px-5 pb-5">
               <button type="button" onClick={dismissRescheduledBookingAlert} className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600">Dismiss</button>
               <button type="button" onClick={openRescheduledBooking} className="rounded-xl bg-indigo-600 px-4 py-3 text-sm font-black text-white">View booking</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAppointmentAssistantModal && appointmentAssistantAlert && (
+        <div
+          data-testid="appointment-assistant-alert-modal"
+          className="fixed inset-0 z-[88] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="appointment-assistant-alert-title"
+        >
+          <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-amber-400 bg-white text-center shadow-2xl">
+            <div className="bg-amber-500 px-5 py-5 text-slate-950">
+              <Sparkles className="mx-auto h-12 w-12 animate-pulse" />
+              <h2 id="appointment-assistant-alert-title" className="mt-2 text-xl font-black uppercase tracking-tight">
+                {isUser
+                  ? redactPhoneText(appointmentAssistantAlert.title || 'Appointment Assistant')
+                  : (appointmentAssistantAlert.title || 'Appointment Assistant')}
+              </h2>
+            </div>
+            <div className="space-y-2 px-6 py-5 text-slate-800">
+              <p className="text-sm font-bold leading-relaxed">
+                {isUser
+                  ? redactPhoneText(appointmentAssistantAlert.message || 'An appointment requires your attention.')
+                  : (appointmentAssistantAlert.message || 'An appointment requires your attention.')}
+              </p>
+              {assistantAlertError && (
+                <p
+                  role="alert"
+                  data-testid="appointment-assistant-alert-error"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                >
+                  {assistantAlertError}
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3 px-5 pb-5">
+              <button
+                type="button"
+                data-testid="appointment-assistant-alert-dismiss"
+                onClick={() => void dismissAppointmentAssistantAlert()}
+                disabled={acknowledgingAssistantAlert}
+                className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                {acknowledgingAssistantAlert ? 'Dismissing...' : 'Dismiss'}
+              </button>
+              <button
+                type="button"
+                data-testid="appointment-assistant-alert-open"
+                onClick={() => void openAppointmentAssistantFromAlert()}
+                className="rounded-xl bg-amber-500 px-4 py-3 text-sm font-black text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                Open Assistant
+              </button>
             </div>
           </div>
         </div>

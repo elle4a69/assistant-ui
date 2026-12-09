@@ -682,7 +682,7 @@ test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert
   assert.match(settingsSrc, /voiceTriggerMessage1/);
   assert.match(settingsSrc, /voiceTriggerMessage2/);
 
-  assert.match(appSrc, /if \(path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals'\)/);
+  assert.match(appSrc, /if \(path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals' && path !== '\/assistant'\)/);
   assert.match(appSrc, /data-testid="user-voice-alert-button"/);
   assert.match(appSrc, /data-testid="user-voice-alert-modal"/);
   assert.match(appSrc, /Voice-Activated Alert Settings/);
@@ -818,4 +818,147 @@ test('Booking Ending Soon (5m) modal surfaces acknowledgment errors and acknowle
   assert.match(appSrc, /data-testid="booking-end-warning-error"/);
   assert.match(appSrc, /\{bookingEndWarningError && \(/);
   assert.match(appSrc, /onClick=\{\(\) => void openBookingEndWarningThread\(\)\}/);
+});
+
+test('Appointment Assistant API client and UserAppSettings normalization defaults', async () => {
+  const calls = [];
+  const api = await loadApiModule(async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(String(init.body)) : null });
+    if (String(url).includes('/api/settings/user-app')) {
+      return new Response(JSON.stringify({ userEnabled: true, userUsername: 'user' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(url).includes('/api/appointment-assistant/messages') && (init.method || 'GET') === 'GET') {
+      return new Response(JSON.stringify({ messages: [], cases: [], activeAlerts: [], settings: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(url).includes('/api/appointment-assistant/messages') && init.method === 'POST') {
+      return new Response(JSON.stringify({
+        userMessage: { id: 'u1', role: 'user', text: 'Have you heard from 11am?', createdAt: '2026-12-09T00:00:00Z' },
+        assistantMessage: { id: 'a1', role: 'assistant', text: 'No reply yet.', createdAt: '2026-12-09T00:00:01Z' },
+        cases: [],
+        activeAlerts: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (String(url).includes('/api/appointment-assistant/cases/')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        case: { id: 'case-1', bookingId: 'bk-1', state: 'resolved', followupCount: 1, updatedAt: '2026-12-09T00:00:02Z' },
+        assistantMessage: { id: 'a2', role: 'assistant', text: 'Approved.', createdAt: '2026-12-09T00:00:02Z' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (String(url).includes('/api/appointment-assistant/alerts/ack')) {
+      return new Response(JSON.stringify({ ok: true, ackedCount: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(url).includes('/audit')) {
+      return new Response(JSON.stringify({ bookingId: 'bk/1', logs: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 200 });
+  });
+
+  const userSettings = await api.getUserAppSettings();
+  assert.equal(userSettings.appointmentWorkflowEnabled, false);
+  assert.equal(userSettings.appointmentGraceMinutes, 5);
+  assert.equal(userSettings.appointmentFollowupIntervalMinutes, 10);
+  assert.equal(userSettings.appointmentMaxFollowups, 2);
+  assert.equal(userSettings.appointmentNoShowThresholdMinutes, 25);
+  assert.equal(userSettings.appointmentIgnoreBufferOnLateReschedule, true);
+  assert.equal(userSettings.appointmentAutoRescheduleEnabled, true);
+  assert.equal(userSettings.appointmentEscalateOnConflict, true);
+
+  await api.getAppointmentAssistantThread(20);
+  await api.sendAppointmentAssistantMessage('Have you heard from 11am?', 'bk-1');
+  await api.runAppointmentCaseAction('case/1', { action: 'approve_reschedule', proposedStartTime: '2026-12-09T11:30:00+11:00' });
+  await api.acknowledgeAppointmentAssistantAlerts({ alertId: 'alert-1' });
+  await api.getAppointmentAuditTrail('bk/1');
+
+  assert.match(calls[1].url, /\/api\/appointment-assistant\/messages\?limit=20$/);
+  assert.deepEqual(calls[2].body, { message: 'Have you heard from 11am?', bookingId: 'bk-1' });
+  assert.match(calls[3].url, /\/api\/appointment-assistant\/cases\/case%2F1\/action$/);
+  assert.deepEqual(calls[3].body, {
+    action: 'approve_reschedule',
+    proposedStartTime: '2026-12-09T11:30:00+11:00',
+    note: null,
+  });
+  assert.match(calls[4].url, /\/api\/appointment-assistant\/alerts\/ack$/);
+  assert.deepEqual(calls[4].body, { alertId: 'alert-1', caseId: null, ackAll: false });
+  assert.match(calls[5].url, /\/api\/appointment-assistant\/bookings\/bk%2F1\/audit$/);
+});
+
+test('App.tsx wires /assistant user route guards, nav badge, popup modal, and playBookingAlarm alert', async () => {
+  const [appSrc, assistantSrc] = await Promise.all([
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/AppointmentAssistantView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  // Route union & resolveViewFromLocation for both user and admin
+  assert.match(appSrc, /\|\s*'assistant'/);
+  assert.match(appSrc, /if \(isUser\) \{[\s\S]*?if \(path === '\/assistant'\) return 'assistant';/);
+
+  // Both user-role route guards include '/assistant'
+  assert.match(appSrc, /if \(path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals' && path !== '\/assistant'\)/);
+  assert.match(appSrc, /if \(isUser && path !== '\/arrival' && path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals' && path !== '\/assistant'\)/);
+
+  // Assistant polling, SSE appointment_assistant_alert refresh, and playBookingAlarm()
+  assert.match(appSrc, /getAppointmentAssistantThread\(20\)/);
+  assert.match(appSrc, /detail\?\.type === 'appointment_assistant_alert'/);
+  assert.match(appSrc, /seenAssistantAlertIdsRef[\s\S]*?playBookingAlarm\(\)/);
+
+  // Popup modal + Open Assistant / Dismiss + acknowledgeAppointmentAssistantAlerts
+  assert.match(appSrc, /data-testid="appointment-assistant-alert-modal"/);
+  assert.match(appSrc, /data-testid="appointment-assistant-alert-open"/);
+  assert.match(appSrc, /data-testid="appointment-assistant-alert-dismiss"/);
+  assert.match(appSrc, /acknowledgeAppointmentAssistantAlerts\(\{ alertId: alert\.id \}\)/);
+  assert.match(appSrc, /data-testid="nav-assistant-badge"/);
+
+  // AppointmentAssistantView core capabilities & backend workflow states
+  assert.match(assistantSrc, /data-testid="appointment-assistant-cases-strip"/);
+  assert.match(assistantSrc, /data-testid="appointment-assistant-thread"/);
+  assert.match(assistantSrc, /data-testid="appointment-audit-drawer"/);
+  assert.match(assistantSrc, /resolved_arrived/);
+  assert.match(assistantSrc, /resolved_no_show/);
+  assert.match(assistantSrc, /resolved_cancelled/);
+  assert.match(assistantSrc, /resolved_dismissed/);
+  assert.match(assistantSrc, /negotiating_reschedule/);
+  assert.match(assistantSrc, /eta_received/);
+  assert.match(assistantSrc, /Approve Reschedule/);
+  assert.match(assistantSrc, /Keep Slot/);
+  assert.match(assistantSrc, /Send Follow-up/);
+  assert.match(assistantSrc, /Audit Trail/);
+  assert.match(assistantSrc, /user-native-sse/);
+});
+
+test('SettingsView.tsx exposes all 8 Autonomous Appointment Management business rules wired to saveUserAppSettings', async () => {
+  const settingsSrc = await readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8');
+
+  assert.match(settingsSrc, /Autonomous Appointment Management/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-workflow-enabled"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-grace-minutes"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-followup-interval"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-max-followups"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-noshow-threshold"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-ignore-buffer"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-auto-reschedule"/);
+  assert.match(settingsSrc, /data-testid="settings-appointment-escalate-conflict"/);
+
+  const saveBlock = settingsSrc.match(/const saved = await saveUserAppSettings\(\{[\s\S]*?\}\);/);
+  assert.ok(saveBlock, 'Expected saveUserAppSettings call in SettingsView.tsx');
+  assert.match(saveBlock[0], /appointmentWorkflowEnabled/);
+  assert.match(saveBlock[0], /appointmentGraceMinutes:\s*Math\.max\(1,\s*Math\.min\(60,/);
+  assert.match(saveBlock[0], /appointmentFollowupIntervalMinutes:\s*Math\.max\(2,\s*Math\.min\(60,/);
+  assert.match(saveBlock[0], /appointmentMaxFollowups:\s*Math\.max\(1,\s*Math\.min\(5,/);
+  assert.match(saveBlock[0], /appointmentNoShowThresholdMinutes:\s*Math\.max\(5,\s*Math\.min\(120,/);
+  assert.match(saveBlock[0], /appointmentIgnoreBufferOnLateReschedule/);
+  assert.match(saveBlock[0], /appointmentAutoRescheduleEnabled/);
+  assert.match(saveBlock[0], /appointmentEscalateOnConflict/);
 });

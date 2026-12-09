@@ -288,6 +288,7 @@ AUDIT_SCHEMA_VERSION = 1
 PORTAL_SPA_PATHS = {
     "/agent-console",
     "/arrivals",
+    "/assistant",
     "/bookings",
     "/bootcamp",
     "/chat",

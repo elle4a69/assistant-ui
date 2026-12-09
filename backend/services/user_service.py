@@ -284,6 +284,14 @@ def _default_user_config() -> Dict[str, Any]:
         "voiceTriggerPhrase": DEFAULT_VOICE_TRIGGER_PHRASE,
         "voiceTriggerMessage1": DEFAULT_VOICE_TRIGGER_MESSAGE_1,
         "voiceTriggerMessage2": DEFAULT_VOICE_TRIGGER_MESSAGE_2,
+        "appointmentWorkflowEnabled": False,
+        "appointmentGraceMinutes": 5,
+        "appointmentFollowupIntervalMinutes": 10,
+        "appointmentMaxFollowups": 2,
+        "appointmentNoShowThresholdMinutes": 25,
+        "appointmentIgnoreBufferOnLateReschedule": True,
+        "appointmentAutoRescheduleEnabled": True,
+        "appointmentEscalateOnConflict": True,
         "configVersion": 1,
     }
 
@@ -437,6 +445,46 @@ def load_user_app_config() -> Dict[str, Any]:
     cfg["voiceTriggerMessage1"] = raw_vt_msg1 or DEFAULT_VOICE_TRIGGER_MESSAGE_1
     raw_vt_msg2 = str(cfg.get("voiceTriggerMessage2") or "").strip()[:300]
     cfg["voiceTriggerMessage2"] = raw_vt_msg2 or DEFAULT_VOICE_TRIGGER_MESSAGE_2
+    cfg["appointmentWorkflowEnabled"] = bool(cfg.get("appointmentWorkflowEnabled", False))
+    cfg["appointmentGraceMinutes"] = max(
+        1, min(60, int(cfg["appointmentGraceMinutes"]) if cfg.get("appointmentGraceMinutes") is not None else 5)
+    )
+    cfg["appointmentFollowupIntervalMinutes"] = max(
+        2,
+        min(
+            60,
+            int(cfg["appointmentFollowupIntervalMinutes"])
+            if cfg.get("appointmentFollowupIntervalMinutes") is not None
+            else 10,
+        ),
+    )
+    cfg["appointmentMaxFollowups"] = max(
+        1, min(5, int(cfg["appointmentMaxFollowups"]) if cfg.get("appointmentMaxFollowups") is not None else 2)
+    )
+    cfg["appointmentNoShowThresholdMinutes"] = max(
+        5,
+        min(
+            120,
+            int(cfg["appointmentNoShowThresholdMinutes"])
+            if cfg.get("appointmentNoShowThresholdMinutes") is not None
+            else 25,
+        ),
+    )
+    cfg["appointmentIgnoreBufferOnLateReschedule"] = bool(
+        True
+        if cfg.get("appointmentIgnoreBufferOnLateReschedule") is None
+        else cfg.get("appointmentIgnoreBufferOnLateReschedule")
+    )
+    cfg["appointmentAutoRescheduleEnabled"] = bool(
+        True
+        if cfg.get("appointmentAutoRescheduleEnabled") is None
+        else cfg.get("appointmentAutoRescheduleEnabled")
+    )
+    cfg["appointmentEscalateOnConflict"] = bool(
+        True
+        if cfg.get("appointmentEscalateOnConflict") is None
+        else cfg.get("appointmentEscalateOnConflict")
+    )
     cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
     if migrating_from_legacy and not os.path.exists(path):
         try:
@@ -483,6 +531,14 @@ def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
         "voiceTriggerPhrase": resolved["voiceTriggerPhrase"],
         "voiceTriggerMessage1": resolved["voiceTriggerMessage1"],
         "voiceTriggerMessage2": resolved["voiceTriggerMessage2"],
+        "appointmentWorkflowEnabled": bool(resolved["appointmentWorkflowEnabled"]),
+        "appointmentGraceMinutes": resolved["appointmentGraceMinutes"],
+        "appointmentFollowupIntervalMinutes": resolved["appointmentFollowupIntervalMinutes"],
+        "appointmentMaxFollowups": resolved["appointmentMaxFollowups"],
+        "appointmentNoShowThresholdMinutes": resolved["appointmentNoShowThresholdMinutes"],
+        "appointmentIgnoreBufferOnLateReschedule": bool(resolved["appointmentIgnoreBufferOnLateReschedule"]),
+        "appointmentAutoRescheduleEnabled": bool(resolved["appointmentAutoRescheduleEnabled"]),
+        "appointmentEscalateOnConflict": bool(resolved["appointmentEscalateOnConflict"]),
         "configVersion": resolved["configVersion"],
     }
 
@@ -630,6 +686,46 @@ def save_user_app_config(
             "voiceTriggerPhrase": vt_phrase,
             "voiceTriggerMessage1": vt_msg1,
             "voiceTriggerMessage2": vt_msg2,
+            "appointmentWorkflowEnabled": (
+                current["appointmentWorkflowEnabled"]
+                if updates.get("appointmentWorkflowEnabled") is None
+                else bool(updates.get("appointmentWorkflowEnabled"))
+            ),
+            "appointmentGraceMinutes": (
+                current["appointmentGraceMinutes"]
+                if updates.get("appointmentGraceMinutes") is None
+                else max(1, min(60, int(updates.get("appointmentGraceMinutes"))))
+            ),
+            "appointmentFollowupIntervalMinutes": (
+                current["appointmentFollowupIntervalMinutes"]
+                if updates.get("appointmentFollowupIntervalMinutes") is None
+                else max(2, min(60, int(updates.get("appointmentFollowupIntervalMinutes"))))
+            ),
+            "appointmentMaxFollowups": (
+                current["appointmentMaxFollowups"]
+                if updates.get("appointmentMaxFollowups") is None
+                else max(1, min(5, int(updates.get("appointmentMaxFollowups"))))
+            ),
+            "appointmentNoShowThresholdMinutes": (
+                current["appointmentNoShowThresholdMinutes"]
+                if updates.get("appointmentNoShowThresholdMinutes") is None
+                else max(5, min(120, int(updates.get("appointmentNoShowThresholdMinutes"))))
+            ),
+            "appointmentIgnoreBufferOnLateReschedule": (
+                current["appointmentIgnoreBufferOnLateReschedule"]
+                if updates.get("appointmentIgnoreBufferOnLateReschedule") is None
+                else bool(updates.get("appointmentIgnoreBufferOnLateReschedule"))
+            ),
+            "appointmentAutoRescheduleEnabled": (
+                current["appointmentAutoRescheduleEnabled"]
+                if updates.get("appointmentAutoRescheduleEnabled") is None
+                else bool(updates.get("appointmentAutoRescheduleEnabled"))
+            ),
+            "appointmentEscalateOnConflict": (
+                current["appointmentEscalateOnConflict"]
+                if updates.get("appointmentEscalateOnConflict") is None
+                else bool(updates.get("appointmentEscalateOnConflict"))
+            ),
             "configVersion": next_version,
         }
 

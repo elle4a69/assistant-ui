@@ -675,6 +675,14 @@ class UserAppSettingsInput(BaseModel):
     voiceTriggerPhrase: Optional[str] = None
     voiceTriggerMessage1: Optional[str] = None
     voiceTriggerMessage2: Optional[str] = None
+    appointmentWorkflowEnabled: Optional[bool] = None
+    appointmentGraceMinutes: Optional[int] = Field(default=None, ge=1, le=60)
+    appointmentFollowupIntervalMinutes: Optional[int] = Field(default=None, ge=2, le=60)
+    appointmentMaxFollowups: Optional[int] = Field(default=None, ge=1, le=5)
+    appointmentNoShowThresholdMinutes: Optional[int] = Field(default=None, ge=5, le=120)
+    appointmentIgnoreBufferOnLateReschedule: Optional[bool] = None
+    appointmentAutoRescheduleEnabled: Optional[bool] = None
+    appointmentEscalateOnConflict: Optional[bool] = None
 
     @field_validator("arrivalGoogleMapsUrl")
     @classmethod
@@ -738,6 +746,30 @@ class BootcampInformationRequestInput(BaseModel):
         if not self.information:
             raise ValueError("Information is required.")
         return self
+
+
+class AppointmentAssistantMessageInput(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    bookingId: Optional[str] = None
+
+    @model_validator(mode="after")
+    def clean_message(self):
+        self.message = self.message.strip()
+        if not self.message:
+            raise ValueError("Message is required.")
+        return self
+
+
+class AppointmentCaseActionInput(BaseModel):
+    action: str = Field(min_length=1, max_length=64)
+    proposedStartTime: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class AppointmentAlertAckInput(BaseModel):
+    alertId: Optional[str] = None
+    caseId: Optional[str] = None
+    ackAll: bool = False
 
 
 __all__ = [
@@ -817,4 +849,7 @@ __all__ = [
     "BootcampProfileApplyInput",
     "BootcampInformationRequestInput",
     "AiPhotoUpdateInput",
+    "AppointmentAssistantMessageInput",
+    "AppointmentCaseActionInput",
+    "AppointmentAlertAckInput",
 ]

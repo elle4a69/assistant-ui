@@ -453,11 +453,28 @@ def _call_booking_availability_error(fn, *args, buffer_minutes: int = 0, **kwarg
     return fn(*args, **kwargs)
 
 
+def _call_busy_loader(loader, *args, include_buffers: bool = True, **kwargs):
+    if not include_buffers:
+        kwargs["include_buffers"] = False
+    else:
+        try:
+            sig = inspect.signature(loader)
+            if "include_buffers" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["include_buffers"] = True
+        except (TypeError, ValueError):
+            pass
+    return loader(*args, **kwargs)
+
+
 def has_overlapping_other_booking(
     exclude_booking_id: str,
     interval_start: datetime,
     interval_end: datetime,
     db: Optional[Session] = None,
+    *,
+    include_buffers: bool = True,
 ) -> bool:
     """Return True if any non-cancelled SQLite CalendarEvent other than exclude_booking_id overlaps [start, end)."""
     tz_hobart = ZoneInfo("Australia/Hobart")
@@ -466,15 +483,18 @@ def has_overlapping_other_booking(
     owns_db = db is None
     local_db = db or _dyn("SessionLocal", SessionLocal)()
     try:
+        lookback_minutes = 240 if include_buffers else 0
         others = local_db.query(CalendarEvent).filter(
             CalendarEvent.id != str(exclude_booking_id),
             CalendarEvent.start_time < e_naive,
-            CalendarEvent.end_time > s_naive - timedelta(minutes=240),
+            CalendarEvent.end_time > s_naive - timedelta(minutes=lookback_minutes),
             or_(
                 CalendarEvent.status.is_(None),
                 ~CalendarEvent.status.in_(["cancelled", "canceled"]),
             ),
         ).all()
+        if not include_buffers:
+            return any(other.end_time > s_naive for other in others)
         return any(
             other.end_time + timedelta(minutes=max(0, int(getattr(other, "buffer_minutes", 0) or 0))) > s_naive
             for other in others
@@ -490,6 +510,7 @@ def booking_availability_error(
     account_key: str = "primary",
     *,
     buffer_minutes: int = 0,
+    include_buffers: bool = True,
     exclude_booking_id: Optional[str] = None,
     exclude_interval: Optional[tuple[datetime, datetime]] = None,
     db: Optional[Session] = None,
@@ -498,7 +519,7 @@ def booking_availability_error(
     now_fn = _dyn("current_business_time", current_business_time)
     now = now_fn()
     end = start + timedelta(minutes=duration)
-    buf = max(0, int(buffer_minutes or 0))
+    buf = max(0, int(buffer_minutes or 0)) if include_buffers else 0
     effective_end = end + timedelta(minutes=buf)
     if start < now:
         return "Bookings cannot be made in the past."
@@ -567,17 +588,28 @@ def booking_availability_error(
             return "Live calendar availability could not be verified. No booking was made."
         authoritative_loader = getattr(cs, "get_busy_slots_authoritative", cs.get_busy_slots)
         try:
-            busy_slots = authoritative_loader(start, effective_end)
+            busy_slots = _call_busy_loader(
+                authoritative_loader, start, effective_end, include_buffers=include_buffers
+            )
         except (OSError, RuntimeError):
             return "Live calendar availability could not be verified. No booking was made."
     else:
         try:
-            busy_slots = authoritative_loader(start, effective_end, account_key, require_authoritative=True)
+            busy_slots = _call_busy_loader(
+                authoritative_loader,
+                start,
+                effective_end,
+                account_key,
+                require_authoritative=True,
+                include_buffers=include_buffers,
+            )
         except (OSError, RuntimeError):
             return "Live calendar availability could not be verified. No booking was made."
     if exclude_booking_id and exclude_interval is not None:
         ex_start, ex_end = exclude_interval
-        if not has_overlapping_other_booking(exclude_booking_id, ex_start, ex_end, db=db):
+        if not has_overlapping_other_booking(
+            exclude_booking_id, ex_start, ex_end, db=db, include_buffers=include_buffers
+        ):
             busy_slots = subtract_busy_interval(busy_slots, ex_start, ex_end)
 
     if any(

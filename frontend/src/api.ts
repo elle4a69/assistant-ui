@@ -3986,6 +3986,14 @@ export interface UserAppSettings {
   voiceTriggerPhrase?: string;
   voiceTriggerMessage1?: string;
   voiceTriggerMessage2?: string;
+  appointmentWorkflowEnabled?: boolean;
+  appointmentGraceMinutes?: number;
+  appointmentFollowupIntervalMinutes?: number;
+  appointmentMaxFollowups?: number;
+  appointmentNoShowThresholdMinutes?: number;
+  appointmentIgnoreBufferOnLateReschedule?: boolean;
+  appointmentAutoRescheduleEnabled?: boolean;
+  appointmentEscalateOnConflict?: boolean;
   configVersion?: number;
 }
 
@@ -4055,6 +4063,14 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
         ? DEFAULT_ARRIVAL_WELCOME_MESSAGE
         : String(raw.arrivalWelcomeMessage),
     ...voiceTrigger,
+    appointmentWorkflowEnabled: Boolean(raw.appointmentWorkflowEnabled),
+    appointmentGraceMinutes: Number(raw.appointmentGraceMinutes ?? 5),
+    appointmentFollowupIntervalMinutes: Number(raw.appointmentFollowupIntervalMinutes ?? 10),
+    appointmentMaxFollowups: Number(raw.appointmentMaxFollowups ?? 2),
+    appointmentNoShowThresholdMinutes: Number(raw.appointmentNoShowThresholdMinutes ?? 25),
+    appointmentIgnoreBufferOnLateReschedule: raw.appointmentIgnoreBufferOnLateReschedule !== false,
+    appointmentAutoRescheduleEnabled: raw.appointmentAutoRescheduleEnabled !== false,
+    appointmentEscalateOnConflict: raw.appointmentEscalateOnConflict !== false,
     configVersion: Number(raw.configVersion ?? 1),
   };
 }
@@ -4947,4 +4963,205 @@ export async function markAllOperationsNotificationsRead(): Promise<void> {
     const payload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(payload, `Failed to mark all notifications read: ${response.statusText}`));
   }
+}
+
+export type AppointmentCaseActionType =
+  | 'approve_reschedule'
+  | 'reject_reschedule'
+  | 'send_followup'
+  | 'keep_slot'
+  | 'cancel_booking'
+  | 'dismiss';
+
+export interface AppointmentAssistantActionOption {
+  action: AppointmentCaseActionType;
+  label: string;
+  caseId?: string | null;
+  bookingId?: string | null;
+  proposedStartTime?: string | null;
+  style?: 'primary' | 'danger' | 'secondary';
+}
+
+export interface AppointmentAssistantMessage {
+  id: string;
+  role: 'assistant' | 'user' | 'system';
+  senderRole?: string | null;
+  text: string;
+  bookingId?: string | null;
+  caseId?: string | null;
+  bookingSummary?: string | null;
+  metadata?: {
+    actions?: AppointmentAssistantActionOption[];
+    proposedStartTime?: string | null;
+    proposedEndTime?: string | null;
+    caseState?: string | null;
+    [key: string]: unknown;
+  } | null;
+  createdAt: string;
+}
+
+export interface AppointmentWorkflowCase {
+  id: string;
+  bookingId: string;
+  bookingSummary?: string | null;
+  clientName?: string | null;
+  serviceName?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  state: string;
+  etaMinutes?: number | null;
+  etaAt?: string | null;
+  proposedStartTime?: string | null;
+  proposedEndTime?: string | null;
+  followupCount: number;
+  maxFollowups?: number | null;
+  lastFollowupAt?: string | null;
+  lastClientReply?: string | null;
+  lastClientReplyAt?: string | null;
+  conflictReason?: string | null;
+  requiresUserDecision?: boolean;
+  updatedAt: string;
+  createdAt?: string;
+}
+
+export interface AppointmentAssistantAlert {
+  id: string;
+  caseId?: string | null;
+  bookingId?: string | null;
+  title: string;
+  message: string;
+  severity?: 'info' | 'warning' | 'urgent' | string;
+  actionRequired?: boolean;
+  ackedAt?: string | null;
+  createdAt: string;
+}
+
+export interface AppointmentAuditLogEntry {
+  id: string;
+  bookingId: string;
+  caseId?: string | null;
+  eventType: string;
+  actor?: string | null;
+  summary: string;
+  details?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface AppointmentWorkflowSettings {
+  appointmentWorkflowEnabled: boolean;
+  appointmentGraceMinutes: number;
+  appointmentFollowupIntervalMinutes: number;
+  appointmentMaxFollowups: number;
+  appointmentNoShowThresholdMinutes: number;
+  appointmentIgnoreBufferOnLateReschedule: boolean;
+  appointmentAutoRescheduleEnabled: boolean;
+  appointmentEscalateOnConflict: boolean;
+}
+
+export interface AppointmentAssistantThreadResponse {
+  messages: AppointmentAssistantMessage[];
+  cases: AppointmentWorkflowCase[];
+  activeAlerts: AppointmentAssistantAlert[];
+  settings: AppointmentWorkflowSettings;
+}
+
+export async function getAppointmentAssistantThread(
+  limit = 100,
+): Promise<AppointmentAssistantThreadResponse> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/messages?limit=${encodeURIComponent(String(limit))}`,
+    { cache: 'no-store' },
+  );
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load Appointment Assistant thread: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function sendAppointmentAssistantMessage(
+  message: string,
+  bookingId?: string | null,
+): Promise<{
+  userMessage: AppointmentAssistantMessage;
+  assistantMessage: AppointmentAssistantMessage;
+  cases: AppointmentWorkflowCase[];
+  activeAlerts: AppointmentAssistantAlert[];
+}> {
+  const response = await apiFetch(`${API_BASE}/api/appointment-assistant/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, bookingId: bookingId ?? null }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to send message to Appointment Assistant: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function runAppointmentCaseAction(
+  caseId: string,
+  payload: {
+    action: AppointmentCaseActionType;
+    proposedStartTime?: string | null;
+    note?: string | null;
+  },
+): Promise<{
+  ok: boolean;
+  case: AppointmentWorkflowCase;
+  assistantMessage: AppointmentAssistantMessage;
+}> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/cases/${encodeURIComponent(caseId)}/action`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: payload.action,
+        proposedStartTime: payload.proposedStartTime ?? null,
+        note: payload.note ?? null,
+      }),
+    },
+  );
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to run case action: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function acknowledgeAppointmentAssistantAlerts(payload: {
+  alertId?: string | null;
+  caseId?: string | null;
+  ackAll?: boolean;
+}): Promise<{ ok: boolean; ackedCount: number }> {
+  const response = await apiFetch(`${API_BASE}/api/appointment-assistant/alerts/ack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      alertId: payload.alertId ?? null,
+      caseId: payload.caseId ?? null,
+      ackAll: Boolean(payload.ackAll),
+    }),
+  });
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to acknowledge alert: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function getAppointmentAuditTrail(
+  bookingId: string,
+): Promise<{ bookingId: string; logs: AppointmentAuditLogEntry[] }> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/bookings/${encodeURIComponent(bookingId)}/audit`,
+    { cache: 'no-store' },
+  );
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to load booking audit trail: ${response.statusText}`));
+  }
+  return response.json();
 }

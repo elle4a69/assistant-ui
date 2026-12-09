@@ -1256,6 +1256,14 @@ def process_inbound_sms(
         except ImportError:
             from services.arrival_service import customer_arrival_has_been_recorded as arrival_state_fn
     if customer_arrived_now or (callable(arrival_state_fn) and arrival_state_fn(db, thread.id)):
+        resolve_wf_fn = _dyn("resolve_case_on_arrival", None)
+        if resolve_wf_fn is None:
+            try:
+                from backend.services.appointment_workflow_service import resolve_case_on_arrival as resolve_wf_fn
+            except ImportError:
+                from services.appointment_workflow_service import resolve_case_on_arrival as resolve_wf_fn
+        if callable(resolve_wf_fn):
+            resolve_wf_fn(db, thread_id=thread.id, actor="client")
         db.add(ThreadEvent(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
@@ -1274,6 +1282,20 @@ def process_inbound_sms(
             "thread_id": thread.id,
             "auto_reply_skipped": "customer-arrived",
         }
+
+    wf_active_fn = _dyn("has_active_appointment_workflow_case", None)
+    if wf_active_fn is None:
+        try:
+            from backend.services.appointment_workflow_service import (
+                has_active_appointment_workflow_case as wf_active_fn,
+            )
+        except ImportError:
+            from services.appointment_workflow_service import (
+                has_active_appointment_workflow_case as wf_active_fn,
+            )
+    has_active_wf = bool(callable(wf_active_fn) and wf_active_fn(db, thread.id))
+    if has_active_wf:
+        first_contact_eligible = False
 
     if not payload.isSimulation and not first_contact_eligible:
         schedule_inbound_notification()
@@ -1312,6 +1334,72 @@ def process_inbound_sms(
         ))
         db.commit()
         return {"status": "success", "thread_id": thread.id, "blocked": True}
+
+    if has_active_wf:
+        wf_reply_fn = _dyn("handle_client_workflow_reply", None)
+        if wf_reply_fn is None:
+            try:
+                from backend.services.appointment_workflow_service import (
+                    handle_client_workflow_reply as wf_reply_fn,
+                )
+            except ImportError:
+                from services.appointment_workflow_service import (
+                    handle_client_workflow_reply as wf_reply_fn,
+                )
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="ai-reply-skipped",
+            agent_id=None,
+            meta=json.dumps({
+                "message_id": customer_message.id,
+                "reason": "appointment-workflow-active",
+                "sms_account_key": thread.sms_account_key,
+            }),
+            at=received_at_naive,
+        ))
+        db.commit()
+        if callable(wf_reply_fn):
+            sync_wf = _dyn("should_process_sms_synchronously", should_process_sms_synchronously)
+            if sync_wf(is_testing, payload.isSimulation):
+                wf_reply_fn(
+                    db,
+                    thread_id=thread.id,
+                    body=payload.body or "",
+                    message_id=customer_message.id,
+                    received_at_utc=received_at_naive,
+                )
+            else:
+                def _run_wf_reply_bg(
+                    tid: str,
+                    msg_body: str,
+                    msg_id: str,
+                    recv_at: datetime,
+                ) -> None:
+                    bg_db = _dyn("SessionLocal", SessionLocal)()
+                    try:
+                        wf_reply_fn(
+                            bg_db,
+                            thread_id=tid,
+                            body=msg_body,
+                            message_id=msg_id,
+                            received_at_utc=recv_at,
+                        )
+                    finally:
+                        bg_db.close()
+
+                background_tasks.add_task(
+                    _run_wf_reply_bg,
+                    thread.id,
+                    payload.body or "",
+                    customer_message.id,
+                    received_at_naive,
+                )
+        return {
+            "status": "success",
+            "thread_id": thread.id,
+            "auto_reply_skipped": "appointment-workflow-active",
+        }
 
     account_ai_fn = _dyn("account_allows_conversational_ai", lambda key: key in CONVERSATIONAL_AI_ACCOUNT_KEYS)
     if not account_ai_fn(thread.sms_account_key):
@@ -1415,6 +1503,28 @@ def run_sms_reply_logic(
             type="ai-reply-cancelled",
             agent_id=None,
             meta=json.dumps({"reason": "customer-arrived-no-auto-reply"}),
+            at=datetime.utcnow(),
+        ))
+        db.commit()
+        return False, False
+
+    wf_active_fn = _dyn("has_active_appointment_workflow_case", None)
+    if wf_active_fn is None:
+        try:
+            from backend.services.appointment_workflow_service import (
+                has_active_appointment_workflow_case as wf_active_fn,
+            )
+        except ImportError:
+            from services.appointment_workflow_service import (
+                has_active_appointment_workflow_case as wf_active_fn,
+            )
+    if callable(wf_active_fn) and wf_active_fn(db, thread_id):
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread_id,
+            type="ai-reply-cancelled",
+            agent_id=None,
+            meta=json.dumps({"reason": "appointment-workflow-active"}),
             at=datetime.utcnow(),
         ))
         db.commit()

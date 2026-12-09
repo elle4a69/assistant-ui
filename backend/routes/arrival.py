@@ -448,6 +448,14 @@ def activate_arrival(
 
     session = db.query(ArrivalSession).filter(ArrivalSession.id == candidate.id).one()
     _record_arrival_link_thread_event(db, session, now)
+    resolve_wf_fn = _dyn("resolve_case_on_arrival", None)
+    if resolve_wf_fn is None:
+        try:
+            from backend.services.appointment_workflow_service import resolve_case_on_arrival as resolve_wf_fn
+        except ImportError:
+            from services.appointment_workflow_service import resolve_case_on_arrival as resolve_wf_fn
+    if callable(resolve_wf_fn):
+        resolve_wf_fn(db, booking_id=session.booking_id, thread_id=session.thread_id, actor="client")
     db.add(ArrivalChatMessage(
         id=str(uuid.uuid4()),
         session_id=candidate.id,

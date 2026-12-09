@@ -2507,6 +2507,71 @@
     "response_model": null
   },
   {
+    "path": "/api/appointment-assistant/messages",
+    "name": "list_appointment_assistant_messages",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "list_appointment_assistant_messages",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/appointment-assistant/messages",
+    "name": "send_appointment_assistant_message",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "send_appointment_assistant_message",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/appointment-assistant/cases/{case_id}/action",
+    "name": "run_appointment_workflow_case_action",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "run_appointment_workflow_case_action",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/appointment-assistant/alerts/ack",
+    "name": "ack_appointment_assistant_alerts",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ack_appointment_assistant_alerts",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/appointment-assistant/bookings/{booking_id}/audit",
+    "name": "get_appointment_booking_audit",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_appointment_booking_audit",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

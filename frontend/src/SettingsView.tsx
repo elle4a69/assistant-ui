@@ -322,6 +322,14 @@ export default function SettingsView() {
   const [voiceTriggerPhrase, setVoiceTriggerPhrase] = useState(DEFAULT_VOICE_TRIGGER_PHRASE);
   const [voiceTriggerMessage1, setVoiceTriggerMessage1] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_1);
   const [voiceTriggerMessage2, setVoiceTriggerMessage2] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_2);
+  const [appointmentWorkflowEnabled, setAppointmentWorkflowEnabled] = useState(false);
+  const [appointmentGraceMinutes, setAppointmentGraceMinutes] = useState(5);
+  const [appointmentFollowupIntervalMinutes, setAppointmentFollowupIntervalMinutes] = useState(10);
+  const [appointmentMaxFollowups, setAppointmentMaxFollowups] = useState(2);
+  const [appointmentNoShowThresholdMinutes, setAppointmentNoShowThresholdMinutes] = useState(25);
+  const [appointmentIgnoreBufferOnLateReschedule, setAppointmentIgnoreBufferOnLateReschedule] = useState(true);
+  const [appointmentAutoRescheduleEnabled, setAppointmentAutoRescheduleEnabled] = useState(true);
+  const [appointmentEscalateOnConflict, setAppointmentEscalateOnConflict] = useState(true);
   const [savingUserApp, setSavingUserApp] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
   const [copiedIframe, setCopiedIframe] = useState(false);
@@ -604,6 +612,14 @@ export default function SettingsView() {
       setVoiceTriggerPhrase(emp.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
       setVoiceTriggerMessage1(emp.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(emp.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
+      setAppointmentWorkflowEnabled(Boolean(emp.appointmentWorkflowEnabled));
+      setAppointmentGraceMinutes(Number(emp.appointmentGraceMinutes ?? 5));
+      setAppointmentFollowupIntervalMinutes(Number(emp.appointmentFollowupIntervalMinutes ?? 10));
+      setAppointmentMaxFollowups(Number(emp.appointmentMaxFollowups ?? 2));
+      setAppointmentNoShowThresholdMinutes(Number(emp.appointmentNoShowThresholdMinutes ?? 25));
+      setAppointmentIgnoreBufferOnLateReschedule(emp.appointmentIgnoreBufferOnLateReschedule !== false);
+      setAppointmentAutoRescheduleEnabled(emp.appointmentAutoRescheduleEnabled !== false);
+      setAppointmentEscalateOnConflict(emp.appointmentEscalateOnConflict !== false);
     } catch (e) { console.error('user app settings fetch failed:', e); }
     try {
       const parkingImg = await retryOnce(getParkingImageSettings);
@@ -1698,6 +1714,14 @@ export default function SettingsView() {
         voiceTriggerPhrase: voiceTriggerPhrase.trim(),
         voiceTriggerMessage1: voiceTriggerMessage1.trim(),
         voiceTriggerMessage2: voiceTriggerMessage2.trim(),
+        appointmentWorkflowEnabled,
+        appointmentGraceMinutes: Math.max(1, Math.min(60, Number(appointmentGraceMinutes) || 5)),
+        appointmentFollowupIntervalMinutes: Math.max(2, Math.min(60, Number(appointmentFollowupIntervalMinutes) || 10)),
+        appointmentMaxFollowups: Math.max(1, Math.min(5, Number(appointmentMaxFollowups) || 2)),
+        appointmentNoShowThresholdMinutes: Math.max(5, Math.min(120, Number(appointmentNoShowThresholdMinutes) || 25)),
+        appointmentIgnoreBufferOnLateReschedule,
+        appointmentAutoRescheduleEnabled,
+        appointmentEscalateOnConflict,
       });
       setUserEnabled(Boolean(saved.userEnabled));
       setUserUsername(saved.userUsername || 'user');
@@ -1713,6 +1737,14 @@ export default function SettingsView() {
       setVoiceTriggerPhrase(saved.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
       setVoiceTriggerMessage1(saved.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(saved.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
+      setAppointmentWorkflowEnabled(Boolean(saved.appointmentWorkflowEnabled));
+      setAppointmentGraceMinutes(Number(saved.appointmentGraceMinutes ?? 5));
+      setAppointmentFollowupIntervalMinutes(Number(saved.appointmentFollowupIntervalMinutes ?? 10));
+      setAppointmentMaxFollowups(Number(saved.appointmentMaxFollowups ?? 2));
+      setAppointmentNoShowThresholdMinutes(Number(saved.appointmentNoShowThresholdMinutes ?? 25));
+      setAppointmentIgnoreBufferOnLateReschedule(saved.appointmentIgnoreBufferOnLateReschedule !== false);
+      setAppointmentAutoRescheduleEnabled(saved.appointmentAutoRescheduleEnabled !== false);
+      setAppointmentEscalateOnConflict(saved.appointmentEscalateOnConflict !== false);
       triggerBanner('success', 'User App, arrival window, and voice calling settings saved.');
     } catch (err) {
       console.error(err);
@@ -4104,6 +4136,133 @@ export default function SettingsView() {
                 >
                   <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${webrtcForceRelay ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
+              </div>
+            </div>
+
+            {/* Autonomous Appointment Management */}
+            <div
+              data-testid="settings-appointment-workflow-card"
+              className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 flex flex-col gap-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">Autonomous Appointment Management</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Automatically monitor late arrivals, send client follow-ups, evaluate late reschedules, and escalate conflicts to the Appointment Assistant.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={appointmentWorkflowEnabled}
+                  aria-label="Enable Autonomous Appointment Management"
+                  data-testid="settings-appointment-workflow-enabled"
+                  onClick={() => setAppointmentWorkflowEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${appointmentWorkflowEnabled ? 'bg-amber-500' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${appointmentWorkflowEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Grace Period (mins)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    data-testid="settings-appointment-grace-minutes"
+                    value={appointmentGraceMinutes}
+                    onChange={(e) => setAppointmentGraceMinutes(Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Follow-up Interval (mins)</label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={60}
+                    data-testid="settings-appointment-followup-interval"
+                    value={appointmentFollowupIntervalMinutes}
+                    onChange={(e) => setAppointmentFollowupIntervalMinutes(Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Max Follow-ups</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    data-testid="settings-appointment-max-followups"
+                    value={appointmentMaxFollowups}
+                    onChange={(e) => setAppointmentMaxFollowups(Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">No-Show Threshold (mins)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    data-testid="settings-appointment-noshow-threshold"
+                    value={appointmentNoShowThresholdMinutes}
+                    onChange={(e) => setAppointmentNoShowThresholdMinutes(Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-white p-2.5 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-appointment-ignore-buffer"
+                    checked={appointmentIgnoreBufferOnLateReschedule}
+                    onChange={(e) => setAppointmentIgnoreBufferOnLateReschedule(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-amber-500 shrink-0"
+                  />
+                  <span>
+                    Ignore Buffer on Late Reschedule
+                    <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
+                      Allow late shift into post-booking buffer if no booking collides.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-white p-2.5 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-appointment-auto-reschedule"
+                    checked={appointmentAutoRescheduleEnabled}
+                    onChange={(e) => setAppointmentAutoRescheduleEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-amber-500 shrink-0"
+                  />
+                  <span>
+                    Auto-Reschedule Enabled
+                    <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
+                      Automatically shift appointment when client ETA fits cleanly.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-white p-2.5 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-appointment-escalate-conflict"
+                    checked={appointmentEscalateOnConflict}
+                    onChange={(e) => setAppointmentEscalateOnConflict(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-amber-500 shrink-0"
+                  />
+                  <span>
+                    Escalate on Conflict
+                    <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
+                      Alert the provider in Assistant chat when a reschedule collides.
+                    </span>
+                  </span>
+                </label>
               </div>
             </div>
           </div>

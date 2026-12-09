@@ -411,6 +411,61 @@ class EmergencyEvent(Base):
     raw_payload = Column(Text, nullable=True)
 
 
+class AppointmentWorkflowCase(Base):
+    """Autonomous appointment monitoring, follow-up, and late-reschedule workflow state."""
+    __tablename__ = "appointment_workflow_cases"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    booking_id = Column(String, nullable=False, unique=True, index=True)
+    thread_id = Column(String, nullable=True, index=True)
+    sms_account_key = Column(String, nullable=False, default="primary")
+    state = Column(String, nullable=False, default="monitoring", index=True)
+    monitored_start_time = Column(DateTime, nullable=False)  # naive Australia/Hobart
+    followup_count = Column(Integer, nullable=False, default=0)
+    last_client_contact_at = Column(DateTime, nullable=True)  # naive UTC
+    next_followup_at = Column(DateTime, nullable=True, index=True)  # naive UTC
+    eta_time = Column(DateTime, nullable=True)  # naive Australia/Hobart
+    eta_communicated_at = Column(DateTime, nullable=True)  # naive UTC
+    proposed_start_time = Column(DateTime, nullable=True)  # naive Australia/Hobart
+    proposed_end_time = Column(DateTime, nullable=True)  # naive Australia/Hobart
+    requires_user_attention = Column(Boolean, nullable=False, default=False, index=True)
+    user_alert_acked_at = Column(DateTime, nullable=True)  # naive UTC
+    lease_until = Column(DateTime, nullable=True)  # naive UTC
+    context_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    closed_at = Column(DateTime, nullable=True)
+
+
+class AppointmentAssistantMessage(Base):
+    """Persistent message log for the Appointment Assistant chat stream."""
+    __tablename__ = "appointment_assistant_messages"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    case_id = Column(String, nullable=True, index=True)
+    booking_id = Column(String, nullable=True, index=True)
+    sender = Column(String, nullable=False)  # assistant | user | admin | system
+    text = Column(Text, nullable=False)
+    metadata_json = Column(Text, nullable=True)
+    requires_alert = Column(Boolean, nullable=False, default=False, index=True)
+    alert_acked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class AppointmentAuditLog(Base):
+    """Immutable audit trail for autonomous and manual appointment workflow actions."""
+    __tablename__ = "appointment_audit_logs"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    booking_id = Column(String, nullable=False, index=True)
+    case_id = Column(String, nullable=True, index=True)
+    event_type = Column(String, nullable=False, index=True)
+    actor = Column(String, nullable=False, default="system")
+    summary = Column(Text, nullable=False)
+    details_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
 __all__ = [
     "Thread",
     "BlockedContact",
@@ -435,4 +490,7 @@ __all__ = [
     "OutboundQueueMessage",
     "DeviceTelemetry",
     "EmergencyEvent",
+    "AppointmentWorkflowCase",
+    "AppointmentAssistantMessage",
+    "AppointmentAuditLog",
 ]

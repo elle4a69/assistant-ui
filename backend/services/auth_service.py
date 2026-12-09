@@ -65,6 +65,11 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/answer$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/ice$")),
     ("POST", re.compile(r"^/api/arrival/admin/sessions/[^/]+/call/[^/]+/hangup$")),
+    ("GET", re.compile(r"^/api/appointment-assistant/messages$")),
+    ("POST", re.compile(r"^/api/appointment-assistant/messages$")),
+    ("POST", re.compile(r"^/api/appointment-assistant/cases/[^/]+/action$")),
+    ("POST", re.compile(r"^/api/appointment-assistant/alerts/ack$")),
+    ("GET", re.compile(r"^/api/appointment-assistant/bookings/[^/]+/audit$")),
 )
 
 

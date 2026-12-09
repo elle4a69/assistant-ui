@@ -69,6 +69,7 @@ from backend.services import (
     phone_service,
     notification_service,
     bootcamp_service,
+    appointment_workflow_service,
 )
 
 # Curator
@@ -129,6 +130,7 @@ from backend.routes.settings import router as settings_router
 from backend.routes.operations import router as operations_router
 from backend.routes.bootcamp import router as bootcamp_router
 from backend.routes.user import router as user_router
+from backend.routes.appointment_workflow import router as appointment_workflow_router
 from backend.routes.misc import router as misc_router
 from backend.routes import *
 from backend.services import *
@@ -164,6 +166,7 @@ async def lifespan(application: FastAPI):
         asyncio.create_task(start_stranded_relay_worker()),
         asyncio.create_task(start_gateway_heartbeat_worker()),
         asyncio.create_task(start_coding_task_watchdog_worker()),
+        asyncio.create_task(appointment_workflow_worker()),
     ]
     try:
         yield
@@ -194,6 +197,7 @@ app.include_router(settings_router)
 app.include_router(operations_router)
 app.include_router(bootcamp_router)
 app.include_router(user_router)
+app.include_router(appointment_workflow_router)
 
 # Mount static frontend assets and SPA fallback router
 frontend_dist = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "dist"))
