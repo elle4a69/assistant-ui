@@ -323,8 +323,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           setBookingEndWarnings(
             arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
           );
+          const hasNativeBridge = Boolean(getUserNativeBridge());
           const newBookings = processBookingSnapshot(bookings);
-          if (newBookings.length > 0) {
+          if (!hasNativeBridge && newBookings.length > 0) {
             const newestBooking = [...newBookings].sort(
               (left, right) => new Date(right.startTime).getTime() - new Date(left.startTime).getTime(),
             )[0];
@@ -334,7 +335,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             });
           }
           const rescheduledBookings = processBookingRescheduleSnapshot(bookings);
-          if (rescheduledBookings.length > 0) {
+          if (!hasNativeBridge && rescheduledBookings.length > 0) {
             setRescheduledBookingAlert(rescheduledBookings[0]);
             void playBookingAlarm().catch((error) => {
               console.warn('Rescheduled booking sound was blocked by the browser:', error);
@@ -367,8 +368,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         setBookingEndWarnings(
           arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
         );
+        const hasNativeBridge = Boolean(getUserNativeBridge());
         const newBookings = processBookingSnapshot(bookings);
-        if (newBookings.length > 0) {
+        if (!hasNativeBridge && newBookings.length > 0) {
           const newestBooking = [...newBookings].sort(
             (left, right) => new Date(right.startTime).getTime() - new Date(left.startTime).getTime(),
           )[0];
@@ -378,7 +380,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           });
         }
         const rescheduledBookings = processBookingRescheduleSnapshot(bookings);
-        if (rescheduledBookings.length > 0) {
+        if (!hasNativeBridge && rescheduledBookings.length > 0) {
           setRescheduledBookingAlert(rescheduledBookings[0]);
           void playBookingAlarm().catch((error) => {
             console.warn('Rescheduled booking sound was blocked by the browser:', error);
@@ -1186,7 +1188,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         </div>
       )}
 
-      {newBookingAlert && !isStandalone && (
+      {newBookingAlert && !isStandalone && !nativeBridge && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="new-booking-title">
           <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-amber-400 bg-white text-center shadow-2xl">
             <div className="bg-amber-400 px-5 py-5 text-slate-950">
@@ -1208,7 +1210,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         </div>
       )}
 
-      {rescheduledBookingAlert && !isStandalone && (
+      {rescheduledBookingAlert && !isStandalone && !nativeBridge && (
         <div className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="rescheduled-booking-title">
           <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-indigo-400 bg-white text-center shadow-2xl">
             <div className="bg-indigo-600 px-5 py-5 text-white">

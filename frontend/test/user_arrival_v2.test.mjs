@@ -962,3 +962,30 @@ test('SettingsView.tsx exposes all 8 Autonomous Appointment Management business 
   assert.match(saveBlock[0], /appointmentAutoRescheduleEnabled/);
   assert.match(saveBlock[0], /appointmentEscalateOnConflict/);
 });
+
+test('App.tsx suppresses duplicate newBookingAlert and rescheduledBookingAlert modals/sounds inside Android WebView', async () => {
+  const appSrc = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+
+  const pollOnceMatch = appSrc.match(/const pollOnce = async \(\) => \{[\s\S]*?\n    \};/);
+  assert.ok(pollOnceMatch, 'Expected pollOnce in App.tsx');
+  const pollOnceSrc = pollOnceMatch[0];
+
+  // Both isUser and non-user branches must check getUserNativeBridge(), keep snapshot sync,
+  // and suppress setNewBookingAlert / setRescheduledBookingAlert + playBookingAlarm when bridged.
+  const bridgeChecks = pollOnceSrc.match(/const hasNativeBridge = Boolean\(getUserNativeBridge\(\)\);/g) || [];
+  assert.equal(bridgeChecks.length, 2, 'Expected hasNativeBridge check in both user and admin pollOnce branches');
+
+  const newBookingGuards = pollOnceSrc.match(
+    /const newBookings = processBookingSnapshot\(bookings\);\s*if \(!hasNativeBridge && newBookings\.length > 0\) \{[\s\S]*?setNewBookingAlert\(newestBooking\);[\s\S]*?playBookingAlarm\(\)/g,
+  ) || [];
+  assert.equal(newBookingGuards.length, 2, 'Expected !hasNativeBridge guard on newBookingAlert and playBookingAlarm in both branches');
+
+  const rescheduledGuards = pollOnceSrc.match(
+    /const rescheduledBookings = processBookingRescheduleSnapshot\(bookings\);\s*if \(!hasNativeBridge && rescheduledBookings\.length > 0\) \{[\s\S]*?setRescheduledBookingAlert\(rescheduledBookings\[0\]\);[\s\S]*?playBookingAlarm\(\)/g,
+  ) || [];
+  assert.equal(rescheduledGuards.length, 2, 'Expected !hasNativeBridge guard on rescheduledBookingAlert and playBookingAlarm in both branches');
+
+  // Both modal render guards must include !nativeBridge while leaving desktop behavior intact.
+  assert.match(appSrc, /\{newBookingAlert && !isStandalone && !nativeBridge && \(/);
+  assert.match(appSrc, /\{rescheduledBookingAlert && !isStandalone && !nativeBridge && \(/);
+});
