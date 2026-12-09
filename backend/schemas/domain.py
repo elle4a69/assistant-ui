@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 try:
     from backend.core.config import FIRST_CONTACT_ACCOUNT_KEYS
@@ -177,6 +177,8 @@ class ThreadBlockedInput(BaseModel):
 
 
 class FirstContactAutoresponderInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     cooldownDays: int = Field(default=30, ge=1, le=3650)
     delaySeconds: int = Field(default=0, ge=0, le=3600)
@@ -205,16 +207,17 @@ class InformationRequestResponseInput(BaseModel):
 
 
 class FirstContactAutoresponderAccountsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     accounts: Dict[str, FirstContactAutoresponderInput]
 
     @model_validator(mode="after")
     def require_known_accounts(self):
+        if not self.accounts:
+            raise ValueError("At least one SMS account configuration is required.")
         unknown = set(self.accounts) - set(FIRST_CONTACT_ACCOUNT_KEYS)
         if unknown:
             raise ValueError(f"Unknown SMS account: {sorted(unknown)[0]}")
-        for key in FIRST_CONTACT_ACCOUNT_KEYS:
-            if key not in self.accounts:
-                raise ValueError(f"Missing SMS account: {key}")
         return self
 
 

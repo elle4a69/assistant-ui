@@ -644,15 +644,13 @@ def get_first_contact_autoresponder():
 
 @router.post("/api/settings/first-contact-autoresponder")
 def save_first_contact_autoresponder(
-    payload: FirstContactAutoresponderInput | FirstContactAutoresponderAccountsInput,
+    payload: FirstContactAutoresponderAccountsInput | FirstContactAutoresponderInput,
 ):
+    accounts = load_first_contact_autoresponders()
     if isinstance(payload, FirstContactAutoresponderAccountsInput):
-        accounts = {
-            key: config.model_dump()
-            for key, config in payload.accounts.items()
-        }
+        for key, config in payload.accounts.items():
+            accounts[key] = config.model_dump()
     else:
-        accounts = load_first_contact_autoresponders()
         accounts["primary"] = payload.model_dump()
     try:
         save_first_contact_autoresponders(accounts)

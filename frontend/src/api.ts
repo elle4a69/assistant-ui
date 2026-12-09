@@ -4253,7 +4253,7 @@ export async function saveFirstContactAutoresponder(
 
   config: FirstContactAutoresponderSettings
 
-): Promise<{ status: string }> {
+): Promise<FirstContactAutoresponderConfig> {
 
   const response = await apiFetch(`${API_BASE}/api/settings/first-contact-autoresponder`, {
 
@@ -4273,7 +4273,27 @@ export async function saveFirstContactAutoresponder(
 
   }
 
-  return response.json();
+  const payload = await response.json();
+
+  const primary = payload?.accounts?.primary;
+
+  if (!primary || typeof primary !== 'object') {
+
+    throw new Error('Server response missing saved first-contact auto-responder settings.');
+
+  }
+
+  return {
+
+    enabled: Boolean(primary.enabled),
+
+    cooldownDays: Number(primary.cooldownDays),
+
+    delaySeconds: Number(primary.delaySeconds),
+
+    message: typeof primary.message === 'string' ? primary.message : '',
+
+  };
 
 }
 

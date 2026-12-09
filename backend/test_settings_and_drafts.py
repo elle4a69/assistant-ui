@@ -711,3 +711,125 @@ def test_public_webpage_toggle_and_guarding(monkeypatch, tmp_path):
     res_enable = client.post("/api/settings/webpage", json={"enabled": True}, headers=auth_header)
     assert res_enable.status_code == 200
     assert ss.load_public_webpage_enabled() is True
+
+
+def test_http_first_contact_autoresponder_primary_only_preserves_secondary(monkeypatch, tmp_path):
+    import base64
+    from fastapi.testclient import TestClient
+
+    settings_path = tmp_path / "first_contact_autoresponder.json"
+    settings_path.write_text(json.dumps({
+        "accounts": {
+            "primary": {
+                "enabled": False,
+                "cooldownDays": 30,
+                "delaySeconds": 0,
+                "message": "",
+            },
+            "secondary": {
+                "enabled": True,
+                "cooldownDays": 7,
+                "delaySeconds": 15,
+                "message": "Existing secondary greeting",
+            },
+        }
+    }), encoding="utf-8")
+    monkeypatch.setattr(main, "FIRST_CONTACT_AUTORESPONDER_PATH", str(settings_path))
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "testpass")
+
+    client = TestClient(main.app)
+    auth_header = {"Authorization": "Basic " + base64.b64encode(b"admin:testpass").decode()}
+
+    post_res = client.post(
+        "/api/settings/first-contact-autoresponder",
+        json={
+            "accounts": {
+                "primary": {
+                    "enabled": True,
+                    "cooldownDays": 14,
+                    "delaySeconds": 5,
+                    "message": "Hello from Tori",
+                }
+            }
+        },
+        headers=auth_header,
+    )
+    assert post_res.status_code == 200
+    post_body = post_res.json()
+    assert post_body["status"] == "success"
+    assert post_body["accounts"]["primary"] == {
+        "enabled": True,
+        "cooldownDays": 14,
+        "delaySeconds": 5,
+        "message": "Hello from Tori",
+    }
+
+    get_res = client.get("/api/settings/first-contact-autoresponder", headers=auth_header)
+    assert get_res.status_code == 200
+    get_body = get_res.json()
+    assert get_body["enabled"] is True
+    assert get_body["cooldownDays"] == 14
+    assert get_body["delaySeconds"] == 5
+    assert get_body["message"] == "Hello from Tori"
+    assert get_body["accounts"]["primary"] == {
+        "enabled": True,
+        "cooldownDays": 14,
+        "delaySeconds": 5,
+        "message": "Hello from Tori",
+    }
+    assert get_body["accounts"]["secondary"] == {
+        "enabled": True,
+        "cooldownDays": 7,
+        "delaySeconds": 15,
+        "message": "Existing secondary greeting",
+    }
+
+
+def test_http_first_contact_autoresponder_rejects_invalid_accounts_without_wiping(monkeypatch, tmp_path):
+    import base64
+    from fastapi.testclient import TestClient
+
+    settings_path = tmp_path / "first_contact_autoresponder.json"
+    initial_primary = {
+        "enabled": True,
+        "cooldownDays": 14,
+        "delaySeconds": 5,
+        "message": "Keep my greeting",
+    }
+    settings_path.write_text(json.dumps({
+        "accounts": {
+            "primary": initial_primary,
+        }
+    }), encoding="utf-8")
+    monkeypatch.setattr(main, "FIRST_CONTACT_AUTORESPONDER_PATH", str(settings_path))
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "testpass")
+
+    client = TestClient(main.app)
+    auth_header = {"Authorization": "Basic " + base64.b64encode(b"admin:testpass").decode()}
+
+    bad_unknown = client.post(
+        "/api/settings/first-contact-autoresponder",
+        json={
+            "accounts": {
+                "unknown": {
+                    "enabled": True,
+                    "cooldownDays": 10,
+                    "delaySeconds": 2,
+                    "message": "Should fail",
+                }
+            }
+        },
+        headers=auth_header,
+    )
+    assert bad_unknown.status_code == 422
+
+    bad_empty = client.post(
+        "/api/settings/first-contact-autoresponder",
+        json={"accounts": {}},
+        headers=auth_header,
+    )
+    assert bad_empty.status_code == 422
+
+    get_res = client.get("/api/settings/first-contact-autoresponder", headers=auth_header)
+    assert get_res.status_code == 200
+    assert get_res.json()["accounts"]["primary"] == initial_primary

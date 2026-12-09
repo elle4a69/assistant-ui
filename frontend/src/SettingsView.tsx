@@ -1580,8 +1580,14 @@ export default function SettingsView() {
         ...firstContactConfig,
         accounts: { primary: normalizeFirstContactAccount(firstContactConfig.accounts.primary) }
       };
-      await saveFirstContactAutoresponder(config);
-      setFirstContactConfig(config);
+      const savedPrimary = await saveFirstContactAutoresponder(config);
+      setFirstContactConfig(current => ({
+        ...current,
+        accounts: {
+          ...current.accounts,
+          primary: savedPrimary,
+        },
+      }));
       triggerBanner('success', 'First-contact auto-responder saved.');
     } catch (err) {
       console.error(err);
