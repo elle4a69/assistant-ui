@@ -156,6 +156,7 @@ class ArrivalSession(Base):
     acknowledged_at = Column(DateTime, nullable=True, index=True)
     last_alert_at = Column(DateTime, nullable=True)
     next_alert_at = Column(DateTime, nullable=True, index=True)
+    deferred_loud_alert_at = Column(DateTime, nullable=True, index=True)
     followup_alert_at = Column(DateTime, nullable=True, index=True)
     followup_reason = Column(String(64), nullable=True)
     followup_alert_active = Column(Boolean, nullable=False, default=False)

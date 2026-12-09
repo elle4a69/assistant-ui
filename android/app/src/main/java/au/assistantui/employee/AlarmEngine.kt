@@ -126,6 +126,15 @@ internal fun selectStrongMaleVoiceName(
     return bestName
 }
 
+internal fun shouldAttachFullScreenIntent(envelope: DeclarativeAlertEnvelope): Boolean {
+    if (envelope.behavior == AlertBehavior.CONTINUOUS_UNTIL_ACK) {
+        return true
+    }
+    return envelope.forceMaxAlarmVolume &&
+        envelope.category != "test_alarm" &&
+        envelope.category != "customer_arrival_deferred"
+}
+
 class AlarmEngine private constructor(context: Context) {
 
     private val appContext = context.applicationContext
@@ -870,13 +879,12 @@ class AlarmEngine private constructor(context: Context) {
             .setContentIntent(openMainPendingIntent)
             .addAction(R.drawable.ic_stat_alarm, primaryActionLabel, openMainPendingIntent)
 
-        if (envelope.behavior == AlertBehavior.CONTINUOUS_UNTIL_ACK) {
-            if (!requiresMessage) {
-                val silenceLabel = if (envelope.category == "booking_end_warning") "OK" else "Silence & Ack"
-                builder.addAction(R.drawable.ic_stat_alarm, silenceLabel, ackPendingIntent)
-            }
-            builder.setFullScreenIntent(fullScreenPendingIntent, true)
-        } else if (envelope.category != "test_alarm") {
+        if (envelope.behavior == AlertBehavior.CONTINUOUS_UNTIL_ACK && !requiresMessage) {
+            val silenceLabel = if (envelope.category == "booking_end_warning") "OK" else "Silence & Ack"
+            builder.addAction(R.drawable.ic_stat_alarm, silenceLabel, ackPendingIntent)
+        }
+
+        if (shouldAttachFullScreenIntent(envelope)) {
             builder.setFullScreenIntent(fullScreenPendingIntent, true)
         }
 

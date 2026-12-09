@@ -1152,12 +1152,14 @@ def process_inbound_sms(
             emit_arrival_message_burst_event,
             handle_inbound_sms_arrival_tunnel,
             send_arrival_push_notifications,
+            send_deferred_arrival_wait_sms,
         )
     except ImportError:
         from services.arrival_service import (
             emit_arrival_message_burst_event,
             handle_inbound_sms_arrival_tunnel,
             send_arrival_push_notifications,
+            send_deferred_arrival_wait_sms,
         )
 
     tunnel_fn = _dyn("handle_inbound_sms_arrival_tunnel", handle_inbound_sms_arrival_tunnel)
@@ -1196,6 +1198,12 @@ def process_inbound_sms(
                 send_arrival_push_notifications,
                 str(tunnel_info["activated_session_id"]),
             )
+            if tunnel_info.get("deferred_wait_message"):
+                background_tasks.add_task(
+                    send_deferred_arrival_wait_sms,
+                    str(tunnel_info["activated_session_id"]),
+                    str(tunnel_info["deferred_wait_message"]),
+                )
         else:
             from backend.services.arrival_service import emit_arrival_alarm_event
             act_sess = db.query(ArrivalSession).filter(ArrivalSession.id == tunnel_info["activated_session_id"]).first()

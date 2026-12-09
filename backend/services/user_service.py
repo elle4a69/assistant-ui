@@ -1222,6 +1222,10 @@ def build_user_active_snapshot() -> Dict[str, Any]:
                     ArrivalSession.acknowledged_at.is_(None),
                     ArrivalSession.followup_alert_active.is_(True),
                 ),
+                or_(
+                    ArrivalSession.deferred_loud_alert_at.is_(None),
+                    ArrivalSession.deferred_loud_alert_at <= now_utc,
+                ),
                 ArrivalSession.expires_at > now_utc,
             )
             .order_by(ArrivalSession.activated_at.asc())

@@ -741,6 +741,7 @@ export interface ArrivalSession {
   bookingEndAlarmActive?: boolean;
   bookingEndAlarmAckedAt?: string | null;
   bookingEndAlarmCount?: number;
+  deferredLoudAlertAt?: string | null;
   voiceGuardUntil?: string | null;
   lastAlertAt: string | null;
   nextAlertAt: string | null;

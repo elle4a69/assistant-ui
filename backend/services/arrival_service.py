@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -37,12 +38,13 @@ try:
     )
     from backend.core.clients import canonical_phone_number
     from backend.core.database import SessionLocal
-    from backend.core.state import WEBRTC_SIGNAL_LOCK, _vapid_key_lock
+    from backend.core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from backend.models import (
         ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
         CalendarEvent,
+        Message,
         PushSubscription,
         Thread,
         ThreadEvent,
@@ -65,12 +67,13 @@ except ImportError:
     )
     from core.clients import canonical_phone_number
     from core.database import SessionLocal
-    from core.state import WEBRTC_SIGNAL_LOCK, _vapid_key_lock
+    from core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from models import (
         ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
         CalendarEvent,
+        Message,
         PushSubscription,
         Thread,
         ThreadEvent,
@@ -757,6 +760,7 @@ def _arrival_payload(
         "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
         "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
         "nextAlertAt": session.next_alert_at.isoformat() + "Z" if session.next_alert_at else None,
+        "deferredLoudAlertAt": session.deferred_loud_alert_at.isoformat() + "Z" if session.deferred_loud_alert_at else None,
         "followupAlertAt": session.followup_alert_at.isoformat() + "Z" if session.followup_alert_at else None,
         "followupReason": session.followup_reason,
         "followupAlertActive": bool(session.followup_alert_active),
@@ -1074,6 +1078,126 @@ def _record_arrival_link_thread_event(
     return arrival_event
 
 
+def find_in_room_arrival_session(
+    db: Session,
+    exclude_session_id: Optional[str],
+    now_utc: Optional[datetime] = None,
+) -> Optional[Tuple[ArrivalSession, datetime, int]]:
+    """Return (session, room_end, remaining_minutes) if another client is currently in the room."""
+    now = now_utc or datetime.utcnow()
+    query = (
+        db.query(ArrivalSession, CalendarEvent)
+        .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
+        .filter(
+            ArrivalSession.room_details_sent_at.isnot(None),
+            ArrivalSession.status != "closed",
+            ArrivalSession.closed_at.is_(None),
+            or_(
+                CalendarEvent.status.is_(None),
+                CalendarEvent.status.notin_(["cancelled", "canceled"]),
+            ),
+        )
+    )
+    if exclude_session_id:
+        query = query.filter(ArrivalSession.id != exclude_session_id)
+
+    best_session: Optional[ArrivalSession] = None
+    best_room_end: Optional[datetime] = None
+    for sess, booking in query.all():
+        if booking and booking.start_time and booking.end_time and booking.end_time > booking.start_time:
+            duration_mins = max(1, int((booking.end_time - booking.start_time).total_seconds() // 60))
+        else:
+            duration_mins = 60
+        room_end = sess.room_details_sent_at + timedelta(minutes=duration_mins)
+        if room_end > now and (best_room_end is None or room_end > best_room_end):
+            best_session = sess
+            best_room_end = room_end
+
+    if best_session is None or best_room_end is None:
+        return None
+    remaining_minutes = max(1, math.ceil((best_room_end - now).total_seconds() / 60.0))
+    return best_session, best_room_end, remaining_minutes
+
+
+def build_busy_wait_message(remaining_minutes: int) -> str:
+    """Build a natural wait message for a client arriving while another client is in the room."""
+    mins = max(1, int(remaining_minutes))
+    unit = "minute" if mins == 1 else "minutes"
+    return (
+        f"Thanks for letting me know you're here! I'm just finishing up with another client and will be free in about "
+        f"{mins} {unit}. Please sit tight and I'll message you as soon as I'm ready for you."
+    )
+
+
+def send_deferred_arrival_wait_sms(session_id: str, text: str) -> None:
+    """Send outbound busy-wait SMS for a deferred arrival session and persist it on the client's thread."""
+    clean_text = str(text or "").strip()
+    if not clean_text:
+        return
+    session_factory = _dyn("SessionLocal", SessionLocal)
+    db = session_factory()
+    try:
+        session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+        if not session:
+            return
+        thread = db.query(Thread).filter(Thread.id == session.thread_id).first() if session.thread_id else None
+        booking = _arrival_booking(db, session.booking_id)
+        customer_phone = (
+            (thread.customer_phone if thread and thread.customer_phone else None)
+            or (booking.customer_phone if booking and booking.customer_phone else None)
+        )
+        if not customer_phone:
+            return
+        account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+        ms = _dyn("mobilemessage_service", mobilemessage_service)
+        idempotency_key = f"arrival-busy-wait:{session.id}"
+
+        with OUTBOUND_SMS_SEND_LOCK:
+            dispatch_result = ms.send_sms(
+                customer_phone,
+                clean_text,
+                idempotency_key=idempotency_key,
+                account_key=account_key,
+            )
+            failure = ms.delivery_error(dispatch_result)
+            if failure:
+                logger.warning(
+                    "Deferred arrival wait SMS failed for session %s: %s",
+                    session.id,
+                    redact_phone_numbers(failure)[:200],
+                )
+                return
+            if thread is not None:
+                existing_msg = (
+                    db.query(Message.id)
+                    .filter(
+                        Message.thread_id == thread.id,
+                        Message.provider_message_id == idempotency_key,
+                    )
+                    .first()
+                )
+                if not existing_msg:
+                    now = datetime.utcnow()
+                    outbound_msg = Message(
+                        id=str(uuid.uuid4()),
+                        thread_id=thread.id,
+                        role="agent",
+                        text=clean_text,
+                        provider_message_id=idempotency_key,
+                        at=now,
+                    )
+                    if hasattr(ms, "apply_gateway_dispatch_metadata"):
+                        ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                    db.add(outbound_msg)
+                    thread.updated_at = now
+                    db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Deferred arrival wait SMS dispatch failed for session %s", session_id)
+    finally:
+        db.close()
+
+
 def _prepare_active_arrival_session(db: Session, session: ArrivalSession, now: datetime) -> bool:
     """Safely attach pre-migration active sessions to the normal conversation alert flow."""
     if session.status != "active" or not session.activated_at or session.expires_at <= now:
@@ -1082,17 +1206,56 @@ def _prepare_active_arrival_session(db: Session, session: ArrivalSession, now: d
         return False
     if not session.arrival_event_id:
         _record_arrival_link_thread_event(db, session, session.activated_at)
-    if session.acknowledged_at is None and session.next_alert_at is None:
+    if session.acknowledged_at is None and session.next_alert_at is None and session.deferred_loud_alert_at is None:
         session.next_alert_at = now
     session.last_activity_at = max(session.last_activity_at or now, session.activated_at)
     return True
 
 
 def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
+    now = datetime.utcnow()
     booking = _arrival_booking(db, session.booking_id)
     client_name, service_name, _ = _parse_summary_parts(booking.summary if booking else "Appointment")
     label = redact_phone_numbers(f"{client_name} · {service_name}")
+    is_deferred = bool(session.deferred_loud_alert_at is not None and session.deferred_loud_alert_at > now)
+    if is_deferred:
+        remaining_minutes = max(1, math.ceil((session.deferred_loud_alert_at - now).total_seconds() / 60.0))
+        unit = "min" if remaining_minutes == 1 else "mins"
+        publish_user_event(
+            event_type="customer_arrival_deferred",
+            alert_id=f"arrival_deferred:{session.id}",
+            payload={
+                "category": "customer_arrival_deferred",
+                "behavior": "burst",
+                "burstCount": 1,
+                "forceMaxAlarmVolume": False,
+                "title": "Next Client Arrived (Waiting)",
+                "bodyLines": [
+                    label,
+                    f"Waiting outside — loud alarm in ~{remaining_minutes} {unit}.",
+                ],
+                "ackEndpoint": f"/api/arrival/admin/sessions/{session.id}/acknowledge",
+                "alertMode": "ack_or_message",
+                "allowAck": True,
+                "deepLinkPath": f"/arrivals?session={session.id}",
+                "sessionId": session.id,
+                "bookingId": session.booking_id,
+                "deferredLoudAlertAt": session.deferred_loud_alert_at.isoformat() + "Z",
+            },
+        )
+        return
+
     is_followup = bool(session.followup_alert_active)
+    waited_seconds = (now - session.activated_at).total_seconds() if session.activated_at is not None else 0.0
+    waited_minutes = max(1, int(round(waited_seconds / 60.0))) if waited_seconds >= 60.0 else 0
+    if waited_minutes > 0:
+        waiting_phrase = redact_phone_numbers(f"{client_name} is here — waiting {waited_minutes} min")
+        title = "You must message the client" if is_followup else waiting_phrase
+        body_lines = [label, waiting_phrase]
+    else:
+        title = "You must message the client" if is_followup else "Customer Has Arrived"
+        body_lines = [label, "Customer is waiting outside."]
+
     publish_user_event(
         event_type="customer_arrival",
         alert_id=f"arrival:{session.id}",
@@ -1101,8 +1264,8 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
             "behavior": "continuous_until_ack",
             "burstCount": 0,
             "forceMaxAlarmVolume": True,
-            "title": "You must message the client" if is_followup else "Customer Has Arrived",
-            "bodyLines": [label, "Customer is waiting outside."],
+            "title": title,
+            "bodyLines": body_lines,
             "ackEndpoint": None if is_followup else f"/api/arrival/admin/sessions/{session.id}/acknowledge",
             "alertMode": "require_message" if is_followup else "ack_or_message",
             "allowAck": not is_followup,
@@ -1281,11 +1444,12 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 "remainingCount": remaining_count,
             })
         else:
+            now_dispatch = datetime.utcnow()
             is_followup = bool(session.followup_alert_active)
             if (
                 session.status != "active"
                 or (session.acknowledged_at is not None and not is_followup)
-                or session.expires_at <= datetime.utcnow()
+                or session.expires_at <= now_dispatch
             ):
                 return
             emit_arrival_alarm_event(db, session)
@@ -1294,15 +1458,54 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                 if session.thread_id
                 else f"/arrivals?session={session.id}"
             )
-            payload = json.dumps({
-                "type": "customer-arrival",
-                "title": "You must message the client" if is_followup else "Customer has arrived",
-                "body": "A customer is waiting. Tap to open the conversation.",
-                "url": destination,
-                "tag": f"arrival-{session.id}",
-                "sessionId": session.id,
-                "threadId": session.thread_id,
-            })
+            booking = _arrival_booking(db, session.booking_id)
+            client_name, _, _ = _parse_summary_parts(booking.summary if booking else "Appointment")
+            is_deferred = bool(
+                session.deferred_loud_alert_at is not None and session.deferred_loud_alert_at > now_dispatch
+            )
+            waited_seconds = (
+                (now_dispatch - session.activated_at).total_seconds()
+                if session.activated_at is not None
+                else 0.0
+            )
+            waited_minutes = max(1, int(round(waited_seconds / 60.0))) if waited_seconds >= 60.0 else 0
+
+            if is_deferred:
+                remaining_minutes = max(
+                    1, math.ceil((session.deferred_loud_alert_at - now_dispatch).total_seconds() / 60.0)
+                )
+                unit = "min" if remaining_minutes == 1 else "mins"
+                payload = json.dumps({
+                    "type": "customer-arrival-deferred",
+                    "title": "Next Client Arrived (Waiting)",
+                    "body": f"{client_name} is waiting outside (~{remaining_minutes} {unit} until room is free).",
+                    "url": destination,
+                    "tag": f"arrival-deferred-{session.id}",
+                    "sessionId": session.id,
+                    "threadId": session.thread_id,
+                    "deferred": True,
+                })
+            elif waited_minutes > 0:
+                waiting_phrase = redact_phone_numbers(f"{client_name} is here — waiting {waited_minutes} min")
+                payload = json.dumps({
+                    "type": "customer-arrival",
+                    "title": "You must message the client" if is_followup else waiting_phrase,
+                    "body": f"{waiting_phrase}. Tap to open the conversation.",
+                    "url": destination,
+                    "tag": f"arrival-{session.id}",
+                    "sessionId": session.id,
+                    "threadId": session.thread_id,
+                })
+            else:
+                payload = json.dumps({
+                    "type": "customer-arrival",
+                    "title": "You must message the client" if is_followup else "Customer has arrived",
+                    "body": "A customer is waiting. Tap to open the conversation.",
+                    "url": destination,
+                    "tag": f"arrival-{session.id}",
+                    "sessionId": session.id,
+                    "threadId": session.thread_id,
+                })
             notify_fn = _dyn("send_notification", None)
             if notify_fn is None:
                 try:
@@ -1318,7 +1521,6 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
             else:
                 build_notification_url = _dyn("build_notification_url", None)
             if callable(notify_fn):
-                booking = _arrival_booking(db, session.booking_id)
                 label = (booking.summary if booking else "Customer")[:160]
                 line_label = "SMS"
                 click_url = (
@@ -1327,19 +1529,49 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                     else build_notification_url("/arrivals") if callable(build_notification_url)
                     else destination
                 )
-                notify_fn(
-                    notification_type="customer_arrival",
-                    title="You must message the client" if is_followup else "Customer Arrived",
-                    message=f"{label}\n{line_label} · Customer is waiting.",
-                    click_url=click_url,
-                    priority=5,
-                    dedupe_key=(
-                        f"customer-arrival-followup:{session.id}:{session.alert_count or 1}"
-                        if is_followup
-                        else f"customer-arrival:{session.id}"
-                    ),
-                    metadata={"arrival_session_id": session.id},
-                )
+                if is_deferred:
+                    remaining_minutes = max(
+                        1, math.ceil((session.deferred_loud_alert_at - now_dispatch).total_seconds() / 60.0)
+                    )
+                    unit = "min" if remaining_minutes == 1 else "mins"
+                    notify_fn(
+                        notification_type="customer_arrival_deferred",
+                        title="Next Client Arrived (Waiting)",
+                        message=f"{label}\n{line_label} · Waiting outside (~{remaining_minutes} {unit} remaining).",
+                        click_url=click_url,
+                        priority=3,
+                        dedupe_key=f"customer-arrival-deferred:{session.id}",
+                        metadata={"arrival_session_id": session.id, "deferred": True},
+                    )
+                elif waited_minutes > 0:
+                    waiting_phrase = redact_phone_numbers(f"{client_name} is here — waiting {waited_minutes} min")
+                    notify_fn(
+                        notification_type="customer_arrival",
+                        title="You must message the client" if is_followup else waiting_phrase,
+                        message=f"{label}\n{line_label} · {waiting_phrase}.",
+                        click_url=click_url,
+                        priority=5,
+                        dedupe_key=(
+                            f"customer-arrival-followup:{session.id}:{session.alert_count or 1}"
+                            if is_followup
+                            else f"customer-arrival:{session.id}"
+                        ),
+                        metadata={"arrival_session_id": session.id},
+                    )
+                else:
+                    notify_fn(
+                        notification_type="customer_arrival",
+                        title="You must message the client" if is_followup else "Customer Arrived",
+                        message=f"{label}\n{line_label} · Customer is waiting.",
+                        click_url=click_url,
+                        priority=5,
+                        dedupe_key=(
+                            f"customer-arrival-followup:{session.id}:{session.alert_count or 1}"
+                            if is_followup
+                            else f"customer-arrival:{session.id}"
+                        ),
+                        metadata={"arrival_session_id": session.id},
+                    )
 
         if not _push_configured() or wp is None:
             return
@@ -1403,6 +1635,7 @@ def process_due_arrival_alerts() -> int:
             ArrivalSession.status == "active",
             ArrivalSession.activated_at.isnot(None),
             ArrivalSession.acknowledged_at.is_(None),
+            ArrivalSession.deferred_loud_alert_at.is_(None),
             ArrivalSession.expires_at > now,
             or_(
                 ArrivalSession.thread_id.is_(None),
@@ -1414,6 +1647,43 @@ def process_due_arrival_alerts() -> int:
         for legacy_session in legacy_active_sessions:
             _prepare_active_arrival_session(db, legacy_session, now)
         db.commit()
+
+        deferred_due_ids = [
+            row.id
+            for row in db.query(ArrivalSession.id)
+            .filter(
+                ArrivalSession.status == "active",
+                ArrivalSession.acknowledged_at.is_(None),
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at <= now,
+                ArrivalSession.expires_at > now,
+            )
+            .order_by(ArrivalSession.deferred_loud_alert_at.asc())
+            .limit(100)
+            .all()
+        ]
+        for session_id in deferred_due_ids:
+            claim_time = datetime.utcnow()
+            promoted = db.query(ArrivalSession).filter(
+                ArrivalSession.id == session_id,
+                ArrivalSession.status == "active",
+                ArrivalSession.acknowledged_at.is_(None),
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at <= claim_time,
+                ArrivalSession.expires_at > claim_time,
+            ).update({
+                ArrivalSession.deferred_loud_alert_at: None,
+                ArrivalSession.last_alert_at: claim_time,
+                ArrivalSession.next_alert_at: claim_time + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS),
+                ArrivalSession.alert_count: ArrivalSession.alert_count + 1,
+                ArrivalSession.last_activity_at: claim_time,
+            }, synchronize_session=False)
+            db.commit()
+            if promoted != 1:
+                continue
+            send_push_fn = _dyn("send_arrival_push_notifications", send_arrival_push_notifications)
+            send_push_fn(session_id)
+            dispatched += 1
 
         due_rows = (
             db.query(
@@ -1867,7 +2137,7 @@ def handle_inbound_sms_arrival_tunnel(
                 in_window_session.status = "active"
                 in_window_session.activated_at = now
                 one_hour_cap = now + timedelta(hours=1)
-                in_window_session.expires_at = (
+                capped_expires_at = (
                     min(in_window_session.expires_at, one_hour_cap)
                     if in_window_session.expires_at
                     else one_hour_cap
@@ -1877,8 +2147,21 @@ def handle_inbound_sms_arrival_tunnel(
                 in_window_session.followup_reason = None
                 in_window_session.followup_alert_active = False
                 in_window_session.last_alert_at = now
-                in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
-                in_window_session.alert_count = (in_window_session.alert_count or 0) + 1
+                in_room = find_in_room_arrival_session(db, exclude_session_id=in_window_session.id, now_utc=now)
+                if in_room is not None:
+                    _, room_end, remaining_minutes = in_room
+                    wait_msg = build_busy_wait_message(remaining_minutes)
+                    in_window_session.expires_at = max(capped_expires_at, room_end + timedelta(minutes=30))
+                    in_window_session.deferred_loud_alert_at = room_end
+                    in_window_session.next_alert_at = None
+                    in_window_session.alert_count = 1
+                    result["deferred_wait_message"] = wait_msg
+                else:
+                    in_window_session.expires_at = capped_expires_at
+                    in_window_session.deferred_loud_alert_at = None
+                    in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
+                    in_window_session.alert_count = (in_window_session.alert_count or 0) + 1
+                    wait_msg = None
                 _record_arrival_link_thread_event(db, in_window_session, now)
                 db.add(ArrivalChatMessage(
                     id=str(uuid.uuid4()),
@@ -1887,12 +2170,26 @@ def handle_inbound_sms_arrival_tunnel(
                     text="Customer has arrived via SMS.",
                     created_at=now,
                 ))
+                if wait_msg:
+                    db.add(ArrivalChatMessage(
+                        id=str(uuid.uuid4()),
+                        session_id=in_window_session.id,
+                        sender="provider",
+                        text=wait_msg,
+                        created_at=now,
+                    ))
             elif in_window_session.acknowledged_at is not None:
                 in_window_session.acknowledged_at = None
                 in_window_session.followup_alert_at = None
                 in_window_session.followup_reason = None
                 in_window_session.followup_alert_active = False
-                in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
+                if (
+                    in_window_session.deferred_loud_alert_at is not None
+                    and in_window_session.deferred_loud_alert_at > now
+                ):
+                    in_window_session.next_alert_at = None
+                else:
+                    in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
 
             chat_msg = ArrivalChatMessage(
                 id=str(uuid.uuid4()),
@@ -1994,6 +2291,9 @@ __all__ = [
     "arrival_alert_worker",
     "send_arrival_push_notifications",
     "send_arrival_clear_notifications",
+    "find_in_room_arrival_session",
+    "build_busy_wait_message",
+    "send_deferred_arrival_wait_sms",
     "normalize_simulator_customer_phone",
     "ARRIVAL_INTERROGATIVE_LEAD_RE",
     "ARRIVAL_NEGATIVE_PATTERNS",

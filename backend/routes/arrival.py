@@ -65,6 +65,7 @@ try:
         _record_arrival_link_thread_event,
         _require_arrival_client,
         _resolve_booking_show_duration,
+        build_busy_wait_message,
         close_open_calls_for_session,
         compute_arrival_window_info,
         emit_arrival_alarm_event,
@@ -75,6 +76,7 @@ try:
         ensure_session_for_booking,
         expire_arrival_sessions_if_due,
         expire_stale_arrival_calls,
+        find_in_room_arrival_session,
         format_hobart_iso,
         get_active_arrival_call,
         hobart_naive_to_utc_naive,
@@ -82,6 +84,7 @@ try:
         sanitized_client_booking_view,
         send_arrival_clear_notifications,
         send_arrival_push_notifications,
+        send_deferred_arrival_wait_sms,
         serialize_arrival_call,
     )
     from backend.services.booking_service import (
@@ -167,6 +170,7 @@ except ImportError:
         _record_arrival_link_thread_event,
         _require_arrival_client,
         _resolve_booking_show_duration,
+        build_busy_wait_message,
         close_open_calls_for_session,
         compute_arrival_window_info,
         emit_arrival_alarm_event,
@@ -177,6 +181,7 @@ except ImportError:
         ensure_session_for_booking,
         expire_arrival_sessions_if_due,
         expire_stale_arrival_calls,
+        find_in_room_arrival_session,
         format_hobart_iso,
         get_active_arrival_call,
         hobart_naive_to_utc_naive,
@@ -184,6 +189,7 @@ except ImportError:
         sanitized_client_booking_view,
         send_arrival_clear_notifications,
         send_arrival_push_notifications,
+        send_deferred_arrival_wait_sms,
         serialize_arrival_call,
     )
     from services.booking_service import (
@@ -409,13 +415,24 @@ def activate_arrival(
         )
 
     token_hash = _hash_arrival_token(payload.inviteToken)
-    next_alert_at = now + timedelta(seconds=60)
     one_hour_cap = now + timedelta(hours=1)
     capped_expires_at = (
         min(candidate.expires_at, one_hour_cap)
         if candidate.expires_at
         else one_hour_cap
     )
+    in_room = find_in_room_arrival_session(db, exclude_session_id=candidate.id, now_utc=now)
+    if in_room is not None:
+        _, room_end, remaining_minutes = in_room
+        deferred_loud_alert_at = room_end
+        next_alert_at = None
+        capped_expires_at = max(capped_expires_at, room_end + timedelta(minutes=30))
+        wait_msg: Optional[str] = build_busy_wait_message(remaining_minutes)
+    else:
+        deferred_loud_alert_at = None
+        next_alert_at = now + timedelta(seconds=60)
+        wait_msg = None
+
     updated = db.query(ArrivalSession).filter(
         ArrivalSession.id == candidate.id,
         ArrivalSession.status == "invited",
@@ -430,6 +447,7 @@ def activate_arrival(
         ArrivalSession.acknowledged_at: None,
         ArrivalSession.last_alert_at: now,
         ArrivalSession.next_alert_at: next_alert_at,
+        ArrivalSession.deferred_loud_alert_at: deferred_loud_alert_at,
         ArrivalSession.followup_alert_at: None,
         ArrivalSession.followup_reason: None,
         ArrivalSession.followup_alert_active: False,
@@ -463,19 +481,19 @@ def activate_arrival(
         text="Customer has arrived.",
         created_at=now,
     ))
-    cfg = load_user_app_config()
-    welcome_msg = (cfg.get("arrivalWelcomeMessage") or "").strip()
-    if cfg.get("arrivalChatEnabled", True) and welcome_msg:
+    if wait_msg:
         db.add(ArrivalChatMessage(
             id=str(uuid.uuid4()),
             session_id=session.id,
             sender="provider",
-            text=welcome_msg,
+            text=wait_msg,
             created_at=now,
         ))
     db.commit()
     session = db.query(ArrivalSession).filter(ArrivalSession.id == candidate.id).one()
     background_tasks.add_task(send_arrival_push_notifications, session.id)
+    if wait_msg:
+        background_tasks.add_task(send_deferred_arrival_wait_sms, session.id, wait_msg)
     return {
         "alreadyActivated": False,
         "clientToken": payload.inviteToken,
@@ -1375,6 +1393,7 @@ def acknowledge_admin_arrival_session(
 
             session.acknowledged_at = now
             session.next_alert_at = None
+            session.deferred_loud_alert_at = None
             session.followup_alert_at = now + timedelta(minutes=2)
             session.followup_reason = "no_reply_after_ack"
             session.followup_alert_active = False
@@ -1543,6 +1562,7 @@ def send_admin_arrival_message(
                 and not session.booking_end_alarm_acked_at
             ):
                 session.booking_end_alarm_at = now + timedelta(minutes=max(1, duration_mins - 5))
+        session.deferred_loud_alert_at = None
         if session.acknowledged_at is None:
             session.acknowledged_at = now
             session.next_alert_at = None
@@ -1590,24 +1610,74 @@ def send_admin_arrival_message(
 
 
 @router.post("/api/arrival/admin/sessions/{session_id}/close")
-def close_arrival_session(session_id: str, request: Request, db: Session = Depends(get_db)):
+def close_arrival_session(
+    session_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     viewer = _viewer_role_from_request(request)
     session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival session not found.")
+    now = datetime.utcnow()
+    has_active_room_timer = False
+    if session.status == "expired" and session.room_details_sent_at is not None and session.closed_at is None:
+        booking = _arrival_booking(db, session.booking_id)
+        duration_mins = (
+            max(1, int((booking.end_time - booking.start_time).total_seconds() // 60))
+            if booking and booking.start_time and booking.end_time and booking.end_time > booking.start_time
+            else 60
+        )
+        has_active_room_timer = (session.room_details_sent_at + timedelta(minutes=duration_mins)) > now
+
     closed_call_ids: List[str] = []
-    if session.status not in {"closed", "expired"}:
-        now = datetime.utcnow()
+    promoted_ids: List[str] = []
+    had_voice_guard = False
+    if session.status not in {"closed", "expired"} or has_active_room_timer:
         session.status = "closed"
         session.closed_at = now
         session.next_alert_at = None
+        session.deferred_loud_alert_at = None
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
+        had_voice_guard = bool(session.voice_guard_until and session.voice_guard_until > now)
+        session.voice_guard_until = None
         session.last_activity_at = now
         closed_call_ids = close_open_calls_for_session(db, session.id, now_utc=now)
+        db.flush()
+
+        if find_in_room_arrival_session(db, exclude_session_id=session.id, now_utc=now) is None:
+            waiting_sessions = (
+                db.query(ArrivalSession)
+                .filter(
+                    ArrivalSession.id != session.id,
+                    ArrivalSession.status == "active",
+                    ArrivalSession.acknowledged_at.is_(None),
+                    ArrivalSession.deferred_loud_alert_at.isnot(None),
+                    ArrivalSession.expires_at > now,
+                )
+                .order_by(ArrivalSession.activated_at.asc())
+                .all()
+            )
+            for waiting in waiting_sessions:
+                waiting.deferred_loud_alert_at = None
+                waiting.last_alert_at = now
+                waiting.next_alert_at = now + timedelta(seconds=60)
+                waiting.alert_count = (waiting.alert_count or 0) + 1
+                waiting.last_activity_at = now
+                promoted_ids.append(waiting.id)
+
         db.commit()
         emit_arrival_silence_event(session.id, session.booking_id)
+        if had_voice_guard:
+            publish_user_event(
+                event_type="config_updated",
+                payload=get_active_voice_guard_state(db, now=now),
+            )
+        for pid in promoted_ids:
+            background_tasks.add_task(send_arrival_push_notifications, pid)
         for cid in closed_call_ids:
             publish_user_event(
                 event_type="call_ended",

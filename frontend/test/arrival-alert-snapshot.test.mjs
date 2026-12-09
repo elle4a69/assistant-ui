@@ -115,3 +115,139 @@ test('processArrivalSessionSnapshot triggers for user sessions without threadId 
   const cleared = { ...followup, followupAlertActive: false, followupReason: null };
   assert.deepEqual(alarm.mergeArrivalAlertQueue(queued, [cleared], []), []);
 });
+
+test('deferred arrival triggers brief chime + vibration (not loud siren) and transitions to loud alert when cleared', async () => {
+  const createdOscillators = [];
+  const vibrateCalls = [];
+  const originalWindow = globalThis.window;
+  const originalNavigator = globalThis.navigator;
+
+  class FakeAudioContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    async resume() {
+      this.state = 'running';
+    }
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+        disconnect() {},
+      };
+    }
+    createOscillator() {
+      const osc = {
+        type: 'sine',
+        detune: { value: 0 },
+        frequency: {
+          value: 0,
+          setValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        startedAt: null,
+        stoppedAt: null,
+        connect() {},
+        disconnect() {},
+        start(t) { this.startedAt = t; },
+        stop(t) { this.stoppedAt = t; },
+      };
+      createdOscillators.push(osc);
+      return osc;
+    }
+  }
+
+  globalThis.window = {
+    AudioContext: FakeAudioContext,
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      vibrate(pattern) {
+        vibrateCalls.push(pattern);
+        return true;
+      },
+    },
+  });
+
+  try {
+    const alarm = await loadAlarmModule();
+    const nowMs = Date.parse('2026-08-24T02:00:00Z');
+    const deferredUntil = '2026-08-24T02:15:00Z';
+    const deferredSession = arrival({
+      id: 'client-b-deferred',
+      activatedAt: '2026-08-24T02:00:00Z',
+      lastAlertAt: '2026-08-24T02:00:00Z',
+      deferredLoudAlertAt: deferredUntil,
+    });
+
+    assert.equal(alarm.isSessionDeferredNow(deferredSession, nowMs), true);
+    assert.equal(alarm.isSessionDeferredNow({ deferredLoudAlertAt: null }, nowMs), false);
+    assert.equal(alarm.isSessionDeferredNow({ deferredLoudAlertAt: '2026-08-24T01:59:00Z' }, nowMs), false);
+
+    // 1. Deferred session triggers brief 2-tone sine chime + vibrate, NOT loud siren, and stays out of loud queue
+    const dueWhileDeferred = alarm.processArrivalSessionSnapshot([deferredSession], nowMs);
+    assert.deepEqual(dueWhileDeferred, []);
+    assert.deepEqual(
+      alarm.mergeArrivalAlertQueue([], [deferredSession], [deferredSession], nowMs),
+      [],
+    );
+
+    const storedSnapshot = JSON.parse(
+      globalThis.localStorage.getItem('assistant-ui-arrival-session-alarm-snapshot'),
+    );
+    assert.equal(storedSnapshot['client-b-deferred'], `2026-08-24T02:00:00Z|deferred|${deferredUntil}`);
+    assert.deepEqual(vibrateCalls, [[200, 100, 200]]);
+    assert.equal(createdOscillators.length, 2);
+    assert.ok(createdOscillators.every((osc) => osc.type === 'sine'));
+    assert.ok(createdOscillators.every((osc) => osc.stoppedAt <= 0.8));
+
+    // Polling again while still deferred does not replay the chime
+    createdOscillators.length = 0;
+    vibrateCalls.length = 0;
+    assert.deepEqual(alarm.processArrivalSessionSnapshot([deferredSession], nowMs + 5_000), []);
+    assert.equal(createdOscillators.length, 0);
+    assert.equal(vibrateCalls.length, 0);
+
+    // 2. When deferredLoudAlertAt clears to null, snapshot key transitions and triggers loud siren + loud modal queue
+    const releasedSession = { ...deferredSession, deferredLoudAlertAt: null };
+    const dueAfterRelease = alarm.processArrivalSessionSnapshot([releasedSession], nowMs + 10_000);
+    assert.equal(dueAfterRelease.length, 1);
+    assert.equal(dueAfterRelease[0].id, 'client-b-deferred');
+    assert.equal(dueAfterRelease[0].deferredLoudAlertAt, null);
+
+    const releasedSnapshot = JSON.parse(
+      globalThis.localStorage.getItem('assistant-ui-arrival-session-alarm-snapshot'),
+    );
+    assert.equal(releasedSnapshot['client-b-deferred'], '2026-08-24T02:00:00Z');
+    assert.equal(createdOscillators.length, 2);
+    assert.ok(createdOscillators.every((osc) => osc.type === 'sawtooth'));
+
+    const loudQueue = alarm.mergeArrivalAlertQueue([], [releasedSession], dueAfterRelease, nowMs + 10_000);
+    assert.deepEqual(loudQueue.map((item) => item.id), ['client-b-deferred']);
+
+    alarm.stopIncomingAlarm();
+  } finally {
+    if (originalWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    if (originalNavigator === undefined) {
+      delete globalThis.navigator;
+    } else {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: originalNavigator,
+      });
+    }
+  }
+});

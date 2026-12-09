@@ -312,6 +312,50 @@ export async function playAirRaidSiren(volume?: number, durationMs = 6500) {
   }, durationMs + 200);
 }
 
+export function isSessionDeferredNow(
+  session: Pick<ArrivalSession, 'deferredLoudAlertAt'> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!session?.deferredLoudAlertAt) return false;
+  const deferredUntilMs = Date.parse(session.deferredLoudAlertAt);
+  return Number.isFinite(deferredUntilMs) && deferredUntilMs > nowMs;
+}
+
+export async function playDeferredArrivalChime(volume?: number): Promise<void> {
+  if (typeof navigator !== 'undefined') {
+    navigator.vibrate?.([200, 100, 200]);
+  }
+  const context = getAudioContext();
+  if (context.state === 'suspended') await context.resume();
+
+  const selectedVolume = volume ?? getIncomingAlarmSettings().volume;
+  const level = Math.min(1, Math.max(0, selectedVolume / 100));
+  if (level === 0) return;
+
+  const now = context.currentTime;
+  const peakGain = Math.max(0.0001, level * 0.16);
+  const notes: Array<{ frequency: number; startOffset: number; duration: number }> = [
+    { frequency: 587.33, startOffset: 0, duration: 0.3 },
+    { frequency: 880, startOffset: 0.28, duration: 0.42 },
+  ];
+
+  notes.forEach(({ frequency, startOffset, duration }) => {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const start = now + startOffset;
+    const end = start + duration;
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(frequency, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peakGain, start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(end + 0.02);
+  });
+}
+
 export async function playBookingAlarm(durationMs = 30000) {
   stopIncomingAlarm();
   const context = getAudioContext();
@@ -553,7 +597,10 @@ function toCustomerArrivalAlert(session: ArrivalSession): CustomerArrivalAlert {
   };
 }
 
-export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): CustomerArrivalAlert[] {
+export function processArrivalSessionSnapshot(
+  sessions: ArrivalSession[],
+  nowMs: number = Date.now(),
+): CustomerArrivalAlert[] {
   const snapshot: Record<string, string> = {};
   const pending = sessions.filter((session) => (
     session.status === 'active'
@@ -562,9 +609,12 @@ export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): Custo
   ));
   pending.forEach((session) => {
     const alertTimestamp = session.lastAlertAt || session.activatedAt || '';
-    snapshot[session.id] = session.followupAlertActive
-      ? `${alertTimestamp}|followup|${session.followupAlertAt || ''}`
-      : alertTimestamp;
+    const isDeferred = isSessionDeferredNow(session, nowMs);
+    snapshot[session.id] = isDeferred
+      ? `${alertTimestamp}|deferred|${session.deferredLoudAlertAt}`
+      : session.followupAlertActive
+        ? `${alertTimestamp}|followup|${session.followupAlertAt || ''}`
+        : alertTimestamp;
   });
 
   let previous: Record<string, string> | null = null;
@@ -575,24 +625,33 @@ export function processArrivalSessionSnapshot(sessions: ArrivalSession[]): Custo
     previous = null;
   }
   localStorage.setItem(ARRIVAL_SESSION_SNAPSHOT_KEY, JSON.stringify(snapshot));
-  const dueAlerts = pending
+  const allDue = pending
     .filter((session) => (
       Boolean(snapshot[session.id])
       && previous?.[session.id] !== snapshot[session.id]
     ))
     .map(toCustomerArrivalAlert);
-  if (dueAlerts.length === 0) return [];
+  if (allDue.length === 0) return [];
+
+  const deferredDue = allDue.filter((session) => isSessionDeferredNow(session, nowMs));
+  const loudDue = allDue.filter((session) => !isSessionDeferredNow(session, nowMs));
 
   if (getArrivalSoundEnabled()) {
-    if (dueAlerts.some((session) => Boolean(session.followupAlertActive))) {
-      startContinuousArrivalSiren();
-    } else {
-      void playAirRaidSiren().catch((error) => {
-        console.warn('Arrival notification sound was blocked by the browser:', error);
+    if (loudDue.length > 0) {
+      if (loudDue.some((session) => Boolean(session.followupAlertActive))) {
+        startContinuousArrivalSiren();
+      } else {
+        void playAirRaidSiren().catch((error) => {
+          console.warn('Arrival notification sound was blocked by the browser:', error);
+        });
+      }
+    } else if (deferredDue.length > 0) {
+      void playDeferredArrivalChime().catch((error) => {
+        console.warn('Deferred arrival chime was blocked by the browser:', error);
       });
     }
   }
-  return dueAlerts.sort((left, right) => (
+  return loudDue.sort((left, right) => (
     Date.parse(right.lastAlertAt || right.activatedAt || '')
     - Date.parse(left.lastAlertAt || left.activatedAt || '')
   ));
@@ -602,12 +661,14 @@ export function mergeArrivalAlertQueue(
   current: CustomerArrivalAlert[],
   sessions: ArrivalSession[],
   dueArrivals: CustomerArrivalAlert[],
+  nowMs: number = Date.now(),
 ): CustomerArrivalAlert[] {
   const pendingById = new Map(
     sessions
       .filter((session) => (
         session.status === 'active'
         && (!session.acknowledgedAt || Boolean(session.followupAlertActive))
+        && !isSessionDeferredNow(session, nowMs)
       ))
       .map((session) => [session.id, toCustomerArrivalAlert(session)]),
   );
@@ -617,6 +678,7 @@ export function mergeArrivalAlertQueue(
   });
   const queuedIds = new Set(next.map((session) => session.id));
   dueArrivals.forEach((session) => {
+    if (isSessionDeferredNow(session, nowMs)) return;
     const normalized = toCustomerArrivalAlert(session);
     if (!queuedIds.has(normalized.id)) {
       next.push(normalized);

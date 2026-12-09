@@ -190,7 +190,7 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     assert "customerPhone" not in emp_item["booking"]
     assert "threadId" not in emp_item
 
-    # Immediate check-in succeeds and inserts welcome message once
+    # Immediate check-in succeeds without posting an automatic provider welcome message
     act_now = public_client.post("/api/arrival/activate", json={"inviteToken": token})
     assert act_now.status_code == 200
     act_json = act_now.json()
@@ -200,14 +200,13 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     system_msgs = [m for m in msgs if m["sender"] == "system"]
     assert len(system_msgs) == 1
     assert system_msgs[0]["text"] == "Customer has arrived."
-    assert len(provider_msgs) == 1
-    assert provider_msgs[0]["text"] == "Welcome! Head to the lobby and I will buzz you in."
+    assert len(provider_msgs) == 0
 
-    # Idempotent re-activation does not duplicate welcome message
+    # Idempotent re-activation also does not insert any automatic provider message
     act_again = public_client.post("/api/arrival/activate", json={"inviteToken": token})
     assert act_again.status_code == 200
     assert act_again.json()["alreadyActivated"] is True
-    assert len([m for m in act_again.json()["session"]["messages"] if m["sender"] == "provider"]) == 1
+    assert len([m for m in act_again.json()["session"]["messages"] if m["sender"] == "provider"]) == 0
 
 
 def test_reschedule_exact_interval_subtraction_fail_closed_google_and_reminder_reset(phase2_env, monkeypatch):

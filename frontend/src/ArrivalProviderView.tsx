@@ -42,6 +42,7 @@ import {
 } from './api';
 import {
   dismissArrivalPushNotification,
+  isSessionDeferredNow,
   stopBookingEndRingtone,
   stopIncomingAlarm,
 } from './incomingMessageAlarm';
@@ -624,6 +625,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             const titleText = isUser
               ? `${parts.clientName} · ${parts.serviceName}`
               : item.booking.summary;
+            const isDeferred = item.status === 'active' && !item.acknowledgedAt && isSessionDeferredNow(item, nowMs);
+            const waitedMinutes =
+              item.status === 'active' && !item.acknowledgedAt && item.activatedAt
+                ? Math.floor((nowMs - Date.parse(item.activatedAt)) / 60_000)
+                : 0;
             return (
               <button
                 key={item.id}
@@ -637,18 +643,27 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                   <span className="truncate text-sm font-black">{titleText}</span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      item.status === 'active' && !item.acknowledgedAt
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : item.status === 'invited'
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-slate-100 text-slate-500'
+                      isDeferred
+                        ? 'bg-amber-100 text-amber-800'
+                        : item.status === 'active' && !item.acknowledgedAt
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : item.status === 'invited'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-slate-100 text-slate-500'
                     }`}
                   >
-                    {item.status === 'active'
-                      ? (item.acknowledgedAt ? 'ACKNOWLEDGED' : 'ARRIVED')
-                      : item.status.toUpperCase()}
+                    {isDeferred
+                      ? 'WAITING (IN-ROOM DEFERRED)'
+                      : item.status === 'active'
+                        ? (item.acknowledgedAt ? 'ACKNOWLEDGED' : 'ARRIVED')
+                        : item.status.toUpperCase()}
                   </span>
                 </div>
+                {Number.isFinite(waitedMinutes) && waitedMinutes >= 1 && (
+                  <p className="mt-1 text-[11px] font-bold text-amber-700">
+                    Waiting {waitedMinutes} min
+                  </p>
+                )}
                 <p className="mt-1 truncate text-xs text-slate-500">
                   {isUser
                     ? formatBusinessDateTime(item.booking.startTime) || 'Scheduled appointment'
@@ -691,6 +706,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               durationMinutes !== null ? `${durationMinutes}m` : '',
             ].filter(Boolean);
             const needsAck = Boolean(selected.activatedAt && !selected.acknowledgedAt && selected.status === 'active');
+            const selectedIsDeferred = needsAck && isSessionDeferredNow(selected, nowMs);
+            const selectedWaitedMinutes =
+              needsAck && selected.activatedAt
+                ? Math.floor((nowMs - Date.parse(selected.activatedAt)) / 60_000)
+                : 0;
             const expiryLabel = formatArrivalExpiryLabel(selected, nowMs);
 
             return (
@@ -715,6 +735,26 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                         <p className="mt-0.5 truncate text-xs font-semibold text-slate-600">
                           {metaParts.join(' · ')}
                         </p>
+                      )}
+                      {(selectedIsDeferred || (Number.isFinite(selectedWaitedMinutes) && selectedWaitedMinutes >= 1)) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          {selectedIsDeferred && (
+                            <span
+                              data-testid="arrival-session-deferred-badge"
+                              className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-800"
+                            >
+                              WAITING (IN-ROOM DEFERRED)
+                            </span>
+                          )}
+                          {Number.isFinite(selectedWaitedMinutes) && selectedWaitedMinutes >= 1 && (
+                            <span
+                              data-testid="arrival-session-waited-badge"
+                              className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                            >
+                              Waiting {selectedWaitedMinutes} min
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">

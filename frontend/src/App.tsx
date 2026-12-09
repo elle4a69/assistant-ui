@@ -24,6 +24,7 @@ import {
   listThreads,
   loginAdmin,
   logoutAdmin,
+  parseBookingSummaryParts,
   redactPhoneText,
   saveVoiceTriggerSettings,
   type AppointmentAssistantAlert,
@@ -34,6 +35,7 @@ import {
 } from './api'
 import {
   dismissArrivalPushNotification,
+  isSessionDeferredNow,
   mergeArrivalAlertQueue,
   playBookingAlarm,
   processArrivalSessionSnapshot,
@@ -148,6 +150,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [newBookingAlert, setNewBookingAlert] = useState<CalendarBooking | null>(null);
   const [rescheduledBookingAlert, setRescheduledBookingAlert] = useState<CalendarBooking | null>(null);
   const [customerArrivalAlerts, setCustomerArrivalAlerts] = useState<CustomerArrivalAlert[]>([]);
+  const [deferredArrivalSessions, setDeferredArrivalSessions] = useState<ArrivalSession[]>([]);
+  const [dismissedDeferredIds, setDismissedDeferredIds] = useState<string[]>([]);
+  const [arrivalNowMs, setArrivalNowMs] = useState<number>(() => Date.now());
   const [acknowledgingArrivalAlert, setAcknowledgingArrivalAlert] = useState(false);
   const hadFollowupAlertRef = useRef(false);
   const [bookingEndWarnings, setBookingEndWarnings] = useState<ArrivalSession[]>([]);
@@ -301,10 +306,20 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             listBookings(),
           ]);
           void pollAssistantAlerts();
-          const dueArrivals = processArrivalSessionSnapshot(arrivalSessions);
+          const nowMs = Date.now();
+          setArrivalNowMs(nowMs);
+          const dueArrivals = processArrivalSessionSnapshot(arrivalSessions, nowMs);
           setCustomerArrivalAlerts(current => (
-            mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals)
+            mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals, nowMs)
           ));
+          setDeferredArrivalSessions(
+            arrivalSessions.filter(
+              s => s.status === 'active'
+                && Boolean(s.activatedAt)
+                && !s.acknowledgedAt
+                && isSessionDeferredNow(s, nowMs),
+            ),
+          );
           setBookingEndWarnings(
             arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
           );
@@ -335,10 +350,20 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         ]);
         void pollAssistantAlerts();
         processArrivalThreadSnapshot(threads);
-        const dueArrivals = processArrivalSessionSnapshot(arrivalSessions);
+        const nowMs = Date.now();
+        setArrivalNowMs(nowMs);
+        const dueArrivals = processArrivalSessionSnapshot(arrivalSessions, nowMs);
         setCustomerArrivalAlerts(current => (
-          mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals)
+          mergeArrivalAlertQueue(current, arrivalSessions, dueArrivals, nowMs)
         ));
+        setDeferredArrivalSessions(
+          arrivalSessions.filter(
+            s => s.status === 'active'
+              && Boolean(s.activatedAt)
+              && !s.acknowledgedAt
+              && isSessionDeferredNow(s, nowMs),
+          ),
+        );
         setBookingEndWarnings(
           arrivalSessions.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
         );
@@ -489,6 +514,12 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   };
 
   useEffect(() => {
+    if (customerArrivalAlerts.length === 0 && deferredArrivalSessions.length === 0) return;
+    const timer = window.setInterval(() => setArrivalNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [customerArrivalAlerts.length, deferredArrivalSessions.length]);
+
+  useEffect(() => {
     const hasFollowupAlert = customerArrivalAlerts.some(item => Boolean(item.followupAlertActive));
     if (hasFollowupAlert) {
       hadFollowupAlertRef.current = true;
@@ -611,12 +642,30 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     }
   };
 
-  const customerArrivalAlert = customerArrivalAlerts[0] || null;
+  const customerArrivalAlert = customerArrivalAlerts.find(item => !isSessionDeferredNow(item, arrivalNowMs)) || null;
+  const customerArrivalWaitedMinutes = customerArrivalAlert?.activatedAt
+    ? Math.floor((arrivalNowMs - Date.parse(customerArrivalAlert.activatedAt)) / 60_000)
+    : 0;
+  const visibleDeferredArrivals = deferredArrivalSessions.filter(
+    session => isSessionDeferredNow(session, arrivalNowMs) && !dismissedDeferredIds.includes(session.id),
+  );
   const showCustomerArrivalModal = Boolean(
     customerArrivalAlert
       && !isStandalone
       && !(customerArrivalAlert.followupAlertActive && view === 'arrivals'),
   );
+
+  const openDeferredArrival = (sessionId: string) => {
+    const targetUrl = `/arrivals?session=${encodeURIComponent(sessionId)}`;
+    setSelectedThreadId(null);
+    setView('arrivals');
+    window.history.pushState(null, '', targetUrl);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  };
+
+  const dismissDeferredArrivalBanner = (sessionId: string) => {
+    setDismissedDeferredIds(current => (current.includes(sessionId) ? current : [...current, sessionId]));
+  };
 
   const acknowledgeArrivalAlert = async () => {
     const arrival = customerArrivalAlert;
@@ -1237,6 +1286,62 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         </div>
       )}
 
+      {!isStandalone && visibleDeferredArrivals.length > 0 && (
+        <div
+          data-testid="deferred-arrival-banner"
+          role="status"
+          aria-live="polite"
+          className="fixed top-3 left-1/2 z-[60] flex w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 flex-col gap-2"
+        >
+          {visibleDeferredArrivals.map((session) => {
+            const { clientName } = parseBookingSummaryParts(
+              session.booking.summary,
+              session.booking.clientName,
+              session.booking.serviceName,
+            );
+            const waitedMinutes = session.activatedAt
+              ? Math.floor((arrivalNowMs - Date.parse(session.activatedAt)) / 60_000)
+              : 0;
+            return (
+              <div
+                key={session.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50/95 px-4 py-2.5 text-amber-950 shadow-lg backdrop-blur-sm"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <DoorOpen className="h-4 w-4 shrink-0 text-amber-700" />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-black sm:text-sm">
+                      {clientName} arrived — waiting while current booking finishes
+                    </p>
+                    {Number.isFinite(waitedMinutes) && waitedMinutes >= 1 && (
+                      <p className="text-[11px] font-bold text-amber-800">
+                        Waiting {waitedMinutes} min
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openDeferredArrival(session.id)}
+                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-black text-white hover:bg-amber-700 cursor-pointer"
+                  >
+                    Open Arrivals
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissDeferredArrivalBanner(session.id)}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {showCustomerArrivalModal && customerArrivalAlert && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="customer-arrival-title">
           <div className={`w-full max-w-sm overflow-hidden rounded-3xl border-4 bg-white text-center shadow-2xl ${customerArrivalAlert.followupAlertActive ? 'border-rose-500' : 'border-emerald-400'}`}>
@@ -1252,6 +1357,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </p>
               {!isUser && customerArrivalAlert.booking.customerPhone && <p className="text-sm text-slate-500">{customerArrivalAlert.booking.customerPhone}</p>}
               <p className="text-xs font-black uppercase tracking-wide text-indigo-600">Tori · SMS</p>
+              {Number.isFinite(customerArrivalWaitedMinutes) && customerArrivalWaitedMinutes >= 1 && (
+                <p
+                  data-testid="customer-arrival-waited-badge"
+                  className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-800"
+                >
+                  Waiting for {customerArrivalWaitedMinutes} min
+                </p>
+              )}
               <p className={`text-sm font-bold ${customerArrivalAlert.followupAlertActive ? 'text-rose-700' : 'text-emerald-700'}`}>
                 {customerArrivalAlert.followupAlertActive
                   ? (customerArrivalAlert.followupReason || 'Please send a message to the waiting client.')

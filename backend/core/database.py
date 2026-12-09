@@ -150,6 +150,7 @@ def ensure_additive_schema(target_engine=None) -> None:
                     ("acknowledged_at", "DATETIME"),
                     ("last_alert_at", "DATETIME"),
                     ("next_alert_at", "DATETIME"),
+                    ("deferred_loud_alert_at", "DATETIME"),
                     ("followup_alert_at", "DATETIME"),
                     ("followup_reason", "VARCHAR(64)"),
                     ("followup_alert_active", "BOOLEAN NOT NULL DEFAULT 0"),
@@ -170,6 +171,10 @@ def ensure_additive_schema(target_engine=None) -> None:
                 conn.exec_driver_sql(
                     "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_voice_guard_until "
                     "ON arrival_sessions (voice_guard_until)"
+                )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_loud_alert_at "
+                    "ON arrival_sessions (deferred_loud_alert_at)"
                 )
                 conn.commit()
             cal_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(calendar_events)").fetchall()}
@@ -332,6 +337,7 @@ def init_db():
                         "acknowledged_at": "DATETIME",
                         "last_alert_at": "DATETIME",
                         "next_alert_at": "DATETIME",
+                        "deferred_loud_alert_at": "DATETIME",
                         "followup_alert_at": "DATETIME",
                         "followup_reason": "VARCHAR(64)",
                         "followup_alert_active": "BOOLEAN NOT NULL DEFAULT 0",
@@ -377,6 +383,10 @@ def init_db():
                     conn.exec_driver_sql(
                         "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_voice_guard_until "
                         "ON arrival_sessions (voice_guard_until)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_loud_alert_at "
+                        "ON arrival_sessions (deferred_loud_alert_at)"
                     )
                     conn.commit()
                 conn.exec_driver_sql("""
