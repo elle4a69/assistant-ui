@@ -625,11 +625,11 @@ def test_expire_arrival_sessions_if_due_prevents_zombie_session_recreation():
         _cleanup(booking_id)
 
 
-def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and_idempotent(
+def test_acknowledge_silences_alarm_sets_2m_followup_without_sending_sms_and_is_idempotent(
     admin_and_public_clients, monkeypatch
 ):
     admin_client, public_client = admin_and_public_clients
-    booking_id = "arrival-ack-sit-tight-test"
+    booking_id = "arrival-ack-no-sms-test"
     _cleanup(booking_id)
     try:
         invite_res = admin_client.post(
@@ -643,54 +643,34 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
         assert act_res.status_code == 200
         sess_id = act_res.json()["session"]["id"]
 
-        # 1. Fail-closed on SMS delivery error: no acknowledged_at, no followup_alert_at, no chat msg
-        monkeypatch.setattr(
-            main.mobilemessage_service,
-            "send_sms",
-            lambda *_a, **_kw: {"status": "error", "error": "gateway offline"},
-        )
-        fail_ack = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
-        assert fail_ack.status_code == 502
-
-        db = SessionLocal()
-        try:
-            sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
-            assert sess.acknowledged_at is None
-            assert sess.followup_alert_at is None
-            assert sess.followup_reason is None
-            assert sess.followup_alert_active is False
-            ack_msgs = (
-                db.query(ArrivalChatMessage)
-                .filter(
-                    ArrivalChatMessage.session_id == sess_id,
-                    ArrivalChatMessage.text == "Sit tight be with you shortly",
-                )
-                .count()
-            )
-            assert ack_msgs == 0
-        finally:
-            db.close()
-
-        # 2. Successful acknowledge sends SMS + chat message + thread Message + sets 2m followup
+        # 1. Acknowledge silences the alarm and sets acknowledgedAt + 2m followup WITHOUT sending SMS or creating chat/thread messages
         sms_calls = []
 
-        def _ok_sms(to_phone, body, **kwargs):
+        def _unexpected_sms(to_phone, body, **kwargs):
             sms_calls.append({"to": to_phone, "body": body, "kwargs": kwargs})
             return {"status": "success", "provider": "android_gateway"}
 
-        monkeypatch.setattr(main.mobilemessage_service, "send_sms", _ok_sms)
+        clear_calls = []
+        monkeypatch.setattr(main.mobilemessage_service, "send_sms", _unexpected_sms)
+        monkeypatch.setattr(
+            "backend.routes.arrival.send_arrival_clear_notifications",
+            lambda sid: clear_calls.append(sid),
+        )
+
         ack_res = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
         assert ack_res.status_code == 200
-        assert ack_res.json()["status"] == "acknowledged"
-        assert len(sms_calls) == 1
-        assert sms_calls[0]["body"] == "Sit tight be with you shortly"
-        assert sms_calls[0]["kwargs"].get("idempotency_key") == f"arrival-ack:{sess_id}"
+        ack_body = ack_res.json()
+        assert ack_body["status"] == "acknowledged"
+        assert ack_body["acknowledgedAt"] is not None
+        assert sms_calls == []
+        assert clear_calls == [sess_id]
 
         db = SessionLocal()
         try:
             sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
             assert sess.acknowledged_at is not None
             assert sess.next_alert_at is None
+            assert sess.deferred_loud_alert_at is None
             assert sess.followup_reason == "no_reply_after_ack"
             assert sess.followup_alert_active is False
             assert sess.followup_alert_at is not None
@@ -703,11 +683,10 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
                 .filter(
                     ArrivalChatMessage.session_id == sess_id,
                     ArrivalChatMessage.sender == "provider",
-                    ArrivalChatMessage.text == "Sit tight be with you shortly",
                 )
                 .all()
             )
-            assert len(provider_msgs) == 1
+            assert provider_msgs == []
 
             mirrored = (
                 db.query(Message)
@@ -717,9 +696,17 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
                 )
                 .all()
             )
-            assert len(mirrored) == 1
-            assert mirrored[0].role == "agent"
-            assert mirrored[0].text == "Sit tight be with you shortly"
+            assert mirrored == []
+
+            ack_events = (
+                db.query(ThreadEvent)
+                .filter(
+                    ThreadEvent.thread_id == sess.thread_id,
+                    ThreadEvent.type == "customer-arrival-acknowledged",
+                )
+                .all()
+            )
+            assert len(ack_events) == 1
         finally:
             db.close()
 
@@ -728,17 +715,14 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
         assert detail["followupAlertActive"] is False
         assert detail["followupAlertAt"] is not None
 
-        # 3. Repeat acknowledge is idempotent: no duplicate SMS and does not reset followup_alert_at
+        # 2. Repeat acknowledge is idempotent: no SMS and does not reset followup_alert_at
         ack_res_2 = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
         assert ack_res_2.status_code == 200
-        assert len(sms_calls) == 1
+        assert sms_calls == []
+        assert clear_calls == [sess_id, sess_id]
 
-        # 4. If followup_alert_active is True, repeat acknowledge must NOT silence or clear
-        clear_calls = []
-        monkeypatch.setattr(
-            "backend.routes.arrival.send_arrival_clear_notifications",
-            lambda sid: clear_calls.append(sid),
-        )
+        # 3. If followup_alert_active is True, repeat acknowledge must NOT silence or clear
+        clear_calls.clear()
         db = SessionLocal()
         try:
             sess = db.query(ArrivalSession).filter(ArrivalSession.id == sess_id).one()
@@ -750,7 +734,7 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
 
         ack_res_3 = admin_client.post(f"/api/arrival/admin/sessions/{sess_id}/acknowledge")
         assert ack_res_3.status_code == 200
-        assert len(sms_calls) == 1
+        assert sms_calls == []
         assert clear_calls == []
     finally:
         _cleanup(booking_id)
