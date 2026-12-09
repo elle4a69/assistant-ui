@@ -151,6 +151,9 @@ def ensure_additive_schema(target_engine=None) -> None:
                     ("last_alert_at", "DATETIME"),
                     ("next_alert_at", "DATETIME"),
                     ("deferred_loud_alert_at", "DATETIME"),
+                    ("deferred_wait_msg_due_at", "DATETIME"),
+                    ("deferred_ai_reply_due_at", "DATETIME"),
+                    ("provider_manual_reply_at", "DATETIME"),
                     ("followup_alert_at", "DATETIME"),
                     ("followup_reason", "VARCHAR(64)"),
                     ("followup_alert_active", "BOOLEAN NOT NULL DEFAULT 0"),
@@ -175,6 +178,14 @@ def ensure_additive_schema(target_engine=None) -> None:
                 conn.exec_driver_sql(
                     "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_loud_alert_at "
                     "ON arrival_sessions (deferred_loud_alert_at)"
+                )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_wait_msg_due_at "
+                    "ON arrival_sessions (deferred_wait_msg_due_at)"
+                )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_ai_reply_due_at "
+                    "ON arrival_sessions (deferred_ai_reply_due_at)"
                 )
                 conn.commit()
             cal_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(calendar_events)").fetchall()}
@@ -338,6 +349,9 @@ def init_db():
                         "last_alert_at": "DATETIME",
                         "next_alert_at": "DATETIME",
                         "deferred_loud_alert_at": "DATETIME",
+                        "deferred_wait_msg_due_at": "DATETIME",
+                        "deferred_ai_reply_due_at": "DATETIME",
+                        "provider_manual_reply_at": "DATETIME",
                         "followup_alert_at": "DATETIME",
                         "followup_reason": "VARCHAR(64)",
                         "followup_alert_active": "BOOLEAN NOT NULL DEFAULT 0",
@@ -387,6 +401,14 @@ def init_db():
                     conn.exec_driver_sql(
                         "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_loud_alert_at "
                         "ON arrival_sessions (deferred_loud_alert_at)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_wait_msg_due_at "
+                        "ON arrival_sessions (deferred_wait_msg_due_at)"
+                    )
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_arrival_sessions_deferred_ai_reply_due_at "
+                        "ON arrival_sessions (deferred_ai_reply_due_at)"
                     )
                     conn.commit()
                 conn.exec_driver_sql("""

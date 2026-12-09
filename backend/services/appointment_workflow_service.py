@@ -146,6 +146,13 @@ _ETA_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+TORI_FIRST_PERSON_SMS_PERSONA = (
+    "You are Tori, a sole operator texting your client directly. "
+    "ALWAYS write in the first person as Tori ('I', 'me', 'my', 'you'). "
+    "NEVER refer to Tori in the third person, and NEVER use 'Tori', 'she', 'her', "
+    "'they', 'we', 'us', 'our', 'the provider', 'on behalf of', or speak as a receptionist or assistant."
+)
+
 
 def _now_utc() -> datetime:
     fn = _dyn("appointment_workflow_now_utc", None)
@@ -882,6 +889,14 @@ def _execute_reschedule_under_lock(
             session.booking_end_alarm_active = False
             session.booking_end_alarm_acked_at = None
             session.booking_end_alarm_count = 0
+            for _deferred_attr in (
+                "deferred_loud_alert_at",
+                "deferred_wait_msg_due_at",
+                "deferred_ai_reply_due_at",
+                "provider_manual_reply_at",
+            ):
+                if hasattr(session, _deferred_attr):
+                    setattr(session, _deferred_attr, None)
             session.expires_at = min(
                 max(new_end_utc + timedelta(hours=6), now_utc + timedelta(hours=1)),
                 now_utc + timedelta(days=30),
@@ -1296,10 +1311,10 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                 client_name, service_name, _ = _parse_summary_parts(booking.summary or "")
                 start_label = booking.start_time.strftime("%I:%M %p").lstrip("0")
                 sys_prompt = (
-                    "You are a polite, concise appointment receptionist drafting a short SMS check-in "
-                    "for a client who is slightly late for their appointment. Keep it under 180 characters, "
-                    "friendly, natural, and ask if they are still on their way and for their ETA. "
-                    "Return ONLY the SMS text with no quotes or preamble."
+                    f"{TORI_FIRST_PERSON_SMS_PERSONA} "
+                    "Draft a polite, concise SMS check-in for a client who is slightly late for their appointment. "
+                    "Keep it under 180 characters, friendly, natural, and ask if they are still on their way "
+                    "and for their ETA. Return ONLY the SMS text with no quotes or preamble."
                 )
                 usr_prompt = (
                     f"Client: {client_name or 'Client'}\n"
@@ -1480,8 +1495,10 @@ def handle_client_workflow_reply(
         '  "eta_minutes_from_now": integer or null,\n'
         '  "requested_start_iso": ISO-8601 Australia/Hobart datetime string or null,\n'
         '  "summary_for_staff": short staff summary without phone numbers,\n'
-        '  "reply_to_client": short polite SMS reply (<=180 chars) confirming or clarifying\n'
+        '  "reply_to_client": short polite first-person SMS reply from Tori (<=180 chars) confirming or clarifying\n'
         '}\n'
+        f"For `reply_to_client` ONLY: {TORI_FIRST_PERSON_SMS_PERSONA}\n"
+        "Keep `summary_for_staff` concise and staff-facing without phone numbers.\n"
         "If the client says e.g. '15 mins away' or 'running 15 min late', set intent='running_late' "
         "and eta_minutes_from_now=15. If they give a clock time (e.g. '2:30'), set requested_start_iso "
         "using today's Australia/Hobart date."
@@ -1701,6 +1718,7 @@ def handle_client_workflow_reply(
                 try:
                     neg_sms = _call_workflow_openai(
                         system_prompt=(
+                            f"{TORI_FIRST_PERSON_SMS_PERSONA} "
                             "Draft a polite, concise SMS (<=200 chars) explaining that the requested late time "
                             "conflicts with another confirmed booking, and offer the exact alternative times listed. "
                             "Return ONLY the SMS text."
@@ -2399,6 +2417,7 @@ def execute_user_case_action(
         try:
             sms_text = _call_workflow_openai(
                 system_prompt=(
+                    f"{TORI_FIRST_PERSON_SMS_PERSONA} "
                     "Draft a polite, concise follow-up SMS (<=180 chars) checking in on a client for their "
                     "appointment and asking for their ETA. Return ONLY the SMS text."
                 ),

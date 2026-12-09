@@ -1163,7 +1163,14 @@ def process_inbound_sms(
         )
 
     tunnel_fn = _dyn("handle_inbound_sms_arrival_tunnel", handle_inbound_sms_arrival_tunnel)
-    tunnel_info = tunnel_fn(db, thread, customer_message.id, payload.body, received_at_naive)
+    tunnel_info = tunnel_fn(
+        db,
+        thread,
+        customer_message.id,
+        payload.body,
+        received_at_naive,
+        is_simulation=bool(payload.isSimulation),
+    )
     customer_arrived_now = bool(tunnel_info.get("customer_arrived"))
     arrival_notification_key = str(tunnel_info.get("arrival_notification_key") or "")
 
@@ -1198,12 +1205,6 @@ def process_inbound_sms(
                 send_arrival_push_notifications,
                 str(tunnel_info["activated_session_id"]),
             )
-            if tunnel_info.get("deferred_wait_message"):
-                background_tasks.add_task(
-                    send_deferred_arrival_wait_sms,
-                    str(tunnel_info["activated_session_id"]),
-                    str(tunnel_info["deferred_wait_message"]),
-                )
         else:
             from backend.services.arrival_service import emit_arrival_alarm_event
             act_sess = db.query(ArrivalSession).filter(ArrivalSession.id == tunnel_info["activated_session_id"]).first()

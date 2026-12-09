@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import secrets
 import string
@@ -36,7 +37,7 @@ try:
         FIRST_CONTACT_ACCOUNT_KEYS,
         TMP_DIR,
     )
-    from backend.core.clients import canonical_phone_number
+    from backend.core.clients import canonical_phone_number, openai_client
     from backend.core.database import SessionLocal
     from backend.core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from backend.models import (
@@ -65,7 +66,7 @@ except ImportError:
         FIRST_CONTACT_ACCOUNT_KEYS,
         TMP_DIR,
     )
-    from core.clients import canonical_phone_number
+    from core.clients import canonical_phone_number, openai_client
     from core.database import SessionLocal
     from core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from models import (
@@ -635,6 +636,8 @@ def expire_arrival_sessions_if_due(
         was_active = session.status == "active"
         session.status = "expired"
         session.next_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
@@ -962,6 +965,9 @@ def _issue_arrival_invite(
         old_session.status = "closed"
         old_session.closed_at = now
         old_session.next_alert_at = None
+        old_session.deferred_loud_alert_at = None
+        old_session.deferred_wait_msg_due_at = None
+        old_session.deferred_ai_reply_due_at = None
         old_session.followup_alert_at = None
         old_session.followup_reason = None
         old_session.followup_alert_active = False
@@ -1127,6 +1133,68 @@ def build_busy_wait_message(remaining_minutes: int) -> str:
         f"Thanks for letting me know you're here! I'm just finishing up with another client and will be free in about "
         f"{mins} {unit}. Please sit tight and I'll message you as soon as I'm ready for you."
     )
+
+
+def _extract_openai_response_text(response: Any) -> str:
+    direct = getattr(response, "output_text", None)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    output = getattr(response, "output", None)
+    if isinstance(output, list):
+        parts: List[str] = []
+        for item in output:
+            content = getattr(item, "content", None)
+            if isinstance(content, list):
+                for block in content:
+                    text_val = getattr(block, "text", None)
+                    if isinstance(text_val, str) and text_val.strip():
+                        parts.append(text_val.strip())
+            elif isinstance(item, dict):
+                for block in item.get("content", []) or []:
+                    if isinstance(block, dict) and isinstance(block.get("text"), str):
+                        parts.append(block["text"].strip())
+        joined = "\n".join(p for p in parts if p).strip()
+        if joined:
+            return joined
+    return ""
+
+
+def _generate_deferred_waiting_ai_reply(history_lines: List[str], remaining_minutes: int) -> str:
+    """Generate a concise first-person Tori reply for a waiting client. Fail closed on any error."""
+    ai_client = _dyn("openai_client", openai_client)
+    if ai_client is None:
+        raise RuntimeError("OpenAI client is not configured.")
+    model = os.getenv("APPOINTMENT_ASSISTANT_MODEL", "gpt-5.6-terra")
+    mins = max(1, int(remaining_minutes))
+    unit = "minute" if mins == 1 else "minutes"
+    system_prompt = (
+        "You are Tori, a sole operator texting your client directly. "
+        "ALWAYS write in first person as Tori ('I', 'me', 'my', 'you'). "
+        "NEVER refer to Tori in third person, and NEVER use 'Tori', 'she', 'her', "
+        "'they', 'we', 'us', 'our', 'the provider', 'on behalf of', or speak as a "
+        "receptionist or assistant. "
+        "You are currently finishing up with another client while this client waits outside. "
+        "Reply warmly, naturally, and concisely in 220 characters or fewer. "
+        "Use the accurate remaining wait time provided. "
+        "Never reveal any room number, room details, or another client's identity."
+    )
+    transcript = "\n".join(history_lines) if history_lines else "(No prior messages)"
+    user_prompt = (
+        f"Estimated time until I am free: about {mins} {unit}.\n\n"
+        f"Recent messages with this waiting client:\n{transcript}\n\n"
+        "Write my next short SMS/chat reply directly to the client."
+    )
+    response = ai_client.responses.create(
+        model=model,
+        input=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    reply_text = _extract_openai_response_text(response).strip()
+    if not reply_text:
+        raise RuntimeError("OpenAI returned an empty response.")
+    return reply_text
 
 
 def send_deferred_arrival_wait_sms(session_id: str, text: str) -> None:
@@ -1673,6 +1741,8 @@ def process_due_arrival_alerts() -> int:
                 ArrivalSession.expires_at > claim_time,
             ).update({
                 ArrivalSession.deferred_loud_alert_at: None,
+                ArrivalSession.deferred_wait_msg_due_at: None,
+                ArrivalSession.deferred_ai_reply_due_at: None,
                 ArrivalSession.last_alert_at: claim_time,
                 ArrivalSession.next_alert_at: claim_time + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS),
                 ArrivalSession.alert_count: ArrivalSession.alert_count + 1,
@@ -1901,6 +1971,324 @@ def process_due_arrival_alerts() -> int:
                 payload=get_active_voice_guard_state(db, now=now),
             )
 
+        # A. Process due delayed busy-wait messages (60-90s after deferred check-in)
+        wait_msg_due_ids = [
+            row.id
+            for row in db.query(ArrivalSession.id)
+            .filter(
+                ArrivalSession.status == "active",
+                ArrivalSession.deferred_wait_msg_due_at.isnot(None),
+                ArrivalSession.deferred_wait_msg_due_at <= now,
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at > now,
+                ArrivalSession.provider_manual_reply_at.is_(None),
+                ArrivalSession.expires_at > now,
+            )
+            .order_by(ArrivalSession.deferred_wait_msg_due_at.asc())
+            .limit(50)
+            .all()
+        ]
+        for session_id in wait_msg_due_ids:
+            claim_time = datetime.utcnow()
+            claimed = db.query(ArrivalSession).filter(
+                ArrivalSession.id == session_id,
+                ArrivalSession.status == "active",
+                ArrivalSession.deferred_wait_msg_due_at.isnot(None),
+                ArrivalSession.deferred_wait_msg_due_at <= claim_time,
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at > claim_time,
+                ArrivalSession.provider_manual_reply_at.is_(None),
+                ArrivalSession.expires_at > claim_time,
+            ).update({
+                ArrivalSession.deferred_wait_msg_due_at: None,
+            }, synchronize_session=False)
+            db.commit()
+            if claimed != 1:
+                continue
+
+            try:
+                session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+                if not session:
+                    continue
+                provider_msg_query = db.query(ArrivalChatMessage.id).filter(
+                    ArrivalChatMessage.session_id == session.id,
+                    ArrivalChatMessage.sender == "provider",
+                )
+                if session.activated_at is not None:
+                    provider_msg_query = provider_msg_query.filter(
+                        ArrivalChatMessage.created_at >= session.activated_at
+                    )
+                if provider_msg_query.first() is not None:
+                    continue
+
+                thread = db.query(Thread).filter(Thread.id == session.thread_id).first() if session.thread_id else None
+                if thread is not None and thread.state == "taken-over":
+                    continue
+
+                in_room = find_in_room_arrival_session(db, exclude_session_id=session.id, now_utc=claim_time)
+                if in_room is None:
+                    continue
+                _, _, remaining_minutes = in_room
+                wait_msg = build_busy_wait_message(remaining_minutes)
+
+                booking = _arrival_booking(db, session.booking_id)
+                customer_phone = (
+                    (thread.customer_phone if thread and thread.customer_phone else None)
+                    or (booking.customer_phone if booking and booking.customer_phone else None)
+                )
+                if not customer_phone:
+                    logger.warning(
+                        "Deferred arrival wait SMS skipped for session %s: no customer phone",
+                        session.id,
+                    )
+                    continue
+
+                account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+                ms = _dyn("mobilemessage_service", mobilemessage_service)
+                idempotency_key = f"arrival-busy-wait:{session.id}"
+
+                with OUTBOUND_SMS_SEND_LOCK:
+                    dispatch_result = ms.send_sms(
+                        customer_phone,
+                        wait_msg,
+                        idempotency_key=idempotency_key,
+                        account_key=account_key,
+                    )
+                    failure = ms.delivery_error(dispatch_result)
+                    if failure:
+                        logger.warning(
+                            "Deferred arrival wait SMS failed for session %s: %s",
+                            session.id,
+                            redact_phone_numbers(failure)[:200],
+                        )
+                        continue
+                    sent_at = datetime.utcnow()
+                    db.add(ArrivalChatMessage(
+                        id=str(uuid.uuid4()),
+                        session_id=session.id,
+                        sender="provider",
+                        text=wait_msg,
+                        created_at=sent_at,
+                    ))
+                    if thread is not None:
+                        existing_msg = (
+                            db.query(Message.id)
+                            .filter(
+                                Message.thread_id == thread.id,
+                                Message.provider_message_id == idempotency_key,
+                            )
+                            .first()
+                        )
+                        if not existing_msg:
+                            outbound_msg = Message(
+                                id=str(uuid.uuid4()),
+                                thread_id=thread.id,
+                                role="agent",
+                                text=wait_msg,
+                                provider_message_id=idempotency_key,
+                                at=sent_at,
+                            )
+                            if hasattr(ms, "apply_gateway_dispatch_metadata"):
+                                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                            db.add(outbound_msg)
+                            thread.updated_at = sent_at
+                    session.last_activity_at = sent_at
+                    db.commit()
+                    dispatched += 1
+            except Exception:
+                db.rollback()
+                logger.exception("Delayed busy-wait dispatch failed for session %s", session_id)
+
+        # B. Process due debounced AI replies for waiting clients (30-45s after client message)
+        ai_reply_due_rows = (
+            db.query(ArrivalSession.id, ArrivalSession.deferred_ai_reply_due_at)
+            .filter(
+                ArrivalSession.status == "active",
+                ArrivalSession.deferred_ai_reply_due_at.isnot(None),
+                ArrivalSession.deferred_ai_reply_due_at <= now,
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at > now,
+                ArrivalSession.provider_manual_reply_at.is_(None),
+                ArrivalSession.expires_at > now,
+            )
+            .order_by(ArrivalSession.deferred_ai_reply_due_at.asc())
+            .limit(50)
+            .all()
+        )
+
+        def _clear_ai_lease(sid: str, expected_lease: datetime) -> None:
+            db.query(ArrivalSession).filter(
+                ArrivalSession.id == sid,
+                ArrivalSession.deferred_ai_reply_due_at == expected_lease,
+            ).update({
+                ArrivalSession.deferred_ai_reply_due_at: None,
+            }, synchronize_session=False)
+            db.commit()
+
+        for row in ai_reply_due_rows:
+            session_id = row.id
+            orig_due_at = row.deferred_ai_reply_due_at
+            claim_time = datetime.utcnow()
+            lease_until = claim_time + timedelta(seconds=60)
+            claimed = db.query(ArrivalSession).filter(
+                ArrivalSession.id == session_id,
+                ArrivalSession.status == "active",
+                ArrivalSession.deferred_ai_reply_due_at == orig_due_at,
+                ArrivalSession.deferred_loud_alert_at.isnot(None),
+                ArrivalSession.deferred_loud_alert_at > claim_time,
+                ArrivalSession.provider_manual_reply_at.is_(None),
+                ArrivalSession.expires_at > claim_time,
+            ).update({
+                ArrivalSession.deferred_ai_reply_due_at: lease_until,
+            }, synchronize_session=False)
+            db.commit()
+            if claimed != 1:
+                continue
+
+            try:
+                session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+                if not session:
+                    continue
+                thread = db.query(Thread).filter(Thread.id == session.thread_id).first() if session.thread_id else None
+                in_room = find_in_room_arrival_session(db, exclude_session_id=session.id, now_utc=claim_time)
+                if in_room is None or (thread is not None and thread.state == "taken-over"):
+                    _clear_ai_lease(session_id, lease_until)
+                    continue
+
+                _, _, remaining_minutes = in_room
+                recent_chat = (
+                    db.query(ArrivalChatMessage)
+                    .filter(
+                        ArrivalChatMessage.session_id == session.id,
+                        ArrivalChatMessage.sender.in_(["client", "provider"]),
+                    )
+                    .order_by(ArrivalChatMessage.created_at.desc(), ArrivalChatMessage.id.desc())
+                    .limit(12)
+                    .all()
+                )
+                recent_chat.reverse()
+                history_lines = [
+                    f"{'Client' if m.sender == 'client' else 'Me'}: {m.text}"
+                    for m in recent_chat
+                    if (m.text or "").strip()
+                ]
+
+                # Call OpenAI outside all locks; fail closed with zero fallback prose on any error
+                try:
+                    reply_text = _generate_deferred_waiting_ai_reply(history_lines, remaining_minutes)
+                except Exception as exc:
+                    logger.warning(
+                        "Deferred waiting AI reply failed closed for session %s: %s",
+                        session_id,
+                        redact_phone_numbers(str(exc))[:200],
+                    )
+                    _clear_ai_lease(session_id, lease_until)
+                    continue
+
+                # Post-OpenAI re-check
+                db.expire_all()
+                recheck_now = datetime.utcnow()
+                session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+                if not session or session.deferred_ai_reply_due_at != lease_until:
+                    # Newer client message arrived or session disappeared; let new schedule handle it
+                    continue
+                thread = db.query(Thread).filter(Thread.id == session.thread_id).first() if session.thread_id else None
+                in_room_after = find_in_room_arrival_session(db, exclude_session_id=session.id, now_utc=recheck_now)
+                if (
+                    session.status != "active"
+                    or session.expires_at <= recheck_now
+                    or session.provider_manual_reply_at is not None
+                    or session.deferred_loud_alert_at is None
+                    or session.deferred_loud_alert_at <= recheck_now
+                    or (thread is not None and thread.state == "taken-over")
+                    or in_room_after is None
+                ):
+                    _clear_ai_lease(session_id, lease_until)
+                    continue
+
+                booking = _arrival_booking(db, session.booking_id)
+                customer_phone = (
+                    (thread.customer_phone if thread and thread.customer_phone else None)
+                    or (booking.customer_phone if booking and booking.customer_phone else None)
+                )
+                account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+                ms = _dyn("mobilemessage_service", mobilemessage_service)
+                reply_msg_id = str(uuid.uuid4())
+                idempotency_key = f"arrival-ai-wait:{session.id}:{reply_msg_id}"
+
+                if customer_phone:
+                    with OUTBOUND_SMS_SEND_LOCK:
+                        db.expire_all()
+                        session = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
+                        if not session or session.deferred_ai_reply_due_at != lease_until:
+                            continue
+                        thread = db.query(Thread).filter(Thread.id == session.thread_id).first() if session.thread_id else None
+                        if session.provider_manual_reply_at is not None or (thread is not None and thread.state == "taken-over"):
+                            _clear_ai_lease(session_id, lease_until)
+                            continue
+                        dispatch_result = ms.send_sms(
+                            customer_phone,
+                            reply_text,
+                            idempotency_key=idempotency_key,
+                            account_key=account_key,
+                        )
+                        failure = ms.delivery_error(dispatch_result)
+                        if failure:
+                            logger.warning(
+                                "Deferred waiting AI SMS failed for session %s: %s",
+                                session.id,
+                                redact_phone_numbers(failure)[:200],
+                            )
+                            _clear_ai_lease(session_id, lease_until)
+                            continue
+                        sent_at = datetime.utcnow()
+                        db.add(ArrivalChatMessage(
+                            id=reply_msg_id,
+                            session_id=session.id,
+                            sender="provider",
+                            text=reply_text,
+                            created_at=sent_at,
+                        ))
+                        if thread is not None:
+                            outbound_msg = Message(
+                                id=str(uuid.uuid4()),
+                                thread_id=thread.id,
+                                role="agent",
+                                text=reply_text,
+                                provider_message_id=idempotency_key,
+                                at=sent_at,
+                            )
+                            if hasattr(ms, "apply_gateway_dispatch_metadata"):
+                                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                            db.add(outbound_msg)
+                            thread.updated_at = sent_at
+                        session.deferred_ai_reply_due_at = None
+                        session.deferred_wait_msg_due_at = None
+                        session.last_activity_at = sent_at
+                        db.commit()
+                        dispatched += 1
+                else:
+                    sent_at = datetime.utcnow()
+                    db.add(ArrivalChatMessage(
+                        id=reply_msg_id,
+                        session_id=session.id,
+                        sender="provider",
+                        text=reply_text,
+                        created_at=sent_at,
+                    ))
+                    session.deferred_ai_reply_due_at = None
+                    session.deferred_wait_msg_due_at = None
+                    session.last_activity_at = sent_at
+                    db.commit()
+                    dispatched += 1
+            except Exception:
+                db.rollback()
+                logger.exception("Deferred waiting AI reply processing failed for session %s", session_id)
+                try:
+                    _clear_ai_lease(session_id, lease_until)
+                except Exception:
+                    db.rollback()
+
         return dispatched
     except Exception:
         db.rollback()
@@ -2032,6 +2420,8 @@ def handle_inbound_sms_arrival_tunnel(
     customer_message_id: str,
     body: Optional[str],
     received_at_naive: datetime,
+    *,
+    is_simulation: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate inbound SMS against booking arrival windows, activating or mirroring into ArrivalSession."""
     text = str(body or "").strip()
@@ -2133,7 +2523,8 @@ def handle_inbound_sms_arrival_tunnel(
     if clear_phrase:
         if in_window_session is not None:
             arrival_record_fn(db, thread, customer_message_id, "clear-phrase")
-            if in_window_session.status != "active":
+            was_already_active = in_window_session.status == "active"
+            if not was_already_active:
                 in_window_session.status = "active"
                 in_window_session.activated_at = now
                 one_hour_cap = now + timedelta(hours=1)
@@ -2149,19 +2540,26 @@ def handle_inbound_sms_arrival_tunnel(
                 in_window_session.last_alert_at = now
                 in_room = find_in_room_arrival_session(db, exclude_session_id=in_window_session.id, now_utc=now)
                 if in_room is not None:
-                    _, room_end, remaining_minutes = in_room
-                    wait_msg = build_busy_wait_message(remaining_minutes)
+                    _, room_end, _ = in_room
                     in_window_session.expires_at = max(capped_expires_at, room_end + timedelta(minutes=30))
                     in_window_session.deferred_loud_alert_at = room_end
+                    in_window_session.deferred_wait_msg_due_at = (
+                        now + timedelta(seconds=random.randint(60, 90))
+                        if not is_simulation
+                        else None
+                    )
+                    in_window_session.deferred_ai_reply_due_at = None
+                    in_window_session.provider_manual_reply_at = None
                     in_window_session.next_alert_at = None
                     in_window_session.alert_count = 1
-                    result["deferred_wait_message"] = wait_msg
                 else:
                     in_window_session.expires_at = capped_expires_at
                     in_window_session.deferred_loud_alert_at = None
+                    in_window_session.deferred_wait_msg_due_at = None
+                    in_window_session.deferred_ai_reply_due_at = None
+                    in_window_session.provider_manual_reply_at = None
                     in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
                     in_window_session.alert_count = (in_window_session.alert_count or 0) + 1
-                    wait_msg = None
                 _record_arrival_link_thread_event(db, in_window_session, now)
                 db.add(ArrivalChatMessage(
                     id=str(uuid.uuid4()),
@@ -2170,26 +2568,27 @@ def handle_inbound_sms_arrival_tunnel(
                     text="Customer has arrived via SMS.",
                     created_at=now,
                 ))
-                if wait_msg:
-                    db.add(ArrivalChatMessage(
-                        id=str(uuid.uuid4()),
-                        session_id=in_window_session.id,
-                        sender="provider",
-                        text=wait_msg,
-                        created_at=now,
-                    ))
-            elif in_window_session.acknowledged_at is not None:
-                in_window_session.acknowledged_at = None
-                in_window_session.followup_alert_at = None
-                in_window_session.followup_reason = None
-                in_window_session.followup_alert_active = False
+            else:
+                if in_window_session.acknowledged_at is not None:
+                    in_window_session.acknowledged_at = None
+                    in_window_session.followup_alert_at = None
+                    in_window_session.followup_reason = None
+                    in_window_session.followup_alert_active = False
+                    if (
+                        in_window_session.deferred_loud_alert_at is not None
+                        and in_window_session.deferred_loud_alert_at > now
+                    ):
+                        in_window_session.next_alert_at = None
+                    else:
+                        in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
                 if (
-                    in_window_session.deferred_loud_alert_at is not None
+                    not is_simulation
+                    and in_window_session.deferred_loud_alert_at is not None
                     and in_window_session.deferred_loud_alert_at > now
+                    and in_window_session.provider_manual_reply_at is None
+                    and thread.state != "taken-over"
                 ):
-                    in_window_session.next_alert_at = None
-                else:
-                    in_window_session.next_alert_at = now + timedelta(seconds=ARRIVAL_ALERT_INTERVAL_SECONDS)
+                    in_window_session.deferred_ai_reply_due_at = now + timedelta(seconds=random.randint(30, 45))
 
             chat_msg = ArrivalChatMessage(
                 id=str(uuid.uuid4()),
@@ -2231,6 +2630,14 @@ def handle_inbound_sms_arrival_tunnel(
             created_at=now,
         )
         db.add(chat_msg)
+        if (
+            not is_simulation
+            and in_window_session.deferred_loud_alert_at is not None
+            and in_window_session.deferred_loud_alert_at > now
+            and in_window_session.provider_manual_reply_at is None
+            and thread.state != "taken-over"
+        ):
+            in_window_session.deferred_ai_reply_due_at = now + timedelta(seconds=random.randint(30, 45))
         in_window_session.last_activity_at = now
         result["mirrored_session_id"] = in_window_session.id
         result["mirrored_message_id"] = chat_msg.id

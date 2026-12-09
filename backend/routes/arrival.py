@@ -6,6 +6,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import random
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 import uuid
@@ -423,15 +424,15 @@ def activate_arrival(
     )
     in_room = find_in_room_arrival_session(db, exclude_session_id=candidate.id, now_utc=now)
     if in_room is not None:
-        _, room_end, remaining_minutes = in_room
+        _, room_end, _ = in_room
         deferred_loud_alert_at = room_end
+        deferred_wait_msg_due_at = now + timedelta(seconds=random.randint(60, 90))
         next_alert_at = None
         capped_expires_at = max(capped_expires_at, room_end + timedelta(minutes=30))
-        wait_msg: Optional[str] = build_busy_wait_message(remaining_minutes)
     else:
         deferred_loud_alert_at = None
+        deferred_wait_msg_due_at = None
         next_alert_at = now + timedelta(seconds=60)
-        wait_msg = None
 
     updated = db.query(ArrivalSession).filter(
         ArrivalSession.id == candidate.id,
@@ -448,6 +449,9 @@ def activate_arrival(
         ArrivalSession.last_alert_at: now,
         ArrivalSession.next_alert_at: next_alert_at,
         ArrivalSession.deferred_loud_alert_at: deferred_loud_alert_at,
+        ArrivalSession.deferred_wait_msg_due_at: deferred_wait_msg_due_at,
+        ArrivalSession.deferred_ai_reply_due_at: None,
+        ArrivalSession.provider_manual_reply_at: None,
         ArrivalSession.followup_alert_at: None,
         ArrivalSession.followup_reason: None,
         ArrivalSession.followup_alert_active: False,
@@ -481,19 +485,9 @@ def activate_arrival(
         text="Customer has arrived.",
         created_at=now,
     ))
-    if wait_msg:
-        db.add(ArrivalChatMessage(
-            id=str(uuid.uuid4()),
-            session_id=session.id,
-            sender="provider",
-            text=wait_msg,
-            created_at=now,
-        ))
     db.commit()
     session = db.query(ArrivalSession).filter(ArrivalSession.id == candidate.id).one()
     background_tasks.add_task(send_arrival_push_notifications, session.id)
-    if wait_msg:
-        background_tasks.add_task(send_deferred_arrival_wait_sms, session.id, wait_msg)
     return {
         "alreadyActivated": False,
         "clientToken": payload.inviteToken,
@@ -794,6 +788,10 @@ def reschedule_arrival_booking(
         session.acknowledged_at = None
         session.last_alert_at = None
         session.next_alert_at = None
+        session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
+        session.provider_manual_reply_at = None
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
@@ -1013,6 +1011,9 @@ def cancel_arrival_booking(
         session.status = "closed"
         session.closed_at = now_utc
         session.next_alert_at = None
+        session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
@@ -1117,6 +1118,7 @@ def send_client_arrival_message(
         created_at=now,
     )
     db.add(message)
+    thread = None
     if session.thread_id:
         thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
         if thread:
@@ -1130,6 +1132,14 @@ def send_client_arrival_message(
             ))
             thread.unread_count = (thread.unread_count or 0) + 1
             thread.updated_at = now
+
+    if (
+        session.deferred_loud_alert_at is not None
+        and session.deferred_loud_alert_at > now
+        and session.provider_manual_reply_at is None
+        and (thread is None or thread.state != "taken-over")
+    ):
+        session.deferred_ai_reply_due_at = now + timedelta(seconds=random.randint(30, 45))
 
     session.last_activity_at = now
     session.client_last_seen_at = now
@@ -1354,6 +1364,8 @@ def acknowledge_admin_arrival_session(
         session.acknowledged_at = now
         session.next_alert_at = None
         session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
         session.followup_alert_at = now + timedelta(minutes=2)
         session.followup_reason = "no_reply_after_ack"
         session.followup_alert_active = False
@@ -1523,6 +1535,9 @@ def send_admin_arrival_message(
             ):
                 session.booking_end_alarm_at = now + timedelta(minutes=max(1, duration_mins - 5))
         session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
+        session.provider_manual_reply_at = now
         if session.acknowledged_at is None:
             session.acknowledged_at = now
             session.next_alert_at = None
@@ -1599,6 +1614,8 @@ def close_arrival_session(
         session.closed_at = now
         session.next_alert_at = None
         session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
         session.followup_alert_at = None
         session.followup_reason = None
         session.followup_alert_active = False
@@ -1623,6 +1640,8 @@ def close_arrival_session(
             )
             for waiting in waiting_sessions:
                 waiting.deferred_loud_alert_at = None
+                waiting.deferred_wait_msg_due_at = None
+                waiting.deferred_ai_reply_due_at = None
                 waiting.last_alert_at = now
                 waiting.next_alert_at = now + timedelta(seconds=60)
                 waiting.alert_count = (waiting.alert_count or 0) + 1

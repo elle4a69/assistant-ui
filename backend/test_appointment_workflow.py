@@ -41,6 +41,7 @@ from backend.models.domain import (
     ThreadEvent,
 )
 from backend.services.appointment_workflow_service import (
+    TORI_FIRST_PERSON_SMS_PERSONA,
     _acquire_case_lease,
     handle_client_workflow_reply,
     process_appointment_workflow_tick,
@@ -904,3 +905,100 @@ def test_enquiry_chat_triggered_followup_creates_case_and_sends_sms(wf_env, monk
     assert any(c["bookingId"] == "bk-phil-fu" and c["state"] == "awaiting_client_reply" for c in data["cases"])
     assert "Sent follow-up SMS" in data["assistantMessage"]["text"]
     assert data["assistantMessage"]["metadata"]["executedAction"] == "send_followup"
+
+
+# ---------------------------------------------------------------------------
+# 9. Regression: Strict first-person Tori persona across all client-facing SMS prompts
+# ---------------------------------------------------------------------------
+def test_client_facing_sms_prompts_enforce_first_person_tori_persona(wf_env, monkeypatch):
+    TestingSession, _, stub_sms, _ = wf_env
+    now_hobart = datetime(2026, 12, 10, 14, 7, 0)
+    now_utc = hobart_naive_to_utc_naive(now_hobart)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    # Booking 1: overdue by 7 mins -> triggers proactive late check-in
+    b1, thread1 = _seed_booking_and_thread(
+        db,
+        booking_id="bk-tori-1",
+        start_hobart=datetime(2026, 12, 10, 14, 0, 0),
+        duration_minutes=30,
+        phone="+61455111222",
+        summary="Alex - 30min",
+    )
+    # Booking 2: confirmed booking at 14:30-15:00 to force a conflict on 14:25 (+30min -> 14:55)
+    _seed_booking_and_thread(
+        db,
+        booking_id="bk-tori-2",
+        start_hobart=datetime(2026, 12, 10, 14, 30, 0),
+        duration_minutes=30,
+        phone="+61455333444",
+        summary="Jordan - 30min",
+    )
+    b1_id = b1.id
+    thread1_id = thread1.id
+    db.close()
+
+    captured_system_prompts: list[str] = []
+
+    def _ai_handler(kw):
+        sys_text = kw["input"][0]["content"]
+        captured_system_prompts.append(sys_text)
+        # Call 1: proactive late check-in SMS
+        if len(captured_system_prompts) == 1:
+            return "Hey Alex, just checking if you're still on your way for our 2:00 PM session? What's your ETA?"
+        # Call 2: client reply classification (JSON) -> triggers conflict negotiation
+        if len(captured_system_prompts) == 2:
+            return json.dumps({
+                "intent": "running_late",
+                "eta_minutes_from_now": 18,
+                "requested_start_iso": None,
+                "summary_for_staff": "Alex is running 18 minutes late.",
+                "reply_to_client": "Thanks for letting me know, checking my schedule now.",
+            })
+        # Call 3: conflict negotiation SMS
+        if len(captured_system_prompts) == 3:
+            return "Sorry, I have another booking right after so I can't do 2:25 PM. Would 3:00 PM work for you?"
+        # Call 4: manual follow-up SMS
+        return "Hey Alex, just checking in on your ETA for our session."
+
+    monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_handler))
+
+    # 1. Trigger proactive late check-in
+    assert process_appointment_workflow_tick(now_utc=now_utc) == 1
+
+    # 2 & 3. Trigger client reply classification + conflict negotiation SMS
+    db = TestingSession()
+    res = handle_client_workflow_reply(
+        db,
+        thread_id=thread1_id,
+        body="Sorry, running about 18 mins late!",
+        received_at_utc=now_utc + timedelta(minutes=1),
+    )
+    assert res["handled"] is True
+    case = db.query(AppointmentWorkflowCase).filter_by(booking_id=b1_id).one()
+    case_id = case.id
+    db.close()
+
+    # 4. Trigger manual follow-up SMS via staff action endpoint
+    client = TestClient(main.app)
+    resp = client.post(
+        f"/api/appointment-assistant/cases/{case_id}/action",
+        json={"action": "send_followup", "note": "Check ETA again"},
+        auth=("admin", "super-secret-admin"),
+    )
+    assert resp.status_code == 200
+
+    assert len(captured_system_prompts) == 4
+    for idx, sys_prompt in enumerate(captured_system_prompts):
+        assert TORI_FIRST_PERSON_SMS_PERSONA in sys_prompt, f"Prompt #{idx + 1} missing TORI_FIRST_PERSON_SMS_PERSONA"
+        assert "first person as Tori" in sys_prompt
+        assert "appointment receptionist" not in sys_prompt.lower()
+        assert "you are a polite, concise appointment receptionist" not in sys_prompt.lower()
+        # Verify the word "receptionist" never appears outside the explicit prohibition constant
+        stripped_of_persona = sys_prompt.replace(TORI_FIRST_PERSON_SMS_PERSONA, "")
+        assert "receptionist" not in stripped_of_persona.lower()
+
+    # Prompt #2 (client reply classifier) must keep summary_for_staff staff-facing
+    assert "summary_for_staff" in captured_system_prompts[1]
+    assert "reply_to_client" in captured_system_prompts[1]

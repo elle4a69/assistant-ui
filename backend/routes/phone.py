@@ -507,24 +507,39 @@ def clear_thread_review_flags(thread_id: str, db: Session = Depends(get_db)):
     return {"status": "success", "cleared": cleared, "state": thread.state}
 
 
+def _cancel_deferred_arrival_automation_for_thread(db: Session, thread_id: str, now: datetime) -> None:
+    """Cancel pending deferred wait/AI replies when a human takes over or replies on the SMS thread."""
+    db.query(ArrivalSession).filter(
+        ArrivalSession.thread_id == thread_id,
+        ArrivalSession.status == "active",
+        ArrivalSession.expires_at > now,
+    ).update({
+        ArrivalSession.provider_manual_reply_at: now,
+        ArrivalSession.deferred_wait_msg_due_at: None,
+        ArrivalSession.deferred_ai_reply_due_at: None,
+    }, synchronize_session=False)
+
+
 @router.post("/api/threads/{thread_id}/takeover")
 def takeover_thread(thread_id: str, payload: TakeoverInput, db: Session = Depends(get_db)):
     thread = db.query(Thread).filter(Thread.id == thread_id).first()
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-        
+
+    now = datetime.utcnow()
     thread.state = "taken-over"
     thread.assigned_agent_id = payload.agentId
     thread.unread_count = 0
-    thread.updated_at = datetime.utcnow()
-    
+    thread.updated_at = now
+    _cancel_deferred_arrival_automation_for_thread(db, thread.id, now)
+
     event_log = ThreadEvent(
         id=str(uuid.uuid4()),
         thread_id=thread.id,
         type="takeover",
         agent_id=payload.agentId,
         meta=json.dumps({}),
-        at=datetime.utcnow()
+        at=now
     )
     db.add(event_log)
     db.commit()
@@ -613,6 +628,7 @@ def reply_thread(thread_id: str, payload: ReplyInput, db: Session = Depends(get_
         ))
         thread.updated_at = now
         thread.unread_count = 0
+        _cancel_deferred_arrival_automation_for_thread(db, thread.id, now)
         db.commit()
         return _manual_reply_response(agent_message)
 
@@ -695,6 +711,7 @@ async def reply_thread_mms(
         ))
         thread.updated_at = now
         thread.unread_count = 0
+        _cancel_deferred_arrival_automation_for_thread(db, thread.id, now)
         db.commit()
         return _manual_reply_response(agent_message)
 
