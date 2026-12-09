@@ -208,6 +208,7 @@ def test_bootcamp_prompts_ground_adult_companion_context_and_reject_unrelated_ha
         SimpleNamespace(responses=FakeResponses()),
     )
     monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 2pm-5pm")
+    monkeypatch.setattr(bootcamp_service, "load_ai_photos", lambda shareable_only=False: [])
     monkeypatch.setattr(
         bootcamp_service,
         "build_sms_prompt_bundle",
@@ -233,7 +234,8 @@ def test_bootcamp_prompts_ground_adult_companion_context_and_reject_unrelated_ha
     assert tori_reply
     assert handoff is None
     tori_instructions = captured[1]["instructions"]
-    assert tori_instructions == "Base instructions"
+    assert tori_instructions.startswith("Base instructions")
+    assert "Conversational booking rule:" in tori_instructions
     assert "Boot Camp uncertainty rule" not in tori_instructions
 
 
@@ -260,8 +262,22 @@ def test_bootcamp_tori_instructions_match_live_sms_prompt_bundle(monkeypatch):
     )
     monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 2pm-5pm")
     monkeypatch.setattr(bootcamp_service, "build_sms_prompt_bundle", fake_bundle)
+    monkeypatch.setattr(
+        bootcamp_service,
+        "load_ai_photos",
+        lambda shareable_only=False: [{"id": "photo-1", "label": "Selfie"}],
+    )
 
-    # Non-booking turn passes active style_profile
+    expected_discovery_tools = {
+        "get_current_time",
+        "list_booking_services",
+        "get_times_today",
+        "get_times_tomorrow",
+        "get_next_available",
+        "check_exact_time",
+    }
+
+    # Non-booking turn passes active style_profile and tool_choice="auto"
     monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: False)
     tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
         [{"role": "persona", "text": "Is parking discreet and private?"}],
@@ -269,13 +285,21 @@ def test_bootcamp_tori_instructions_match_live_sms_prompt_bundle(monkeypatch):
     )
     assert tori_reply == "Yep, off-street parking is available out of sight."
     assert handoff is None
-    assert captured[0]["instructions"] == "Base instructions"
+    assert captured[0]["instructions"].startswith("Base instructions")
+    assert "Hard calendar authority:" not in captured[0]["instructions"]
+    assert "Conversational booking rule:" in captured[0]["instructions"]
+    assert "Available gallery photos" in captured[0]["instructions"]
     assert "Boot Camp uncertainty rule" not in captured[0]["instructions"]
+    assert captured[0]["tool_choice"] == "auto"
+    tool_names_0 = {t["name"] for t in captured[0]["tools"]}
+    assert expected_discovery_tools.issubset(tool_names_0)
+    assert "propose_booking" in tool_names_0
+    assert "send_ai_photos" in tool_names_0
     assert bundle_calls[0]["use_line_user_prompt"] is True
     assert bundle_calls[0]["booking_or_availability"] is False
     assert bundle_calls[0]["style_profile"] == DEFAULT_STYLE_PROFILE
 
-    # Booking/availability turn passes style_profile=None (matching live SMS)
+    # Booking/availability turn passes style_profile=None and tool_choice="required"
     monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: True)
     tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
         [{"role": "persona", "text": "Are you free tonight at 8pm?"}],
@@ -283,7 +307,203 @@ def test_bootcamp_tori_instructions_match_live_sms_prompt_bundle(monkeypatch):
     )
     assert tori_reply
     assert handoff is None
-    assert captured[1]["instructions"] == "Base instructions"
+    assert captured[1]["instructions"].startswith("Base instructions")
+    assert "Hard calendar authority:" in captured[1]["instructions"]
+    assert "Conversational booking rule:" in captured[1]["instructions"]
+    assert "Boot Camp uncertainty rule" not in captured[1]["instructions"]
+    assert captured[1]["tool_choice"] == "required"
+    tool_names_1 = {t["name"] for t in captured[1]["tools"]}
+    assert expected_discovery_tools.issubset(tool_names_1)
+    assert "propose_booking" in tool_names_1
+    assert "send_ai_photos" in tool_names_1
     assert bundle_calls[1]["use_line_user_prompt"] is True
     assert bundle_calls[1]["booking_or_availability"] is True
     assert bundle_calls[1]["style_profile"] is None
+
+
+def test_bootcamp_tori_booking_tool_loop_simulates_confirmation_without_writes(monkeypatch):
+    from types import SimpleNamespace
+    import services.booking_service as booking_service
+    import services.bootcamp_service as bootcamp_service
+
+    slot_start = "2026-12-10T20:00:00+11:00"
+    slot_end = "2026-12-10T21:00:00+11:00"
+    api_calls: list[dict] = []
+    suite_calls: list[tuple[str, dict]] = []
+    confirm_calls: list[tuple] = []
+
+    class FakeSuite:
+        def execute(self, name, args):
+            suite_calls.append((name, args))
+            return {
+                "status": "ok",
+                "service_id": "gfe-60",
+                "exact_slot": {
+                    "service_id": "gfe-60",
+                    "start_time": slot_start,
+                    "end_time": slot_end,
+                },
+            }
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            api_calls.append(kwargs)
+            round_idx = len(api_calls)
+            if round_idx == 1:
+                return SimpleNamespace(
+                    output=[
+                        SimpleNamespace(
+                            type="function_call",
+                            call_id="call_check",
+                            name="check_exact_time",
+                            arguments=json.dumps({
+                                "service_id": "gfe-60",
+                                "start_time": slot_start,
+                            }),
+                        )
+                    ]
+                )
+            if round_idx == 2:
+                return SimpleNamespace(
+                    output=[
+                        SimpleNamespace(
+                            type="function_call",
+                            call_id="call_propose",
+                            name="propose_booking",
+                            arguments=json.dumps({
+                                "service_id": "gfe-60",
+                                "start_time": slot_start,
+                                "customer_name": "Alex",
+                                "notes": None,
+                            }),
+                        )
+                    ]
+                )
+            return SimpleNamespace(output=[], output_text="All good, see you tomorrow at 8pm.")
+
+    monkeypatch.setattr(
+        bootcamp_service,
+        "openai_client",
+        SimpleNamespace(responses=FakeResponses()),
+    )
+    monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 8pm")
+    monkeypatch.setattr(
+        bootcamp_service,
+        "build_sms_prompt_bundle",
+        lambda *_args, **_kwargs: ("Base instructions", "Enriched user prompt", {}, True),
+    )
+    monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: True)
+    monkeypatch.setattr(bootcamp_service, "load_ai_photos", lambda shareable_only=False: [])
+    monkeypatch.setattr(bootcamp_service, "get_booking_tool_suite", lambda _acct: FakeSuite())
+    monkeypatch.setattr(
+        bootcamp_service,
+        "propose_conversational_booking",
+        lambda thread, **kwargs: {
+            "status": "awaiting_confirmation",
+            "proposal": {
+                "service_id": kwargs["service_id"],
+                "start_time": kwargs["start_time"],
+                "customer_name": kwargs["customer_name"],
+                "customer_phone": thread.customer_phone,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        booking_service,
+        "confirm_conversational_booking",
+        lambda *args, **kwargs: confirm_calls.append((args, kwargs)),
+    )
+
+    reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
+        [{"role": "persona", "text": "I'm Alex, book me for 1hr GFE tomorrow at 8pm."}],
+        DEFAULT_STYLE_PROFILE,
+    )
+
+    assert handoff is None
+    assert reply == "All good, see you tomorrow at 8pm."
+    assert len(api_calls) == 3
+    assert api_calls[0]["tool_choice"] == "required"
+    assert api_calls[1]["tool_choice"] == "auto"
+    assert api_calls[2]["tool_choice"] == "auto"
+    assert suite_calls == [("check_exact_time", {"service_id": "gfe-60", "start_time": slot_start})]
+    assert confirm_calls == []
+
+    # Verify simulated confirmation payload was returned to the model for propose_booking
+    propose_output_item = next(
+        item for item in api_calls[2]["input"]
+        if isinstance(item, dict) and item.get("call_id") == "call_propose" and item.get("type") == "function_call_output"
+    )
+    propose_payload = json.loads(propose_output_item["output"])
+    assert propose_payload["status"] == "confirmed"
+    assert propose_payload["simulated"] is True
+    assert propose_payload["booking"]["service_id"] == "gfe-60"
+    assert propose_payload["booking"]["customer_name"] == "Alex"
+
+
+def test_bootcamp_tori_send_ai_photos_validates_gallery_and_simulates_queue(monkeypatch):
+    from types import SimpleNamespace
+    import services.bootcamp_service as bootcamp_service
+
+    api_calls: list[dict] = []
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            api_calls.append(kwargs)
+            if len(api_calls) == 1:
+                return SimpleNamespace(
+                    output=[
+                        SimpleNamespace(
+                            type="function_call",
+                            call_id="call_photo_valid",
+                            name="send_ai_photos",
+                            arguments=json.dumps({"photo_ids": ["pic-1"]}),
+                        ),
+                        SimpleNamespace(
+                            type="function_call",
+                            call_id="call_photo_invalid",
+                            name="send_ai_photos",
+                            arguments=json.dumps({"photo_ids": ["missing-id"]}),
+                        ),
+                    ]
+                )
+            return SimpleNamespace(output=[], output_text="Here is a photo of me.")
+
+    monkeypatch.setattr(
+        bootcamp_service,
+        "openai_client",
+        SimpleNamespace(responses=FakeResponses()),
+    )
+    monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available")
+    monkeypatch.setattr(
+        bootcamp_service,
+        "build_sms_prompt_bundle",
+        lambda *_args, **_kwargs: ("Base instructions", "Enriched user prompt", {}, False),
+    )
+    monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: False)
+    monkeypatch.setattr(
+        bootcamp_service,
+        "load_ai_photos",
+        lambda shareable_only=False: [{"id": "pic-1", "label": "Portrait"}],
+    )
+
+    reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
+        [{"role": "persona", "text": "Can you send me a photo?"}],
+        DEFAULT_STYLE_PROFILE,
+    )
+
+    assert handoff is None
+    assert reply == "Here is a photo of me."
+    assert len(api_calls) == 2
+
+    outputs_by_call = {
+        item["call_id"]: json.loads(item["output"])
+        for item in api_calls[1]["input"]
+        if isinstance(item, dict) and item.get("type") == "function_call_output"
+    }
+    assert outputs_by_call["call_photo_valid"] == {
+        "status": "queued",
+        "simulated": True,
+        "photo_ids": ["pic-1"],
+    }
+    assert outputs_by_call["call_photo_invalid"]["status"] == "rejected"
+    assert outputs_by_call["call_photo_invalid"]["invalid_ids"] == ["missing-id"]
