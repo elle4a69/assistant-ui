@@ -24,6 +24,7 @@ try:
         PUBLIC_EXACT_PATHS,
     )
     from backend.core.clients import resolve_provider_context
+    from backend.services.settings_service import _query_mentions_service_addons
     from backend.services.user_service import (
         load_user_app_config,
         verify_user_password,
@@ -40,6 +41,7 @@ except ImportError:
         PUBLIC_EXACT_PATHS,
     )
     from core.clients import resolve_provider_context
+    from services.settings_service import _query_mentions_service_addons
     from services.user_service import (
         load_user_app_config,
         verify_user_password,
@@ -447,7 +449,22 @@ def build_authority_context(query: str, account_key: str, *, booking_or_availabi
         if live_services:
             parts.append(live_services)
         get_live_vars = _dyn("get_live_business_variables_context", None)
-        live_vars = get_live_vars() if callable(get_live_vars) else ""
+        live_vars = ""
+        if callable(get_live_vars):
+            try:
+                var_params = inspect.signature(get_live_vars).parameters
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in var_params.values()
+                )
+            except (ValueError, TypeError):
+                var_params = {}
+                has_var_kw = False
+            if "include_service_addons" in var_params or has_var_kw:
+                live_vars = get_live_vars(
+                    include_service_addons=_query_mentions_service_addons(query)
+                )
+            else:
+                live_vars = get_live_vars()
         if live_vars:
             parts.append(live_vars)
         build_biz = _dyn("build_business_context", None)

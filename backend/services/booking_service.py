@@ -1721,7 +1721,7 @@ def process_due_booking_reminders() -> None:
                     "service": service,
                     "provider": provider_name,
                     "provider_name": provider_name,
-                    **build_booking_time_tokens(booking.start_time),
+                    **build_booking_time_tokens(booking.start_time, now_local=now),
                     "customer_phone": booking.customer_phone or "",
                 }
                 render_fn = _dyn("render_template_variables", None)

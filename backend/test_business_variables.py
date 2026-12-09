@@ -99,3 +99,44 @@ def test_live_business_variables_context_excludes_private_address_by_default(tmp
     assert "Suburb: Wantirna" in private_context
     assert "Street address: 137 Mountain Hwy" in private_context
     assert "Booking arrival notes: Ring bell on arrival" in private_context
+
+
+def test_live_business_variables_context_excludes_service_addons_by_default(tmp_path, monkeypatch):
+    variables_path = tmp_path / "business_variables.json"
+    variables_path.write_text(json.dumps([
+        {"key": "suburb", "label": "Suburb", "value": "Wantirna"},
+    ]), encoding="utf-8")
+    (tmp_path / "service_addons.json").write_text(json.dumps([
+        {"name": "Natural Sex", "price": 100},
+    ]), encoding="utf-8")
+    monkeypatch.setattr(main, "BUSINESS_VARIABLES_PATH", str(variables_path))
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+
+    default_context = main.get_live_business_variables_context()
+    assert "Suburb: Wantirna" in default_context
+    assert "Service add-ons" not in default_context
+    assert "Natural Sex" not in default_context
+
+    addons_context = main.get_live_business_variables_context(include_service_addons=True)
+    assert "Suburb: Wantirna" in addons_context
+    assert "Service add-ons: Natural Sex: $100" in addons_context
+
+
+def test_build_business_context_includes_service_addons_only_when_queried(tmp_path, monkeypatch):
+    variables_path = tmp_path / "business_variables.json"
+    variables_path.write_text(json.dumps([
+        {"key": "suburb", "label": "Suburb", "value": "Wantirna"},
+    ]), encoding="utf-8")
+    (tmp_path / "service_addons.json").write_text(json.dumps([
+        {"name": "Natural Sex", "price": 100},
+    ]), encoding="utf-8")
+    monkeypatch.setattr(main, "BUSINESS_VARIABLES_PATH", str(variables_path))
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "get_live_services_context", lambda account_key="primary": "[Live services]")
+    monkeypatch.setattr("backend.services.knowledge_service.retrieve_knowledge_chunks", lambda *a, **kw: [])
+
+    general_context = main.build_business_context("What services do you offer?", account_key="primary")
+    assert "Natural Sex" not in general_context
+
+    addons_context = main.build_business_context("Do you offer any natural add-ons?", account_key="primary")
+    assert "Service add-ons: Natural Sex" in addons_context

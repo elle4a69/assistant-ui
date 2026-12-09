@@ -105,3 +105,12 @@ def test_reminder_rendering_and_naive_vs_utc_handling():
     utc_start = datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
     utc_tokens = build_booking_time_tokens(utc_start, now_local=now_local)
     assert utc_tokens == naive_tokens
+
+
+def test_same_day_naive_tonight_tokens_with_now_local():
+    tokens = build_booking_time_tokens(
+        datetime(2026, 12, 9, 21, 0),
+        now_local=datetime(2026, 12, 9, 20, 0),
+    )
+
+    assert tokens["when_day_part"] == "tonight"

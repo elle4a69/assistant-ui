@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import inspect
 import io
 import json
 import logging
@@ -323,14 +324,27 @@ def effective_line_user_prompt(account_key: str, shared_prompt: str) -> str:
 
 
 PRIVATE_PRE_BOOKING_VARIABLE_KEYS = frozenset({"street_address", "booking_arrival_notes"})
+_SERVICE_ADDONS_QUERY_RE = re.compile(
+    r"\b(?:add[\s-]*ons?|extras?|natural|bareback|raw|bb|unprotected)\b",
+    re.IGNORECASE,
+)
 
 
-def get_live_business_variables_context(include_private_address: bool = False) -> str:
+def _query_mentions_service_addons(query: str) -> bool:
+    return bool(_SERVICE_ADDONS_QUERY_RE.search(query or ""))
+
+
+def get_live_business_variables_context(
+    include_private_address: bool = False,
+    *,
+    include_service_addons: bool = False,
+) -> str:
     variables = [
         item
         for item in load_business_variables()
         if item.get("value", "").strip()
         and (include_private_address or item.get("key") not in PRIVATE_PRE_BOOKING_VARIABLE_KEYS)
+        and (include_service_addons or item.get("key") != "service_addons")
     ]
     if not variables:
         return ""
@@ -378,7 +392,22 @@ def build_business_context(
 
     if include_live_settings:
         fn_vars = _dyn("get_live_business_variables_context", get_live_business_variables_context)
-        variables_context = fn_vars() if callable(fn_vars) else ""
+        variables_context = ""
+        if callable(fn_vars):
+            try:
+                var_params = inspect.signature(fn_vars).parameters
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in var_params.values()
+                )
+            except (ValueError, TypeError):
+                var_params = {}
+                has_var_kw = False
+            if "include_service_addons" in var_params or has_var_kw:
+                variables_context = fn_vars(
+                    include_service_addons=_query_mentions_service_addons(query)
+                )
+            else:
+                variables_context = fn_vars()
         if variables_context:
             output_parts.append(variables_context)
 
@@ -603,6 +632,7 @@ __all__ = [
     "get_business_variable_values",
     "get_line_business_variable_values",
     "effective_line_user_prompt",
+    "_query_mentions_service_addons",
     "get_live_business_variables_context",
     "build_business_context",
     "account_allows_conversational_ai",
