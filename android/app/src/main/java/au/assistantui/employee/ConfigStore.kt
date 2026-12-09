@@ -12,7 +12,9 @@ data class AppConfigSyncResult(
     val currentBuildId: String
 )
 
-class ConfigStore(context: Context) : VolumePersistence {
+class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
+
+    private val pendingAckLock = Any()
 
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
         PREFS_NAME,
@@ -202,6 +204,56 @@ class ConfigStore(context: Context) : VolumePersistence {
             .putLong(KEY_VOICE_GUARD_UNTIL_MS, 0L)
             .remove(KEY_ACTIVE_ALERT_JSON)
             .commit()
+        clearPendingAcks()
+    }
+
+    override fun loadPendingAcks(): List<PendingAckEntry> = synchronized(pendingAckLock) {
+        val raw = prefs.getString(KEY_PENDING_ACKS_JSON, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val alertId = obj.optString("alertId").trim()
+                    val ackEndpoint = obj.optString("ackEndpoint").trim()
+                    val enqueuedAtMs = obj.optLong("enqueuedAtMs", 0L)
+                    val attemptCount = obj.optInt("attemptCount", 0).coerceAtLeast(0)
+                    if (alertId.isNotEmpty() && ackEndpoint.isNotEmpty()) {
+                        add(
+                            PendingAckEntry(
+                                alertId = alertId,
+                                ackEndpoint = ackEndpoint,
+                                enqueuedAtMs = enqueuedAtMs,
+                                attemptCount = attemptCount
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override fun savePendingAcks(entries: List<PendingAckEntry>): Boolean = synchronized(pendingAckLock) {
+        val arr = JSONArray()
+        for (entry in entries) {
+            val obj = JSONObject()
+                .put("alertId", entry.alertId)
+                .put("ackEndpoint", entry.ackEndpoint)
+                .put("enqueuedAtMs", entry.enqueuedAtMs)
+                .put("attemptCount", entry.attemptCount)
+            arr.put(obj)
+        }
+        return prefs.edit()
+            .putString(KEY_PENDING_ACKS_JSON, arr.toString())
+            .commit()
+    }
+
+    override fun clearPendingAcks(): Boolean = synchronized(pendingAckLock) {
+        return prefs.edit()
+            .remove(KEY_PENDING_ACKS_JSON)
+            .commit()
     }
 
     override fun getPreOverrideAlarmVolume(): Int {
@@ -315,6 +367,7 @@ class ConfigStore(context: Context) : VolumePersistence {
         private const val KEY_FIRST_READINESS_SHOWN = "first_readiness_shown"
         private const val KEY_ACTIVE_ALERT_JSON = "active_alert_json"
         private const val KEY_PRE_OVERRIDE_ALARM_VOLUME = "pre_override_alarm_volume"
+        private const val KEY_PENDING_ACKS_JSON = "pending_acks_json"
 
         const val DEFAULT_VOICE_TRIGGER_PHRASE = "emergency"
         const val DEFAULT_VOICE_TRIGGER_MESSAGE_1 =

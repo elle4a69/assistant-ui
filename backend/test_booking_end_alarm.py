@@ -556,3 +556,148 @@ def test_cancel_reschedule_and_supersede_clear_booking_end_alarm(clients, monkey
             db.close()
     finally:
         _cleanup(b_cancel, b_resched, b_super)
+
+
+def test_booking_end_alarm_stops_after_grace_period(clients, monkeypatch):
+    _mock_sms(monkeypatch)
+    admin_client, _, public_client = clients
+    from datetime import timezone
+    from backend.services.arrival_service import (
+        BOOKING_END_ALARM_GRACE_MINUTES,
+        process_due_arrival_alerts,
+        to_hobart_naive,
+    )
+
+    booking_id = "end-alarm-grace-cutoff"
+    _cleanup(booking_id)
+    try:
+        sid, _ = _create_checked_in_session(
+            admin_client, public_client, booking_id, duration_minutes=60, show_duration=True
+        )
+        r3 = admin_client.post(
+            f"/api/arrival/admin/sessions/{sid}/messages",
+            json={"text": "I'm ready", "quickReplySlot": 3},
+        )
+        assert r3.status_code == 200
+
+        # Fire the first warning while booking has not passed grace period
+        db = SessionLocal()
+        try:
+            s = db.query(ArrivalSession).filter(ArrivalSession.id == sid).first()
+            s.booking_end_alarm_at = datetime.utcnow() - timedelta(seconds=5)
+            db.commit()
+        finally:
+            db.close()
+
+        assert process_due_arrival_alerts() >= 1
+
+        # Move CalendarEvent.end_time (naive Hobart) past the 15m grace window and make alarm due again
+        db = SessionLocal()
+        try:
+            ev = db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
+            ev.end_time = to_hobart_naive(
+                (datetime.utcnow() - timedelta(minutes=BOOKING_END_ALARM_GRACE_MINUTES + 1)).replace(
+                    tzinfo=timezone.utc
+                )
+            )
+            s = db.query(ArrivalSession).filter(ArrivalSession.id == sid).first()
+            assert s.booking_end_alarm_count == 1
+            assert s.booking_end_alarm_active is True
+            s.booking_end_alarm_at = datetime.utcnow() - timedelta(seconds=5)
+            db.commit()
+            events_before = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
+                    EmployeeAppEvent.event_type == "booking_end_warning",
+                )
+                .count()
+            )
+        finally:
+            db.close()
+
+        dispatched = process_due_arrival_alerts()
+        assert dispatched == 0
+
+        db = SessionLocal()
+        try:
+            s = db.query(ArrivalSession).filter(ArrivalSession.id == sid).first()
+            assert s.booking_end_alarm_at is None
+            assert s.booking_end_alarm_active is False
+            assert s.booking_end_alarm_count == 1
+            events_after = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
+                    EmployeeAppEvent.event_type == "booking_end_warning",
+                )
+                .count()
+            )
+            assert events_after == events_before
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)
+
+
+def test_booking_end_alarm_stops_at_max_count(clients, monkeypatch):
+    _mock_sms(monkeypatch)
+    admin_client, _, public_client = clients
+    from backend.services.arrival_service import (
+        MAX_BOOKING_END_ALARM_COUNT,
+        process_due_arrival_alerts,
+    )
+
+    booking_id = "end-alarm-max-count-cutoff"
+    _cleanup(booking_id)
+    try:
+        sid, _ = _create_checked_in_session(
+            admin_client, public_client, booking_id, duration_minutes=60, show_duration=True
+        )
+        r3 = admin_client.post(
+            f"/api/arrival/admin/sessions/{sid}/messages",
+            json={"text": "I'm ready", "quickReplySlot": 3},
+        )
+        assert r3.status_code == 200
+
+        # Simulate alarm already having fired MAX_BOOKING_END_ALARM_COUNT times while booking is still active
+        db = SessionLocal()
+        try:
+            s = db.query(ArrivalSession).filter(ArrivalSession.id == sid).first()
+            s.booking_end_alarm_count = MAX_BOOKING_END_ALARM_COUNT
+            s.booking_end_alarm_active = True
+            s.booking_end_alarm_at = datetime.utcnow() - timedelta(seconds=5)
+            db.commit()
+            events_before = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
+                    EmployeeAppEvent.event_type == "booking_end_warning",
+                )
+                .count()
+            )
+        finally:
+            db.close()
+
+        dispatched = process_due_arrival_alerts()
+        assert dispatched == 0
+
+        db = SessionLocal()
+        try:
+            s = db.query(ArrivalSession).filter(ArrivalSession.id == sid).first()
+            assert s.booking_end_alarm_at is None
+            assert s.booking_end_alarm_active is False
+            assert s.booking_end_alarm_count == MAX_BOOKING_END_ALARM_COUNT
+            events_after = (
+                db.query(EmployeeAppEvent)
+                .filter(
+                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
+                    EmployeeAppEvent.event_type == "booking_end_warning",
+                )
+                .count()
+            )
+            assert events_after == events_before
+        finally:
+            db.close()
+    finally:
+        _cleanup(booking_id)

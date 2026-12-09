@@ -794,3 +794,28 @@ test('BookingsView renders clamped post-booking buffer blackout blocks and buffe
   assert.match(bookingsSrc, /booking\.status !== 'cancelled' && bufferMins > 0 && bufferHeightPx > 0/);
   assert.match(bookingsSrc, /\+\{booking\.bufferMinutes\}m buffer/);
 });
+
+test('Booking Ending Soon (5m) modal surfaces acknowledgment errors and acknowledges on Open thread', async () => {
+  const appSrc = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+
+  assert.match(appSrc, /const \[bookingEndWarningError, setBookingEndWarningError\] = useState<string \| null>\(null\);/);
+  assert.match(appSrc, /useEffect\(\(\) => \{\s*setBookingEndWarningError\(null\);\s*\}, \[bookingEndWarning\?\.id\]\);/);
+
+  const ackModalBlock = appSrc.match(/const acknowledgeBookingEndWarningModal = async \(\) => \{[\s\S]*?\n  \};/);
+  assert.ok(ackModalBlock, 'Expected acknowledgeBookingEndWarningModal in App.tsx');
+  assert.match(ackModalBlock[0], /setBookingEndWarningError\(null\);/);
+  assert.match(ackModalBlock[0], /setBookingEndWarningError\(err instanceof Error \? err\.message : 'Failed to acknowledge warning\.'\);/);
+  assert.doesNotMatch(ackModalBlock[0], /console\.warn/);
+
+  const openThreadBlock = appSrc.match(/const openBookingEndWarningThread = async \(\) => \{[\s\S]*?\n  \};/);
+  assert.ok(openThreadBlock, 'Expected async openBookingEndWarningThread in App.tsx');
+  assert.match(openThreadBlock[0], /window\.history\.pushState/);
+  assert.match(openThreadBlock[0], /await acknowledgeBookingEndWarning\(warning\.id\);/);
+  assert.match(openThreadBlock[0], /setBookingEndWarningError\(null\);/);
+  assert.match(openThreadBlock[0], /setBookingEndWarnings\(current => current\.filter\(item => item\.id !== warning\.id\)\);/);
+  assert.match(openThreadBlock[0], /setBookingEndWarningError\(err instanceof Error \? err\.message : 'Failed to acknowledge warning\.'\);/);
+
+  assert.match(appSrc, /data-testid="booking-end-warning-error"/);
+  assert.match(appSrc, /\{bookingEndWarningError && \(/);
+  assert.match(appSrc, /onClick=\{\(\) => void openBookingEndWarningThread\(\)\}/);
+});

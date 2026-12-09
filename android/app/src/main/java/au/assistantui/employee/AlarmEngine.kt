@@ -30,6 +30,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -154,7 +155,9 @@ class AlarmEngine private constructor(context: Context) {
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val pendingAckTracker = PendingAckTracker(persistence = configStore)
+    private val inFlightAckIds = ConcurrentHashMap.newKeySet<String>()
+    private val ioExecutor = Executors.newSingleThreadScheduledExecutor()
     private val playbackLock = Any()
     private val playbackGeneration = AtomicInteger(0)
     private val currentlyPlaying = AtomicBoolean(false)
@@ -189,6 +192,15 @@ class AlarmEngine private constructor(context: Context) {
     }
 
     fun handleEnvelope(envelope: DeclarativeAlertEnvelope) {
+        if (pendingAckTracker.shouldSuppressAlert(
+                alertId = envelope.alertId,
+                isSilenceBehavior = envelope.behavior == AlertBehavior.SILENCE
+            )
+        ) {
+            Log.i(TAG, "Suppressing local alert re-trigger for alertId=${envelope.alertId} while ack is pending.")
+            return
+        }
+
         when (envelope.behavior) {
             AlertBehavior.SILENCE -> {
                 silence(envelope.targetAlertId ?: envelope.alertId)
@@ -230,7 +242,20 @@ class AlarmEngine private constructor(context: Context) {
     ) {
         stopPlaybackInternal(cancelNotification = true, dismissFullScreenUi = true)
         if (postAckEndpoint && envelope != null && !envelope.ackEndpoint.isNullOrBlank()) {
-            dispatchAckPost(envelope.ackEndpoint)
+            pendingAckTracker.enqueue(envelope.alertId, envelope.ackEndpoint)
+            dispatchAckPost(envelope.alertId, envelope.ackEndpoint)
+        }
+    }
+
+    /**
+     * Re-dispatches all due pending acks persisted across transient network failures or restarts.
+     */
+    fun flushPendingAcks() {
+        val dueAcks = pendingAckTracker.getDuePendingAcks()
+        if (dueAcks.isEmpty()) return
+        Log.i(TAG, "Flushing ${dueAcks.size} pending alert ack(s).")
+        for (entry in dueAcks) {
+            dispatchAckPost(entry.alertId, entry.ackEndpoint)
         }
     }
 
@@ -828,7 +853,7 @@ class AlarmEngine private constructor(context: Context) {
         val primaryActionLabel = when {
             requiresMessage -> "Open & Message Client"
             envelope.category == "incoming_call" -> "Answer / Open"
-            envelope.category == "booking_end_warning" -> "OK"
+            envelope.category == "booking_end_warning" -> "Open"
             else -> "Acknowledge & Open"
         }
 
@@ -858,33 +883,72 @@ class AlarmEngine private constructor(context: Context) {
         NotificationManagerCompat.from(appContext).notify(ALERT_NOTIFICATION_ID, builder.build())
     }
 
-    private fun dispatchAckPost(ackEndpoint: String) {
+    private fun dispatchAckPost(alertId: String, ackEndpoint: String) {
+        if (!ackEndpoint.startsWith("/")) {
+            Log.w(TAG, "Cannot dispatch ackEndpoint=$ackEndpoint: invalid relative path.")
+            pendingAckTracker.remove(alertId)
+            return
+        }
+
         val origin = configStore.serverOrigin
         val sessionCookie = configStore.sessionCookieValue
-        if (origin.isEmpty() || sessionCookie.isEmpty() || !ackEndpoint.startsWith("/")) {
-            Log.w(TAG, "Cannot dispatch ackEndpoint=$ackEndpoint: missing authenticated session.")
+        if (origin.isEmpty() || sessionCookie.isEmpty()) {
+            Log.w(TAG, "Deferring ackEndpoint=$ackEndpoint for alertId=$alertId: missing authenticated session.")
             return
         }
 
         ioExecutor.execute {
-            val url = "$origin$ackEndpoint"
-            val req = Request.Builder()
-                .url(url)
-                .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$sessionCookie")
-                .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            if (!inFlightAckIds.add(alertId)) {
+                return@execute
+            }
             try {
+                if (!pendingAckTracker.isPending(alertId)) {
+                    return@execute
+                }
+                val url = "$origin$ackEndpoint"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$sessionCookie")
+                    .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
                 ackHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        Log.e(TAG, "ackEndpoint POST $ackEndpoint failed with HTTP ${resp.code}")
-                    } else {
-                        Log.i(TAG, "ackEndpoint POST $ackEndpoint succeeded (${resp.code})")
+                    when {
+                        PendingAckTracker.isTerminalHttpStatus(resp.code) -> {
+                            pendingAckTracker.remove(alertId)
+                            Log.i(TAG, "ackEndpoint POST $ackEndpoint terminal (${resp.code}) for alertId=$alertId")
+                        }
+                        resp.code == 401 || resp.code == 403 -> {
+                            pendingAckTracker.remove(alertId)
+                            Log.w(
+                                TAG,
+                                "ackEndpoint POST $ackEndpoint rejected with HTTP ${resp.code} (session expired/revoked); dropping pending ack for alertId=$alertId"
+                            )
+                        }
+                        else -> {
+                            Log.e(TAG, "ackEndpoint POST $ackEndpoint failed with HTTP ${resp.code} for alertId=$alertId")
+                            scheduleAckRetry(alertId, ackEndpoint)
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "ackEndpoint POST $ackEndpoint network error", t)
+                Log.e(TAG, "ackEndpoint POST $ackEndpoint network error for alertId=$alertId", t)
+                scheduleAckRetry(alertId, ackEndpoint)
+            } finally {
+                inFlightAckIds.remove(alertId)
             }
         }
+    }
+
+    private fun scheduleAckRetry(alertId: String, ackEndpoint: String) {
+        val delayMs = pendingAckTracker.recordFailureAndGetRetryDelayMs(alertId)
+        if (delayMs == null) {
+            Log.w(TAG, "Dropping pending ack for alertId=$alertId after max attempts/age.")
+            return
+        }
+        Log.i(TAG, "Scheduling ack retry for alertId=$alertId in ${delayMs}ms.")
+        ioExecutor.schedule({
+            dispatchAckPost(alertId, ackEndpoint)
+        }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     private fun ensureAlertNotificationChannel() {

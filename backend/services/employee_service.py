@@ -70,6 +70,7 @@ EMPLOYEE_EVENT_RETENTION_DAYS = 7
 SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
 CALL_RING_TIMEOUT_SECONDS = 45
+BOOKING_END_ALARM_GRACE_MINUTES = 15
 
 DEFAULT_STUN_URLS: List[str] = [
     "stun:stun.l.google.com:19302",
@@ -1033,6 +1034,24 @@ def _format_sse_frame(event_type: str, data: Dict[str, Any], event_id: Optional[
     return "\n".join(lines)
 
 
+def _is_stale_booking_end_warning_event(
+    item: Dict[str, Any], now_utc: Optional[datetime] = None
+) -> bool:
+    if item.get("eventType") != "booking_end_warning":
+        return False
+    raw_created_at = item.get("createdAt")
+    if not raw_created_at:
+        return False
+    try:
+        created_at = datetime.fromisoformat(str(raw_created_at).rstrip("Z"))
+        if created_at.tzinfo is not None:
+            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+    except ValueError:
+        return False
+    ref_now = now_utc or datetime.utcnow()
+    return created_at <= ref_now - timedelta(minutes=BOOKING_END_ALARM_GRACE_MINUTES)
+
+
 async def stream_employee_events(
     request: Any,
     last_event_id: int = 0,
@@ -1063,6 +1082,8 @@ async def stream_employee_events(
             events = await asyncio.to_thread(fetch_employee_events_since, cursor)
             for item in events:
                 cursor = max(cursor, int(item["eventId"]))
+                if _is_stale_booking_end_warning_event(item):
+                    continue
                 yield _format_sse_frame(str(item["eventType"]), item, event_id=cursor)
                 last_emit_monotonic = time.monotonic()
 
@@ -1099,6 +1120,7 @@ __all__ = [
     "EMPLOYEE_EVENT_RETENTION_DAYS",
     "SSE_KEEPALIVE_INTERVAL_SECONDS",
     "CALL_RING_TIMEOUT_SECONDS",
+    "BOOKING_END_ALARM_GRACE_MINUTES",
     "DEFAULT_STUN_URLS",
     "DEFAULT_VOICE_TRIGGER_PHRASE",
     "DEFAULT_VOICE_TRIGGER_MESSAGE_1",

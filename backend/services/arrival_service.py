@@ -48,6 +48,7 @@ try:
         ThreadEvent,
     )
     from backend.services.employee_service import (
+        BOOKING_END_ALARM_GRACE_MINUTES,
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
         get_active_voice_guard_state,
@@ -75,6 +76,7 @@ except ImportError:
         ThreadEvent,
     )
     from services.employee_service import (
+        BOOKING_END_ALARM_GRACE_MINUTES,
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
         get_active_voice_guard_state,
@@ -125,6 +127,7 @@ ARRIVAL_ALERT_INTERVAL_SECONDS = 60
 ARRIVAL_ALERT_LEASE_SECONDS = 300
 ARRIVAL_AUTO_REPLY_BLOCK_WINDOW = timedelta(hours=2)
 CLIENT_ONLINE_THRESHOLD_SECONDS = 15
+MAX_BOOKING_END_ALARM_COUNT = 10
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -1532,6 +1535,26 @@ def process_due_arrival_alerts() -> int:
             .all()
         )
         for row in end_alarm_rows:
+            current_count = int(row.booking_end_alarm_count or 0)
+            past_grace = (
+                current_count >= 1
+                and row.end_time is not None
+                and hobart_naive_to_utc_naive(row.end_time)
+                + timedelta(minutes=BOOKING_END_ALARM_GRACE_MINUTES)
+                <= now
+            )
+            if current_count >= MAX_BOOKING_END_ALARM_COUNT or past_grace:
+                db.query(ArrivalSession).filter(
+                    ArrivalSession.id == row.id,
+                    ArrivalSession.booking_end_alarm_at.isnot(None),
+                    ArrivalSession.booking_end_alarm_acked_at.is_(None),
+                ).update({
+                    ArrivalSession.booking_end_alarm_at: None,
+                    ArrivalSession.booking_end_alarm_active: False,
+                }, synchronize_session=False)
+                db.commit()
+                continue
+
             claim_time = datetime.utcnow()
             lease_until = claim_time + timedelta(seconds=ARRIVAL_ALERT_LEASE_SECONDS)
             claimed = db.query(ArrivalSession).filter(

@@ -328,6 +328,77 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
         assert db.query(EmployeeAppEvent).filter(EmployeeAppEvent.alert_id == "booking:old").count() == 0
 
 
+def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_env):
+    TestingSession, _ = isolated_env
+    admin_client = TestClient(main.app)
+    admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
+    admin_client.post(
+        "/api/settings/employee-app",
+        json={
+            "employeeEnabled": True,
+            "employeeUsername": "staff",
+            "employeePassword": "staff-password-999",
+        },
+    )
+    emp_client = TestClient(main.app)
+    emp_client.post("/api/auth/login", json={"username": "staff", "password": "staff-password-999"})
+
+    now_utc = datetime.utcnow()
+    with TestingSession() as db:
+        anchor_ev = EmployeeAppEvent(
+            event_type="new_booking",
+            alert_id="booking:anchor",
+            payload_json=json.dumps({"title": "Anchor"}),
+            created_at=now_utc - timedelta(minutes=30),
+        )
+        stale_end_ev = EmployeeAppEvent(
+            event_type="booking_end_warning",
+            alert_id="booking_end:stale-sess",
+            payload_json=json.dumps({
+                "category": "booking_end_warning",
+                "title": "Stale End Warning",
+                "dedupeKey": "booking-end-warning:stale-sess:1",
+            }),
+            created_at=now_utc - timedelta(minutes=20),
+        )
+        old_arrival_ev = EmployeeAppEvent(
+            event_type="arrival_message",
+            alert_id="msg:old-ok",
+            payload_json=json.dumps({
+                "category": "arrival_message",
+                "title": "Old Arrival Msg",
+            }),
+            created_at=now_utc - timedelta(minutes=20),
+        )
+        recent_end_ev = EmployeeAppEvent(
+            event_type="booking_end_warning",
+            alert_id="booking_end:recent-sess",
+            payload_json=json.dumps({
+                "category": "booking_end_warning",
+                "title": "Recent End Warning",
+                "dedupeKey": "booking-end-warning:recent-sess:1",
+            }),
+            created_at=now_utc - timedelta(minutes=1),
+        )
+        db.add_all([anchor_ev, stale_end_ev, old_arrival_ev, recent_end_ev])
+        db.commit()
+        anchor_id = anchor_ev.id
+        stale_id = stale_end_ev.id
+        recent_id = recent_end_ev.id
+
+    sse_res = emp_client.get(
+        "/api/employee/events?streamTimeoutSeconds=0.05",
+        headers={"Last-Event-ID": str(anchor_id)},
+    )
+    assert sse_res.status_code == 200
+    body_text = sse_res.text
+    assert "Stale End Warning" not in body_text
+    assert f"id: {stale_id}\n" not in body_text
+    assert "Old Arrival Msg" in body_text
+    assert "Recent End Warning" in body_text
+    assert f"id: {recent_id}\n" in body_text
+
+
 def test_arrival_quick_replies_defaults_employee_update_persistence_and_validation(isolated_env):
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})

@@ -144,6 +144,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const hadFollowupAlertRef = useRef(false);
   const [bookingEndWarnings, setBookingEndWarnings] = useState<ArrivalSession[]>([]);
   const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
+  const [bookingEndWarningError, setBookingEndWarningError] = useState<string | null>(null);
   const triggeredBookingEndCyclesRef = useRef<Set<string>>(new Set());
   const [employeeBookingsTab, setEmployeeBookingsTab] = useState<'bookings' | 'availability'>(resolveEmployeeBookingsTab);
   const nativeBridge = getEmployeeNativeBridge();
@@ -476,10 +477,15 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const bookingEndWarning = bookingEndWarnings[0] || null;
   const showBookingEndWarningModal = Boolean(bookingEndWarning && !isStandalone);
 
+  useEffect(() => {
+    setBookingEndWarningError(null);
+  }, [bookingEndWarning?.id]);
+
   const acknowledgeBookingEndWarningModal = async () => {
     const warning = bookingEndWarning;
     if (!warning || acknowledgingBookingEndWarning) return;
     setAcknowledgingBookingEndWarning(true);
+    setBookingEndWarningError(null);
     try {
       await acknowledgeBookingEndWarning(warning.id);
       stopBookingEndRingtone();
@@ -488,32 +494,40 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       setBookingEndWarnings(
         refreshed.filter(s => Boolean(s.bookingEndAlarmActive) && !s.bookingEndAlarmAckedAt),
       );
-    } catch (error) {
-      console.warn('Could not acknowledge booking end warning:', error);
+    } catch (err) {
+      setBookingEndWarningError(err instanceof Error ? err.message : 'Failed to acknowledge warning.');
     } finally {
       setAcknowledgingBookingEndWarning(false);
     }
   };
 
-  const openBookingEndWarningThread = () => {
+  const openBookingEndWarningThread = async () => {
     const warning = bookingEndWarning;
     if (!warning) return;
     stopBookingEndRingtone();
+    setBookingEndWarningError(null);
     if (isEmployee || !warning.threadId) {
       const targetUrl = `/arrivals?session=${encodeURIComponent(warning.id)}`;
       setSelectedThreadId(null);
       setView('arrivals');
       window.history.pushState(null, '', targetUrl);
       window.dispatchEvent(new PopStateEvent('popstate'));
-      return;
+    } else {
+      setSelectedThreadId(warning.threadId);
+      setView('chat');
+      window.history.pushState(
+        null,
+        '',
+        `/chat?thread=${encodeURIComponent(warning.threadId)}&arrival=${encodeURIComponent(warning.id)}`,
+      );
     }
-    setSelectedThreadId(warning.threadId);
-    setView('chat');
-    window.history.pushState(
-      null,
-      '',
-      `/chat?thread=${encodeURIComponent(warning.threadId)}&arrival=${encodeURIComponent(warning.id)}`,
-    );
+    try {
+      await acknowledgeBookingEndWarning(warning.id);
+      setBookingEndWarningError(null);
+      setBookingEndWarnings(current => current.filter(item => item.id !== warning.id));
+    } catch (err) {
+      setBookingEndWarningError(err instanceof Error ? err.message : 'Failed to acknowledge warning.');
+    }
   };
 
   const customerArrivalAlert = customerArrivalAlerts[0] || null;
@@ -1100,11 +1114,20 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               <p className="text-sm font-bold text-rose-700">
                 About 5 minutes remaining in this booking.
               </p>
+              {bookingEndWarningError && (
+                <p
+                  role="alert"
+                  data-testid="booking-end-warning-error"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                >
+                  {bookingEndWarningError}
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3 px-5 pb-5">
               <button
                 type="button"
-                onClick={openBookingEndWarningThread}
+                onClick={() => void openBookingEndWarningThread()}
                 className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-700 hover:bg-slate-50"
               >
                 Open thread

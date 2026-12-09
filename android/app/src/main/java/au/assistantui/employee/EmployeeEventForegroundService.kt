@@ -374,6 +374,8 @@ class EmployeeEventForegroundService : Service() {
                 continue
             }
 
+            AlarmEngine.getInstance(this).flushPendingAcks()
+
             val reqBuilder = Request.Builder()
                 .url("$origin/api/employee/events")
                 .header("Accept", "text/event-stream")
