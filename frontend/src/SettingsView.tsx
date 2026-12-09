@@ -121,6 +121,7 @@ import {
   Send,
   PhoneCall,
   Smartphone,
+  Image,
 } from 'lucide-react';
 import {
   getIncomingAlarmSettings,
@@ -140,6 +141,8 @@ const BUILT_IN_TEMPLATE_VARIABLES = [
   { key: 'name', token: '{name}', label: 'Customer name', scope: 'Booking confirmation', description: 'Customer full or first name', required: true, required_status: 'required' },
   { key: 'service', token: '{service}', label: 'Booked service', scope: 'Booking confirmation', description: 'Selected service name', required: true, required_status: 'required' },
   { key: 'time', token: '{time}', label: 'Booking time', scope: 'Booking confirmation', description: 'Confirmed appointment time', required: true, required_status: 'required' },
+  { key: 'line_information_url', token: '{line_information_url}', label: 'Line information / bio URL', scope: 'SMS Line Profile', description: 'Customer-facing bio/info URL configured per SMS line', required: false, required_status: 'optional' },
+  { key: 'line_provider_name', token: '{line_provider_name}', label: 'Line provider name', scope: 'SMS Line Profile', description: 'Provider name configured per SMS line', required: false, required_status: 'optional' },
 ];
 
 const DEFAULT_BUSINESS_VARIABLES: BusinessVariable[] = [
@@ -2117,6 +2120,144 @@ export default function SettingsView() {
                 </button>
               </summary>
               <div className="p-3 sm:p-5 flex flex-col gap-4">
+                <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-3 text-[10px] leading-relaxed text-indigo-900">
+                  Non-empty business values are supplied to the AI automatically. Tap a prompt first, then tap any token below to insert it at the cursor.
+                </div>
+
+                <div>
+                  <h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-2">Built-in application tokens</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {BUILT_IN_TEMPLATE_VARIABLES.map((variable) => (
+                      <button
+                        key={variable.key}
+                        type="button"
+                        onClick={() => insertVariableToken(variable.key)}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50 cursor-pointer"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-[11px] font-semibold text-slate-700">{variable.label}</span>
+                          <span className="block text-[9px] text-slate-400">{variable.scope}</span>
+                        </span>
+                          <code className="text-[10px] font-bold text-indigo-700 shrink-0">{copiedVariableToken === variable.key ? 'Inserted' : `{${variable.key}}`}</code>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-2">Business detail tokens</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {businessVariables.map((variable) => (
+                      <button
+                        key={variable.key}
+                        type="button"
+                        onClick={() => insertVariableToken(variable.key)}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`h-2 w-2 rounded-full shrink-0 ${variable.value.trim() ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-1.5">
+                              <span className="block truncate text-[11px] font-semibold text-slate-700">{variable.label}</span>
+                              <span className="text-[9px] font-mono text-slate-400">({variable.key})</span>
+                            </span>
+                            <span className="block text-[9px] text-slate-400 truncate">{variable.description || (variable.value.trim() ? 'Value saved' : 'No value set')}</span>
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`text-[8px] font-bold uppercase px-1.5 py-0.5 rounded ${variable.required || variable.required_status === 'required' ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+                            {variable.required || variable.required_status === 'required' ? 'Required' : 'Optional'}
+                          </span>
+                          <code className="text-[10px] font-bold text-indigo-700">{copiedVariableToken === variable.key ? 'Inserted' : (variable.token || `{${variable.key}}`)}</code>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {showVariableEditor && (
+                  <div className="mt-1 rounded-xl border border-indigo-200 bg-slate-50 p-3 sm:p-4 flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-800">Manage business details</h3>
+                        <p className="text-[9px] text-slate-500 mt-0.5">Changes take effect after Save Variables.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={addBusinessVariable}
+                        className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Add custom
+                      </button>
+                    </div>
+                    {businessVariables.map((variable, index) => (
+                      <div key={`${variable.key}-${index}`} className="grid grid-cols-1 lg:grid-cols-[minmax(140px,0.8fr)_minmax(150px,0.9fr)_minmax(220px,1.6fr)_32px] gap-2 items-start rounded-lg border border-slate-200 bg-white p-2.5">
+                        <input
+                          aria-label="Variable label"
+                          value={variable.label}
+                          onChange={(event) => updateBusinessVariable(index, 'label', event.target.value)}
+                          disabled={variable.readOnly}
+                          className="w-full text-xs border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
+                          placeholder="Display label"
+                        />
+                        <div className="flex items-center rounded-lg border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-indigo-500">
+                          <span className="pl-2 text-xs font-mono text-slate-400">{'{'}</span>
+                          <input
+                            aria-label="Variable token"
+                            value={variable.key}
+                            onChange={(event) => updateBusinessVariable(index, 'key', event.target.value)}
+                            disabled={variable.readOnly}
+                            className="min-w-0 flex-1 border-0 bg-transparent py-2 text-xs font-mono focus:outline-none disabled:text-slate-500"
+                            placeholder="variable_name"
+                          />
+                          <span className="pr-2 text-xs font-mono text-slate-400">{'}'}</span>
+                        </div>
+                        <input
+                          aria-label="Variable value"
+                          value={variable.value}
+                          onChange={(event) => updateBusinessVariable(index, 'value', event.target.value)}
+                          disabled={variable.readOnly}
+                          className="w-full text-xs border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
+                          placeholder={variable.readOnly ? 'Managed from Services add-ons' : 'Business value'}
+                        />
+                        {variable.readOnly ? <span className="flex h-8 items-center justify-center text-[9px] font-bold text-slate-400" title="Managed from Services add-ons">Auto</span> : <button
+                          type="button"
+                          onClick={() => removeBusinessVariable(index)}
+                          title={`Remove ${variable.label || variable.key}`}
+                          className="h-8 w-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>}
+                      </div>
+                    ))}
+                    <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <p className="text-[9px] text-slate-500">Keys use lowercase letters, numbers, and underscores.</p>
+                      <button
+                        type="button"
+                        onClick={handleSaveBusinessVariables}
+                        disabled={savingBusinessVariables}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs px-4 py-2 rounded-lg font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingBusinessVariables ? 'Saving...' : 'Save Variables'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </details>
+
+            {/* Photos & Media Section */}
+            <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Image className="w-5 h-5 text-indigo-600" />
+                  <div>
+                    <h2 className="font-bold text-slate-800 text-sm">Photos &amp; Media</h2>
+                    <p className="text-[10px] text-slate-500 mt-0.5">Manage your provider avatar and AI photos available for MMS.</p>
+                  </div>
+                </div>
+              </summary>
+              <div className="p-3 sm:p-5 flex flex-col gap-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="size-14 shrink-0 overflow-hidden rounded-full border border-slate-200 bg-slate-200 flex items-center justify-center">
@@ -2296,130 +2437,6 @@ export default function SettingsView() {
                     </div>
                   )}
                 </div>
-
-                <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-3 text-[10px] leading-relaxed text-indigo-900">
-                  Non-empty business values are supplied to the AI automatically. Tap a prompt first, then tap any token below to insert it at the cursor.
-                </div>
-
-                <div>
-                  <h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-2">Built-in application tokens</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {BUILT_IN_TEMPLATE_VARIABLES.map((variable) => (
-                      <button
-                        key={variable.key}
-                        type="button"
-                        onClick={() => insertVariableToken(variable.key)}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50 cursor-pointer"
-                      >
-                        <span className="min-w-0">
-                          <span className="block text-[11px] font-semibold text-slate-700">{variable.label}</span>
-                          <span className="block text-[9px] text-slate-400">{variable.scope}</span>
-                        </span>
-                          <code className="text-[10px] font-bold text-indigo-700 shrink-0">{copiedVariableToken === variable.key ? 'Inserted' : `{${variable.key}}`}</code>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-2">Business detail tokens</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {businessVariables.map((variable) => (
-                      <button
-                        key={variable.key}
-                        type="button"
-                        onClick={() => insertVariableToken(variable.key)}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50 cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className={`h-2 w-2 rounded-full shrink-0 ${variable.value.trim() ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                          <span className="min-w-0">
-                            <span className="flex items-center gap-1.5">
-                              <span className="block truncate text-[11px] font-semibold text-slate-700">{variable.label}</span>
-                              <span className="text-[9px] font-mono text-slate-400">({variable.key})</span>
-                            </span>
-                            <span className="block text-[9px] text-slate-400 truncate">{variable.description || (variable.value.trim() ? 'Value saved' : 'No value set')}</span>
-                          </span>
-                        </span>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className={`text-[8px] font-bold uppercase px-1.5 py-0.5 rounded ${variable.required || variable.required_status === 'required' ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
-                            {variable.required || variable.required_status === 'required' ? 'Required' : 'Optional'}
-                          </span>
-                          <code className="text-[10px] font-bold text-indigo-700">{copiedVariableToken === variable.key ? 'Inserted' : (variable.token || `{${variable.key}}`)}</code>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {showVariableEditor && (
-                  <div className="mt-1 rounded-xl border border-indigo-200 bg-slate-50 p-3 sm:p-4 flex flex-col gap-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <h3 className="text-xs font-bold text-slate-800">Manage business details</h3>
-                        <p className="text-[9px] text-slate-500 mt-0.5">Changes take effect after Save Variables.</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={addBusinessVariable}
-                        className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" /> Add custom
-                      </button>
-                    </div>
-                    {businessVariables.map((variable, index) => (
-                      <div key={`${variable.key}-${index}`} className="grid grid-cols-1 lg:grid-cols-[minmax(140px,0.8fr)_minmax(150px,0.9fr)_minmax(220px,1.6fr)_32px] gap-2 items-start rounded-lg border border-slate-200 bg-white p-2.5">
-                        <input
-                          aria-label="Variable label"
-                          value={variable.label}
-                          onChange={(event) => updateBusinessVariable(index, 'label', event.target.value)}
-                          disabled={variable.readOnly}
-                          className="w-full text-xs border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
-                          placeholder="Display label"
-                        />
-                        <div className="flex items-center rounded-lg border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-indigo-500">
-                          <span className="pl-2 text-xs font-mono text-slate-400">{'{'}</span>
-                          <input
-                            aria-label="Variable token"
-                            value={variable.key}
-                            onChange={(event) => updateBusinessVariable(index, 'key', event.target.value)}
-                            disabled={variable.readOnly}
-                            className="min-w-0 flex-1 border-0 bg-transparent py-2 text-xs font-mono focus:outline-none disabled:text-slate-500"
-                            placeholder="variable_name"
-                          />
-                          <span className="pr-2 text-xs font-mono text-slate-400">{'}'}</span>
-                        </div>
-                        <input
-                          aria-label="Variable value"
-                          value={variable.value}
-                          onChange={(event) => updateBusinessVariable(index, 'value', event.target.value)}
-                          disabled={variable.readOnly}
-                          className="w-full text-xs border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
-                          placeholder={variable.readOnly ? 'Managed from Services add-ons' : 'Business value'}
-                        />
-                        {variable.readOnly ? <span className="flex h-8 items-center justify-center text-[9px] font-bold text-slate-400" title="Managed from Services add-ons">Auto</span> : <button
-                          type="button"
-                          onClick={() => removeBusinessVariable(index)}
-                          title={`Remove ${variable.label || variable.key}`}
-                          className="h-8 w-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>}
-                      </div>
-                    ))}
-                    <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <p className="text-[9px] text-slate-500">Keys use lowercase letters, numbers, and underscores.</p>
-                      <button
-                        type="button"
-                        onClick={handleSaveBusinessVariables}
-                        disabled={savingBusinessVariables}
-                        className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs px-4 py-2 rounded-lg font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        {savingBusinessVariables ? 'Saving...' : 'Save Variables'}
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
             </details>
 
