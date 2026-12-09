@@ -178,6 +178,7 @@ def test_generate_bootcamp_tori_reply_uses_shared_sms_prompt_bundle(monkeypatch,
     user_content = captured["input"][-1]["content"]
     assert "Provider isolation rule:" in instructions
     assert "Safety rule:" in instructions
+    assert "Boot Camp uncertainty rule" not in instructions
     assert "Current SMS line information link: example.com/tori." in instructions
     assert "https://example.com/tori" not in instructions
     assert "[LINE-PROMPT:primary]" in user_content
@@ -189,7 +190,7 @@ def test_generate_bootcamp_tori_reply_uses_shared_sms_prompt_bundle(monkeypatch,
 
 
 @pytest.mark.parametrize(
-    "missing_rate_reply",
+    "uncertain_or_casual_reply",
     [
         "Wantirna. I don't have the 1hr GFE rate here though.",
         "Wantirna. I don't have the 30 or 60 min rates handy, sorry.",
@@ -199,13 +200,14 @@ def test_generate_bootcamp_tori_reply_uses_shared_sms_prompt_bundle(monkeypatch,
         "Let me check and get back to you.",
     ],
 )
-def test_generate_bootcamp_tori_reply_missing_rate_admissions_trigger_handoff(
+def test_generate_bootcamp_tori_reply_passes_uncertain_replies_through_without_refusal_handoff(
     monkeypatch,
-    missing_rate_reply,
+    uncertain_or_casual_reply,
 ):
+    assert main.BOOTCAMP_REFUSAL_RE.search(uncertain_or_casual_reply) is not None
     fake_client = SimpleNamespace(
         responses=SimpleNamespace(
-            create=lambda **_kwargs: SimpleNamespace(output_text=missing_rate_reply)
+            create=lambda **_kwargs: SimpleNamespace(output_text=uncertain_or_casual_reply)
         )
     )
     monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
@@ -220,8 +222,32 @@ def test_generate_bootcamp_tori_reply_missing_rate_admissions_trigger_handoff(
         style_profile=DEFAULT_STYLE_PROFILE,
     )
 
+    assert handoff_reason is None
+    assert reply == uncertain_or_casual_reply
+
+
+def test_generate_bootcamp_tori_reply_explicit_handoff_marker_returns_reason_directly(monkeypatch):
+    fake_client = SimpleNamespace(
+        responses=SimpleNamespace(
+            create=lambda **_kwargs: SimpleNamespace(
+                output_text="[[HANDOFF: Missing 90 min rate]]"
+            )
+        )
+    )
+    monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
+    monkeypatch.setattr(
+        main.bootcamp_service,
+        "build_read_only_calendar_context",
+        lambda _now: "Read-only calendar snapshot",
+    )
+
+    reply, handoff_reason = main.bootcamp_service.generate_bootcamp_tori_reply(
+        history=[{"role": "persona", "text": "How much for 90 mins?"}],
+        style_profile=DEFAULT_STYLE_PROFILE,
+    )
+
     assert reply == ""
-    assert handoff_reason is not None and handoff_reason != ""
+    assert handoff_reason == "Missing 90 min rate"
 
 
 @pytest.mark.parametrize(

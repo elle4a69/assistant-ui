@@ -233,20 +233,25 @@ def test_bootcamp_prompts_ground_adult_companion_context_and_reject_unrelated_ha
     assert tori_reply
     assert handoff is None
     tori_instructions = captured[1]["instructions"]
-    assert "unrelated non-companion service" in tori_instructions
-    assert "[[HANDOFF: ...]]" in tori_instructions
+    assert tori_instructions == "Base instructions"
+    assert "Boot Camp uncertainty rule" not in tori_instructions
 
 
-def test_bootcamp_tori_instructions_prefer_answering_from_supplied_knowledge(monkeypatch):
+def test_bootcamp_tori_instructions_match_live_sms_prompt_bundle(monkeypatch):
     from types import SimpleNamespace
     import services.bootcamp_service as bootcamp_service
 
     captured: list[dict] = []
+    bundle_calls: list[dict] = []
 
     class FakeResponses:
         def create(self, **kwargs):
             captured.append(kwargs)
             return SimpleNamespace(output_text="Yep, off-street parking is available out of sight.")
+
+    def fake_bundle(query, **kwargs):
+        bundle_calls.append({"query": query, **kwargs})
+        return ("Base instructions", "Enriched user prompt", {}, bool(kwargs.get("booking_or_availability")))
 
     monkeypatch.setattr(
         bootcamp_service,
@@ -254,20 +259,31 @@ def test_bootcamp_tori_instructions_prefer_answering_from_supplied_knowledge(mon
         SimpleNamespace(responses=FakeResponses()),
     )
     monkeypatch.setattr(bootcamp_service, "build_read_only_calendar_context", lambda _now: "Available 2pm-5pm")
-    monkeypatch.setattr(
-        bootcamp_service,
-        "build_sms_prompt_bundle",
-        lambda *_args, **_kwargs: ("Base instructions", "Enriched user prompt", {}, False),
-    )
+    monkeypatch.setattr(bootcamp_service, "build_sms_prompt_bundle", fake_bundle)
 
+    # Non-booking turn passes active style_profile
+    monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: False)
     tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
         [{"role": "persona", "text": "Is parking discreet and private?"}],
         DEFAULT_STYLE_PROFILE,
     )
+    assert tori_reply == "Yep, off-street parking is available out of sight."
+    assert handoff is None
+    assert captured[0]["instructions"] == "Base instructions"
+    assert "Boot Camp uncertainty rule" not in captured[0]["instructions"]
+    assert bundle_calls[0]["use_line_user_prompt"] is True
+    assert bundle_calls[0]["booking_or_availability"] is False
+    assert bundle_calls[0]["style_profile"] == DEFAULT_STYLE_PROFILE
+
+    # Booking/availability turn passes style_profile=None (matching live SMS)
+    monkeypatch.setattr(bootcamp_service, "is_booking_or_availability_turn", lambda _text: True)
+    tori_reply, handoff = bootcamp_service.generate_bootcamp_tori_reply(
+        [{"role": "persona", "text": "Are you free tonight at 8pm?"}],
+        DEFAULT_STYLE_PROFILE,
+    )
     assert tori_reply
     assert handoff is None
-    tori_instructions = captured[0]["instructions"]
-    assert "general boundaries" in tori_instructions
-    assert "parking, privacy, payment, or booking steps" in tori_instructions
-    assert "answer naturally and directly in casual first-person voice instead of handing off" in tori_instructions
-    assert "[[HANDOFF: concise reason]]" in tori_instructions
+    assert captured[1]["instructions"] == "Base instructions"
+    assert bundle_calls[1]["use_line_user_prompt"] is True
+    assert bundle_calls[1]["booking_or_availability"] is True
+    assert bundle_calls[1]["style_profile"] is None

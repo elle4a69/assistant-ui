@@ -27,7 +27,6 @@ try:
         suppress_unrequested_payment_details,
     )
     from backend.services.learning_service import _parse_json_object
-    from backend.bootcamp import clarification_for_handoff
 except ImportError:
     from core.config import BOOTCAMP_STORE, BOOTCAMP_OPENINGS_FILE, PROMPTS_DIR
     from core.constants import BOOTCAMP_HANDOFF_RE, BOOTCAMP_REFUSAL_RE
@@ -45,10 +44,6 @@ except ImportError:
         suppress_unrequested_payment_details,
     )
     from services.learning_service import _parse_json_object
-    try:
-        from bootcamp import clarification_for_handoff
-    except ImportError:
-        from backend.bootcamp import clarification_for_handoff
 
 logger = logging.getLogger(__name__)
 
@@ -76,36 +71,15 @@ def generate_bootcamp_tori_reply(
     )
     local_now = current_business_time()
     calendar_context = build_read_only_calendar_context(local_now)
+    booking_or_availability = is_booking_or_availability_turn(latest)
     instructions, enriched, _business_variables, _booking_or_availability = build_sms_prompt_bundle(
         latest,
         account_key="primary",
         slots_str=calendar_context,
         now_local=local_now,
-        style_profile=style_profile,
-        booking_or_availability=is_booking_or_availability_turn(latest),
-    )
-    instructions += (
-        "\n\nBoot Camp uncertainty rule: use a clarification ladder. First ask one short, "
-        "natural customer question for any missing service, duration, date, time, or "
-        "location. Never hand off merely because the customer has not selected a service "
-        "or supplied ordinary booking details. If the supplied knowledge, settings, or "
-        "calendar already cover the customer's question — including general boundaries, "
-        "pre-visit preferences, parking, privacy, payment, or booking steps — answer "
-        "naturally and directly in casual first-person voice instead of handing off. "
-        "Reserve [[HANDOFF: concise reason]] strictly for a specific, concrete question "
-        "(such as a specific unlisted act/boundary or a missing rate for an offered service) "
-        "that has NO answer anywhere in the supplied knowledge, settings, or calendar, and "
-        "output exactly [[HANDOFF: concise reason]] instead of telling the customer you "
-        "don't have the rate or info handy. Do not hand off when a customer asks for an "
-        "obviously unrelated non-companion service (such as admin support, home organizing, "
-        "haircuts, counselling, cleaning, or tattoos): reply directly and briefly that you "
-        "don't offer that, and reserve [[HANDOFF: ...]] for genuinely unrecorded companion "
-        "policies, boundaries, or missing rates for offered services. Do not guess, judge, "
-        "deny, or close the conversation. The supplied read-only calendar snapshot is "
-        "authoritative: answer availability directly when the requested time is inside "
-        "working hours and does not overlap a busy period. Never claim the booking is "
-        "confirmed. Direct adult business terminology is expected context, but never "
-        "invent consent or a service."
+        style_profile=None if booking_or_availability else style_profile,
+        booking_or_availability=booking_or_availability,
+        use_line_user_prompt=True,
     )
 
     model_input = []
@@ -132,12 +106,7 @@ def generate_bootcamp_tori_reply(
     handoff_match = BOOTCAMP_HANDOFF_RE.search(reply)
     if handoff_match:
         reason = (handoff_match.group(1) or "Human guidance requested").strip()
-        clarification = clarification_for_handoff(reason, latest)
-        if clarification:
-            return clarification, None
         return "", reason
-    if BOOTCAMP_REFUSAL_RE.search(reply):
-        return "", "Possible refusal or contradiction—human review required"
     return reply, None
 
 
