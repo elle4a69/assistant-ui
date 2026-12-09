@@ -13,23 +13,37 @@ from fastapi import HTTPException
 try:
     from backend.core.config import BOOTCAMP_STORE, BOOTCAMP_OPENINGS_FILE, PROMPTS_DIR
     from backend.core.constants import BOOTCAMP_HANDOFF_RE, BOOTCAMP_REFUSAL_RE
-    from backend.core.clients import openai_client
-    from backend.core.utils import sanitize_outgoing_urls
+    from backend.core.clients import get_line_business_variable_values, openai_client
+    from backend.core.utils import sanitize_outgoing_urls, strip_business_url_variables
     from backend.knowledge import get_style_examples, render_template_variables
-    from backend.services.settings_service import build_business_context, get_business_variable_values
-    from backend.services.booking_service import build_read_only_calendar_context
-    from backend.services.sms_service import build_model_instructions
+    from backend.services.booking_service import (
+        build_read_only_calendar_context,
+        current_business_time,
+        is_booking_or_availability_turn,
+    )
+    from backend.services.sms_service import (
+        build_model_instructions,
+        build_sms_prompt_bundle,
+        suppress_unrequested_payment_details,
+    )
     from backend.services.learning_service import _parse_json_object
     from backend.bootcamp import clarification_for_handoff
 except ImportError:
     from core.config import BOOTCAMP_STORE, BOOTCAMP_OPENINGS_FILE, PROMPTS_DIR
     from core.constants import BOOTCAMP_HANDOFF_RE, BOOTCAMP_REFUSAL_RE
-    from core.clients import openai_client
-    from core.utils import sanitize_outgoing_urls
+    from core.clients import get_line_business_variable_values, openai_client
+    from core.utils import sanitize_outgoing_urls, strip_business_url_variables
     from knowledge import get_style_examples, render_template_variables
-    from services.settings_service import build_business_context, get_business_variable_values
-    from services.booking_service import build_read_only_calendar_context
-    from services.sms_service import build_model_instructions
+    from services.booking_service import (
+        build_read_only_calendar_context,
+        current_business_time,
+        is_booking_or_availability_turn,
+    )
+    from services.sms_service import (
+        build_model_instructions,
+        build_sms_prompt_bundle,
+        suppress_unrequested_payment_details,
+    )
     from services.learning_service import _parse_json_object
     try:
         from bootcamp import clarification_for_handoff
@@ -60,44 +74,26 @@ def generate_bootcamp_tori_reply(
         (item["text"] for item in reversed(history) if item.get("role") == "persona"),
         "",
     )
-    system_prompt_path = os.path.join(PROMPTS_DIR, "system_prompt.txt")
-    user_prompt_path = os.path.join(PROMPTS_DIR, "user_prompt.txt")
-    system_prompt = "You are Tori. Reply naturally and briefly."
-    user_prompt = "Customer message: {message}\nBusiness context:\n{knowledge}\nCalendar:\n{slots}"
-    if os.path.exists(system_prompt_path):
-        with open(system_prompt_path, "r", encoding="utf-8") as handle:
-            system_prompt = handle.read()
-    if os.path.exists(user_prompt_path):
-        with open(user_prompt_path, "r", encoding="utf-8") as handle:
-            user_prompt = handle.read()
-
-    from zoneinfo import ZoneInfo
-
-    tz_hobart = ZoneInfo("Australia/Hobart")
-    local_now = datetime.now(tz_hobart)
-    business_context = build_business_context(latest)
+    local_now = current_business_time()
     calendar_context = build_read_only_calendar_context(local_now)
-    business_variables = get_business_variable_values()
-    enriched = render_template_variables(user_prompt, {
-        **business_variables,
-        "message": latest,
-        "knowledge": business_context,
-        "slots": calendar_context,
-    })
-    system_prompt = render_template_variables(system_prompt, {
-        **business_variables,
-        "current_time": local_now.strftime("%Y-%m-%d %H:%M:%S %Z"),
-    })
-    examples = get_style_examples(latest)
-    instructions = build_model_instructions(system_prompt, examples, style_profile)
+    instructions, enriched, _business_variables, _booking_or_availability = build_sms_prompt_bundle(
+        latest,
+        account_key="primary",
+        slots_str=calendar_context,
+        now_local=local_now,
+        style_profile=style_profile,
+        booking_or_availability=is_booking_or_availability_turn(latest),
+    )
     instructions += (
         "\n\nBoot Camp uncertainty rule: use a clarification ladder. First ask one short, "
         "natural customer question for any missing service, duration, date, time, or "
         "location. Never hand off merely because the customer has not selected a service "
-        "or supplied ordinary booking details. Only when the customer has supplied enough "
-        "detail and the answer still requires Tori's unrecorded personal preference, "
-        "boundary, interpretation, or business decision, output exactly "
-        "[[HANDOFF: concise reason]]. Do not guess, judge, deny, or close the conversation. "
+        "or supplied ordinary booking details. When the customer asks for missing prices or "
+        "rates, unlisted services or durations, or unrecorded business facts or policies — "
+        "or when the answer still requires Tori's unrecorded personal preference, boundary, "
+        "interpretation, or business decision — you MUST output exactly "
+        "[[HANDOFF: concise reason]] instead of telling the customer you don't have the "
+        "rate or info handy. Do not guess, judge, deny, or close the conversation. "
         "The supplied read-only calendar snapshot is authoritative: answer availability "
         "directly when the requested time is inside working hours and does not overlap a "
         "busy period. Never claim the booking is confirmed. "
@@ -121,6 +117,8 @@ def generate_bootcamp_tori_reply(
             store=False,
         )
         reply = sanitize_outgoing_urls((response.output_text or "").strip()) or ""
+        if not BOOTCAMP_HANDOFF_RE.search(reply):
+            reply = suppress_unrequested_payment_details(reply, latest)
     except Exception as exc:
         return "", f"Tori API error: {exc}"
 
@@ -152,18 +150,19 @@ def generate_bootcamp_information_resolution(
     if not latest:
         raise HTTPException(status_code=409, detail="This Boot Camp thread has no customer message to answer.")
 
-    system_prompt_path = os.path.join(PROMPTS_DIR, "system_prompt.txt")
+    prompts_dir = _dyn("PROMPTS_DIR", PROMPTS_DIR)
+    system_prompt_path = os.path.join(prompts_dir, "system_prompt.txt")
     system_prompt = "You are Tori. Reply naturally and briefly."
     if os.path.exists(system_prompt_path):
         with open(system_prompt_path, "r", encoding="utf-8") as handle:
             system_prompt = handle.read()
 
-    from zoneinfo import ZoneInfo
-
-    local_now = datetime.now(ZoneInfo("Australia/Hobart"))
+    local_now = current_business_time()
+    biz_vars_fn = _dyn("get_line_business_variable_values", get_line_business_variable_values)
+    business_variables = strip_business_url_variables(biz_vars_fn("primary"))
     system_prompt = render_template_variables(system_prompt, {
-        **get_business_variable_values(),
-        "current_time": local_now.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        **business_variables,
+        "current_time": local_now.strftime("%A %d %B %Y, %I:%M %p %Z"),
     })
     instructions = build_model_instructions(
         system_prompt,

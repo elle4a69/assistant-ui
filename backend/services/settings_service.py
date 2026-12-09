@@ -153,6 +153,7 @@ def get_live_services_context(account_key: str = "primary") -> str:
     if not services and not addons:
         return ""
 
+    summary_lines: List[str] = []
     rendered = ["[Live services and prices from Settings]"]
     for service in services:
         if not isinstance(service, dict):
@@ -168,7 +169,8 @@ def get_live_services_context(account_key: str = "primary") -> str:
         if price is not None:
             details.append(f"Price: ${price}")
         duration = service.get("duration")
-        if duration is not None and service.get("showDuration", True) is not False:
+        show_duration = duration is not None and service.get("showDuration", True) is not False
+        if show_duration:
             details.append(f"Duration: {duration} minutes")
         description = re.sub(
             r"\s+", " ", str(service.get("description", "")).strip()
@@ -176,6 +178,15 @@ def get_live_services_context(account_key: str = "primary") -> str:
         if description:
             details.append(f"Description: {description}")
         rendered.append("\n".join(details))
+
+        summary_label = f"{name} ({duration} mins)" if show_duration else name
+        if price is not None:
+            summary_lines.append(f"- {summary_label}: ${price}")
+        else:
+            summary_lines.append(f"- {summary_label}")
+
+    if summary_lines:
+        rendered.insert(1, "[Quick service & rate summary]\n" + "\n".join(summary_lines))
 
     if addons:
         rendered.append(

@@ -31,8 +31,15 @@ BOOTCAMP_HANDOFF_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 BOOTCAMP_REFUSAL_RE = re.compile(
-    r"\b(?:i can(?:not|'t)|i(?:'m| am) unable|can't assist|cannot assist|"
-    r"not able to help|must have been a mistake|don't offer that|do not offer that)\b",
+    r"\b(?:i can(?:not|['\u2019]t)|i(?:['\u2019]m| am) unable|can['\u2019]t assist|cannot assist|"
+    r"not able to help|must have been a mistake|don['\u2019]t offer that|do not offer that|"
+    r"i\s+(?:don['\u2019]t|do not)\s+have\b[^.!?\n]{0,60}\b(?:rates?|pric(?:e|es|ing)|info(?:rmation)?|details?)|"
+    r"i\s+(?:don['\u2019]t|do not)\s+have\s+(?:that|it|those|them)\s+(?:handy|here|on\s+me|in\s+front\s+of\s+me)|"
+    r"(?:not|isn['\u2019]t|aren['\u2019]t)\s+listed|"
+    r"i\s+(?:don['\u2019]t|do not)\s+know\b[^.!?\n]{0,40}\b(?:rates?|pric(?:e|es|ing)|cost|info(?:rmation)?|details?)|"
+    r"can(?:not|['\u2019]t)\s+quote|"
+    r"let\s+me\s+(?:check|double[- ]?check|confirm\s+that|find\s+out)|"
+    r"get\s+back\s+to\s+you)\b",
     re.IGNORECASE,
 )
 

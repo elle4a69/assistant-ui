@@ -293,6 +293,121 @@ def build_model_instructions(
     return instructions
 
 
+def build_sms_prompt_bundle(
+    query: str,
+    *,
+    account_key: str = "primary",
+    slots_str: str = "",
+    now_local: Optional[datetime] = None,
+    style_profile: Optional[Dict[str, Any]] = None,
+    booking_or_availability: Optional[bool] = None,
+    retrieved_context: Optional[str] = None,
+    use_line_user_prompt: bool = True,
+    message_text: Optional[str] = None,
+) -> tuple[str, str, Dict[str, Any], bool]:
+    """Assemble the shared live-SMS prompt instructions and rendered user prompt."""
+    if booking_or_availability is None:
+        turn_check_fn = _dyn("is_booking_or_availability_turn", None)
+        if turn_check_fn is None:
+            try:
+                from backend.services.booking_service import is_booking_or_availability_turn as turn_check_fn
+            except ImportError:
+                from services.booking_service import is_booking_or_availability_turn as turn_check_fn
+        booking_or_availability_flag = bool(callable(turn_check_fn) and turn_check_fn(query))
+    else:
+        booking_or_availability_flag = bool(booking_or_availability)
+
+    prompts_dir = _dyn("PROMPTS_DIR", PROMPTS_DIR)
+    system_prompt_path = os.path.join(prompts_dir, "system_prompt.txt")
+    user_prompt_path = os.path.join(prompts_dir, "user_prompt.txt")
+
+    system_prompt_tmpl = "You are a helpful, friendly customer service agent. Use the context and slots."
+    if os.path.exists(system_prompt_path):
+        with open(system_prompt_path, "r", encoding="utf-8") as f:
+            system_prompt_tmpl = f.read()
+    user_prompt_tmpl = "Customer message: {message}\nKnowledge context:\n{knowledge}\nCalendar openings:\n{slots}"
+    if os.path.exists(user_prompt_path):
+        with open(user_prompt_path, "r", encoding="utf-8") as f:
+            user_prompt_tmpl = f.read()
+
+    if use_line_user_prompt:
+        line_prompt_fn = _dyn("effective_line_user_prompt", effective_line_user_prompt)
+        user_prompt_tmpl = line_prompt_fn(account_key, user_prompt_tmpl)
+
+    biz_vars_fn = _dyn("get_line_business_variable_values", get_line_business_variable_values)
+    business_variables = strip_business_url_variables(biz_vars_fn(account_key))
+
+    now_local = now_local or current_business_time()
+    current_time = now_local.strftime("%A %d %B %Y, %I:%M %p %Z")
+
+    if retrieved_context is None:
+        auth_ctx_fn = _dyn("build_authority_context", None)
+        if auth_ctx_fn is None:
+            try:
+                from backend.services.auth_service import build_authority_context as auth_ctx_fn
+            except ImportError:
+                from services.auth_service import build_authority_context as auth_ctx_fn
+        retrieved_context = auth_ctx_fn(
+            query,
+            account_key,
+            booking_or_availability=booking_or_availability_flag,
+        ) if callable(auth_ctx_fn) else ""
+
+    render_fn = _dyn("render_template_variables", None)
+    if render_fn is None:
+        try:
+            from backend.knowledge import render_template_variables as render_fn
+        except ImportError:
+            from knowledge import render_template_variables as render_fn
+
+    system_prompt_rendered = render_fn(system_prompt_tmpl, {
+        **business_variables,
+        "current_time": current_time,
+    })
+    user_prompt_rendered = render_fn(user_prompt_tmpl, {
+        **business_variables,
+        "message": query if message_text is None else message_text,
+        "knowledge": retrieved_context,
+        "slots": slots_str,
+    })
+
+    get_examples_fn = _dyn("get_style_examples", None)
+    if get_examples_fn is None:
+        try:
+            from backend.knowledge import get_style_examples as get_examples_fn
+        except ImportError:
+            from knowledge import get_style_examples as get_examples_fn
+
+    examples = [] if booking_or_availability_flag else (
+        get_examples_fn(query, account_key=account_key) if callable(get_examples_fn) else []
+    )
+    instructions = build_model_instructions(
+        system_prompt_rendered,
+        examples,
+        style_profile,
+    )
+    line_information_url = business_variables.get("line_information_url", "").strip()
+    if line_information_url:
+        instructions += (
+            "\n\nCurrent SMS line information link: "
+            f"{line_information_url}. Use only this line's link when the customer asks for it."
+        )
+    instructions += (
+        "\n\nProvider isolation rule: Respond only from the services, settings, knowledge and live data "
+        "available to the provider handling this conversation. Never mention another SMS line or another "
+        "provider's services. Never infer that a service is offered when it is absent from the current "
+        "provider catalogue. Prices and durations must come from the current provider catalogue; availability "
+        "must come from the current provider live calendar."
+    )
+    instructions += (
+        "\n\nSafety rule: never send a holding response such as 'I'll get back to you', "
+        "'I can't check that right now', 'just a sec', or similar. If the supplied facts "
+        "do not support a direct, correct reply, output exactly [[HANDOFF: concise reason]]. "
+        "A human reply later than the customer's message is authoritative; do not contradict it."
+    )
+    return instructions, user_prompt_rendered, business_variables, booking_or_availability_flag
+
+
 def current_business_time() -> datetime:
     fn = _dyn("current_business_time", None)
     if callable(fn) and fn is not current_business_time:
@@ -1950,49 +2065,25 @@ def run_sms_reply_logic(
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             thread.pending_booking = None
 
-    prompts_dir = _dyn("PROMPTS_DIR", PROMPTS_DIR)
-    system_prompt_path = os.path.join(prompts_dir, "system_prompt.txt")
-    user_prompt_path = os.path.join(prompts_dir, "user_prompt.txt")
-
-    system_prompt_tmpl = "You are a helpful, friendly customer service agent. Use the context and slots."
-    if os.path.exists(system_prompt_path):
-        with open(system_prompt_path, "r", encoding="utf-8") as f:
-            system_prompt_tmpl = f.read()
-    user_prompt_tmpl = "Customer message: {message}\nKnowledge context:\n{knowledge}\nCalendar openings:\n{slots}"
-    if os.path.exists(user_prompt_path):
-        with open(user_prompt_path, "r", encoding="utf-8") as f:
-            user_prompt_tmpl = f.read()
-
-    line_prompt_fn = _dyn("effective_line_user_prompt", effective_line_user_prompt)
-    user_prompt_tmpl = line_prompt_fn(thread.sms_account_key, user_prompt_tmpl)
-
-    biz_vars_fn = _dyn("get_line_business_variable_values", get_line_business_variable_values)
-    business_variables = strip_business_url_variables(biz_vars_fn(thread.sms_account_key))
-
-    render_fn = _dyn("render_template_variables", None)
-    if render_fn is None:
-        try:
-            from backend.knowledge import render_template_variables as render_fn
-        except ImportError:
-            from knowledge import render_template_variables as render_fn
-
-    system_prompt_rendered = render_fn(system_prompt_tmpl, {
-        **business_variables,
-        "current_time": now_local.strftime("%A %d %B %Y, %I:%M %p %Z"),
-    })
-    outbound_instruction_reference = system_prompt_rendered
     timestamped_current_turn = timestamped_customer_burst(
         history_msgs,
         effective_body,
         burst_received_at,
         now_local,
     )
-    user_prompt_rendered = render_fn(user_prompt_tmpl, {
-        **business_variables,
-        "message": timestamped_current_turn,
-        "knowledge": retrieved_context,
-        "slots": slots_str,
-    })
+    style_store = _dyn("STYLE_PROFILE_STORE", STYLE_PROFILE_STORE)
+    instructions, user_prompt_rendered, business_variables, _ = build_sms_prompt_bundle(
+        effective_body,
+        account_key=thread.sms_account_key,
+        slots_str=slots_str,
+        now_local=now_local,
+        style_profile=None if booking_or_availability_turn else style_store.get_applied(),
+        booking_or_availability=booking_or_availability_turn,
+        retrieved_context=retrieved_context,
+        use_line_user_prompt=True,
+        message_text=timestamped_current_turn,
+    )
+    outbound_instruction_reference = instructions
 
     assistant_reply: Optional[str] = precomputed_reply
     if assistant_reply is None and thread.sms_account_key == "primary":
@@ -2082,28 +2173,6 @@ def run_sms_reply_logic(
                     "strict": True,
                 })
 
-            get_examples_fn = _dyn("get_style_examples", None)
-            if get_examples_fn is None:
-                try:
-                    from backend.knowledge import get_style_examples as get_examples_fn
-                except ImportError:
-                    from knowledge import get_style_examples as get_examples_fn
-
-            examples = [] if booking_or_availability_turn else (
-                get_examples_fn(effective_body, account_key=thread.sms_account_key) if callable(get_examples_fn) else []
-            )
-            style_store = _dyn("STYLE_PROFILE_STORE", STYLE_PROFILE_STORE)
-            instructions = build_model_instructions(
-                system_prompt_rendered,
-                examples,
-                None if booking_or_availability_turn else style_store.get_applied(),
-            )
-            line_information_url = business_variables.get("line_information_url", "").strip()
-            if line_information_url:
-                instructions += (
-                    "\n\nCurrent SMS line information link: "
-                    f"{line_information_url}. Use only this line's link when the customer asks for it."
-                )
             if booking_or_availability_turn:
                 instructions += (
                     "\n\nHard calendar authority: for this turn, no stored knowledge, conversation "
@@ -2113,19 +2182,6 @@ def run_sms_reply_logic(
                     "an old numbered option. If a live result cannot support a direct answer, output exactly "
                     "[[HANDOFF: live calendar result required]]."
                 )
-            instructions += (
-                "\n\nProvider isolation rule: Respond only from the services, settings, knowledge and live data "
-                "available to the provider handling this conversation. Never mention another SMS line or another "
-                "provider's services. Never infer that a service is offered when it is absent from the current "
-                "provider catalogue. Prices and durations must come from the current provider catalogue; availability "
-                "must come from the current provider live calendar."
-            )
-            instructions += (
-                "\n\nSafety rule: never send a holding response such as 'I'll get back to you', "
-                "'I can't check that right now', 'just a sec', or similar. If the supplied facts "
-                "do not support a direct, correct reply, output exactly [[HANDOFF: concise reason]]. "
-                "A human reply later than the customer's message is authoritative; do not contradict it."
-            )
             instructions += (
                 "\n\nConversation context rule: read the supplied conversation in chronological order before "
                 "replying. Each Received or Sent timestamp is authoritative and is in the business timezone. "
@@ -3451,6 +3507,7 @@ __all__ = [
     "suppress_unrequested_payment_details",
     "suppress_recently_sent_links",
     "build_model_instructions",
+    "build_sms_prompt_bundle",
     "build_model_input",
     "business_time_from_utc",
     "format_model_timestamp",

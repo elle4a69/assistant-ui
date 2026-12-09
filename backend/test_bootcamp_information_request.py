@@ -1,4 +1,7 @@
+import json
 from types import SimpleNamespace
+
+import pytest
 
 import main
 from bootcamp import BootcampStore, DEFAULT_STYLE_PROFILE
@@ -98,3 +101,159 @@ def test_generate_bootcamp_information_resolution_parses_json_response(monkeypat
     }
     assert captured["store"] is False
     assert "Do you offer a couples service?" in captured["input"][-1]["content"]
+
+
+def test_generate_bootcamp_tori_reply_uses_shared_sms_prompt_bundle(monkeypatch, tmp_path):
+    (tmp_path / "system_prompt.txt").write_text(
+        "You are {business_name}. Link: {line_information_url}. Time: {current_time}.",
+        encoding="utf-8",
+    )
+    (tmp_path / "user_prompt.txt").write_text(
+        "Customer: {message}\nContext:\n{knowledge}\nCalendar:\n{slots}",
+        encoding="utf-8",
+    )
+    (tmp_path / "line_1_services.json").write_text(
+        json.dumps([
+            {
+                "id": "gfe-60",
+                "name": "1 hr Girlfriend Experience (GFE)",
+                "price": 550,
+                "duration": 60,
+                "showDuration": True,
+                "description": "Warm, unrushed company.",
+            },
+            {
+                "id": "special-pkg",
+                "name": "Special Package",
+                "price": 400,
+                "duration": 45,
+                "showDuration": False,
+                "description": "Custom experience.",
+            },
+        ]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(main, "PROMPTS_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        main,
+        "effective_line_user_prompt",
+        lambda account_key, tmpl: f"[LINE-PROMPT:{account_key}]\n{tmpl}",
+    )
+    monkeypatch.setattr(
+        main,
+        "get_line_business_variable_values",
+        lambda _account_key: {
+            "business_name": "Tori",
+            "line_information_url": "https://example.com/tori",
+            "website_url": "https://example.com/site",
+        },
+    )
+    monkeypatch.setattr(
+        main.bootcamp_service,
+        "build_read_only_calendar_context",
+        lambda _now: "Read-only calendar snapshot",
+    )
+
+    captured = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            output_text="1hr GFE is $550, cash on arrival and no deposit."
+        )
+
+    fake_client = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
+    monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
+
+    reply, handoff_reason = main.bootcamp_service.generate_bootcamp_tori_reply(
+        history=[{"role": "persona", "text": "How much is 1hr GFE?"}],
+        style_profile=DEFAULT_STYLE_PROFILE,
+    )
+
+    assert handoff_reason is None
+    assert reply == "1hr GFE is $550."
+    instructions = captured["instructions"]
+    user_content = captured["input"][-1]["content"]
+    assert "Provider isolation rule:" in instructions
+    assert "Safety rule:" in instructions
+    assert "Current SMS line information link: example.com/tori." in instructions
+    assert "https://example.com/tori" not in instructions
+    assert "[LINE-PROMPT:primary]" in user_content
+    assert "[Authority matrix]" in user_content
+    assert "[Quick service & rate summary]" in user_content
+    assert "- 1 hr Girlfriend Experience (GFE) (60 mins): $550" in user_content
+    assert "- Special Package: $400" in user_content
+    assert "Special Package (45 mins)" not in user_content
+
+
+@pytest.mark.parametrize(
+    "missing_rate_reply",
+    [
+        "Wantirna. I don't have the 1hr GFE rate here though.",
+        "Wantirna. I don't have the 30 or 60 min rates handy, sorry.",
+        "Sorry, that rate is not listed.",
+        "I don't know the rate for 90 mins.",
+        "I can't quote for that without checking.",
+        "Let me check and get back to you.",
+    ],
+)
+def test_generate_bootcamp_tori_reply_missing_rate_admissions_trigger_handoff(
+    monkeypatch,
+    missing_rate_reply,
+):
+    fake_client = SimpleNamespace(
+        responses=SimpleNamespace(
+            create=lambda **_kwargs: SimpleNamespace(output_text=missing_rate_reply)
+        )
+    )
+    monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
+    monkeypatch.setattr(
+        main.bootcamp_service,
+        "build_read_only_calendar_context",
+        lambda _now: "Read-only calendar snapshot",
+    )
+
+    reply, handoff_reason = main.bootcamp_service.generate_bootcamp_tori_reply(
+        history=[{"role": "persona", "text": "Where are you and how much for 1hr GFE?"}],
+        style_profile=DEFAULT_STYLE_PROFILE,
+    )
+
+    assert reply == ""
+    assert handoff_reason is not None and handoff_reason != ""
+
+
+@pytest.mark.parametrize(
+    "normal_reply",
+    [
+        "I don't have EFTPOS here, cash only.",
+        "I don't have availability here tonight, sorry.",
+        "You don't have to pay a deposit here.",
+        "Let me know if you don't know the details yet.",
+    ],
+)
+def test_generate_bootcamp_tori_reply_normal_replies_do_not_trigger_refusal_handoff(
+    monkeypatch,
+    normal_reply,
+):
+    assert main.BOOTCAMP_REFUSAL_RE.search(normal_reply) is None
+    fake_client = SimpleNamespace(
+        responses=SimpleNamespace(
+            create=lambda **_kwargs: SimpleNamespace(output_text=normal_reply)
+        )
+    )
+    monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
+    monkeypatch.setattr(
+        main.bootcamp_service,
+        "build_read_only_calendar_context",
+        lambda _now: "Read-only calendar snapshot",
+    )
+
+    reply, handoff_reason = main.bootcamp_service.generate_bootcamp_tori_reply(
+        history=[{"role": "persona", "text": "Do you take card or cash and are you free tonight?"}],
+        style_profile=DEFAULT_STYLE_PROFILE,
+    )
+
+    assert handoff_reason is None
+    assert reply == normal_reply
