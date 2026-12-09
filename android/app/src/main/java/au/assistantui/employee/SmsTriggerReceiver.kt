@@ -62,8 +62,8 @@ class SmsTriggerReceiver : BroadcastReceiver() {
                 deepLinkPath = "/arrivals"
             )
 
-            val serviceIntent = Intent(context, EmployeeEventForegroundService::class.java).apply {
-                action = EmployeeEventForegroundService.ACTION_OFFLINE_SMS_ALERT
+            val serviceIntent = Intent(context, UserEventForegroundService::class.java).apply {
+                action = UserEventForegroundService.ACTION_OFFLINE_SMS_ALERT
                 putExtra(AlarmEngine.EXTRA_ENVELOPE_JSON, envelope.toJsonString())
             }
 

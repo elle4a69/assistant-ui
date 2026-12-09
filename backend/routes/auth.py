@@ -11,9 +11,9 @@ try:
     from backend.schemas.domain import AdminLoginInput
     from backend.services.auth_service import (
         _set_admin_session_cookie,
-        _set_employee_session_cookie,
+        _set_user_session_cookie,
         _valid_admin_credentials,
-        _valid_employee_credentials,
+        _valid_user_credentials,
         resolve_request_role,
     )
 except ImportError:
@@ -21,9 +21,9 @@ except ImportError:
     from schemas.domain import AdminLoginInput
     from services.auth_service import (
         _set_admin_session_cookie,
-        _set_employee_session_cookie,
+        _set_user_session_cookie,
         _valid_admin_credentials,
-        _valid_employee_credentials,
+        _valid_user_credentials,
         resolve_request_role,
     )
 
@@ -52,7 +52,7 @@ def admin_auth_status(request: Request):
     if not auth_password:
         return {"authenticated": True, "role": "admin"}
     role = resolve_request_role(request)
-    if role in {"admin", "employee"}:
+    if role in {"admin", "user"}:
         return {"authenticated": True, "role": role}
     return {"authenticated": False, "role": None}
 
@@ -62,9 +62,9 @@ def admin_auth_login(payload: AdminLoginInput, request: Request, response: Respo
     if _valid_admin_credentials(payload.username, payload.password):
         _set_admin_session_cookie(response, request)
         return {"authenticated": True, "role": "admin"}
-    if _valid_employee_credentials(payload.username, payload.password):
-        _set_employee_session_cookie(response, request)
-        return {"authenticated": True, "role": "employee"}
+    if _valid_user_credentials(payload.username, payload.password):
+        _set_user_session_cookie(response, request)
+        return {"authenticated": True, "role": "user"}
     raise HTTPException(status_code=401, detail="Incorrect username or password.")
 
 

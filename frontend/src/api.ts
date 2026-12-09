@@ -155,7 +155,13 @@ async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<R
 
 
 
-export type AuthRole = 'admin' | 'employee' | null;
+export type AuthRole = 'admin' | 'user' | null;
+
+function normalizeAuthRole(role: unknown, fallback: AuthRole = null): AuthRole {
+  if (role === 'admin' || role === 'user') return role;
+  if (role === 'employee') return 'user';
+  return fallback;
+}
 
 export interface AuthStatusResponse {
   authenticated: boolean;
@@ -169,9 +175,10 @@ export async function getAdminAuthStatus(): Promise<AuthStatusResponse> {
   });
   if (!response.ok) return { authenticated: false, role: null };
   const payload = await response.json().catch(() => ({ authenticated: false, role: null }));
+  const authenticated = Boolean(payload?.authenticated);
   return {
-    authenticated: Boolean(payload?.authenticated),
-    role: (payload?.role ?? (payload?.authenticated ? 'admin' : null)) as AuthRole,
+    authenticated,
+    role: normalizeAuthRole(payload?.role, authenticated ? 'admin' : null),
   };
 }
 
@@ -191,7 +198,7 @@ export async function loginAdmin(username: string, password: string): Promise<Au
   const payload = await response.json().catch(() => ({ authenticated: true, role: 'admin' }));
   return {
     authenticated: Boolean(payload?.authenticated ?? true),
-    role: (payload?.role ?? 'admin') as AuthRole,
+    role: normalizeAuthRole(payload?.role, 'admin'),
   };
 }
 
@@ -3946,11 +3953,11 @@ export async function saveMobileMessageConfig(config: MobileMessageConfig): Prom
   return response.json();
 }
 
-export interface EmployeeAppSettings {
-  employeeEnabled: boolean;
-  employeeUsername: string;
-  employeePassword?: string;
-  hasEmployeePassword?: boolean;
+export interface UserAppSettings {
+  userEnabled: boolean;
+  userUsername: string;
+  userPassword?: string;
+  hasUserPassword?: boolean;
   arrivalWindowBeforeMinutes: number;
   arrivalWindowAfterMinutes: number;
   clientManageCutoffMinutes: number;
@@ -4014,13 +4021,13 @@ function normalizeVoiceTriggerSettings(raw: Record<string, any> | null | undefin
   };
 }
 
-function normalizeEmployeeAppSettings(raw: Record<string, any>): EmployeeAppSettings {
+function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
   const hasTurn = Boolean(raw.hasWebrtcTurnPassword ?? raw.hasTurnCredential);
   const voiceTrigger = normalizeVoiceTriggerSettings(raw);
   return {
-    employeeEnabled: Boolean(raw.employeeEnabled),
-    employeeUsername: String(raw.employeeUsername || 'employee'),
-    hasEmployeePassword: Boolean(raw.hasEmployeePassword),
+    userEnabled: Boolean(raw.userEnabled ?? raw.employeeEnabled),
+    userUsername: String(raw.userUsername || raw.employeeUsername || 'user'),
+    hasUserPassword: Boolean(raw.hasUserPassword ?? raw.hasEmployeePassword),
     arrivalWindowBeforeMinutes: Number(raw.arrivalWindowBeforeMinutes ?? 30),
     arrivalWindowAfterMinutes: Number(raw.arrivalWindowAfterMinutes ?? 30),
     clientManageCutoffMinutes: Number(raw.clientManageCutoffMinutes ?? 0),
@@ -4053,7 +4060,7 @@ function normalizeEmployeeAppSettings(raw: Record<string, any>): EmployeeAppSett
 }
 
 export async function getVoiceTriggerSettings(): Promise<VoiceTriggerSettings> {
-  const response = await apiFetch(`${API_BASE}/api/employee/voice-trigger-settings`, { cache: 'no-store' });
+  const response = await apiFetch(`${API_BASE}/api/user/voice-trigger-settings`, { cache: 'no-store' });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.detail || `Failed to load voice trigger settings: ${response.statusText}`);
@@ -4064,7 +4071,7 @@ export async function getVoiceTriggerSettings(): Promise<VoiceTriggerSettings> {
 export async function saveVoiceTriggerSettings(
   payload: VoiceTriggerSettings,
 ): Promise<VoiceTriggerSettings> {
-  const response = await apiFetch(`${API_BASE}/api/employee/voice-trigger-settings`, {
+  const response = await apiFetch(`${API_BASE}/api/user/voice-trigger-settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -4076,40 +4083,40 @@ export async function saveVoiceTriggerSettings(
   return normalizeVoiceTriggerSettings(await response.json());
 }
 
-export async function getEmployeeAppSettings(): Promise<EmployeeAppSettings> {
-  const response = await apiFetch(`${API_BASE}/api/settings/employee-app`, { cache: 'no-store' });
+export async function getUserAppSettings(): Promise<UserAppSettings> {
+  const response = await apiFetch(`${API_BASE}/api/settings/user-app`, { cache: 'no-store' });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail || `Failed to load Employee App settings: ${response.statusText}`);
+    throw new Error(payload?.detail || `Failed to load User App settings: ${response.statusText}`);
   }
-  return normalizeEmployeeAppSettings(await response.json());
+  return normalizeUserAppSettings(await response.json());
 }
 
-export async function saveEmployeeAppSettings(
-  settings: Partial<EmployeeAppSettings>,
-): Promise<EmployeeAppSettings & { status: string }> {
+export async function saveUserAppSettings(
+  settings: Partial<UserAppSettings>,
+): Promise<UserAppSettings & { status: string }> {
   const turnPassword = settings.webrtcTurnPassword ?? settings.webrtcTurnCredential ?? '';
   const bodyPayload = {
     ...settings,
     webrtcTurnPassword: turnPassword,
   };
-  const response = await apiFetch(`${API_BASE}/api/settings/employee-app`, {
+  const response = await apiFetch(`${API_BASE}/api/settings/user-app`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(bodyPayload),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail || `Failed to save Employee App settings: ${response.statusText}`);
+    throw new Error(payload?.detail || `Failed to save User App settings: ${response.statusText}`);
   }
   const raw = await response.json();
   return {
     status: String(raw?.status || 'success'),
-    ...normalizeEmployeeAppSettings(raw),
+    ...normalizeUserAppSettings(raw),
   };
 }
 
-export interface EmployeeRuntimeConfig {
+export interface UserRuntimeConfig {
   configVersion: number;
   frontendBuildId: string;
   arrivalTriggerSmsNumbers: string[];
@@ -4127,11 +4134,11 @@ export interface EmployeeRuntimeConfig {
   arrivalQuickReplies?: ArrivalQuickReplyItem[];
 }
 
-export async function getEmployeeAppConfig(): Promise<EmployeeRuntimeConfig> {
-  const response = await apiFetch(`${API_BASE}/api/employee/app-config`, { cache: 'no-store' });
+export async function getUserAppConfig(): Promise<UserRuntimeConfig> {
+  const response = await apiFetch(`${API_BASE}/api/user/app-config`, { cache: 'no-store' });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail || 'Failed to load employee runtime configuration.');
+    throw new Error(payload?.detail || 'Failed to load user runtime configuration.');
   }
   return response.json();
 }

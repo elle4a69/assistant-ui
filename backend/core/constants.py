@@ -361,6 +361,8 @@ PUBLIC_EXACT_PATHS = {
     "/static/AI_SMS_Relay_Upgraded.plist",
     "/AI_SMS_Relay_Workflow_Guide.md",
     "/static/AI_SMS_Relay_Workflow_Guide.md",
+    "/user.apk",
+    "/static/user.apk",
     "/employee.apk",
     "/static/employee.apk",
     "/arrival",

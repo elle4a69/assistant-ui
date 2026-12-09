@@ -71,8 +71,8 @@ import {
   DEFAULT_VOICE_TRIGGER_PHRASE,
   DEFAULT_VOICE_TRIGGER_MESSAGE_1,
   DEFAULT_VOICE_TRIGGER_MESSAGE_2,
-  getEmployeeAppSettings,
-  saveEmployeeAppSettings,
+  getUserAppSettings,
+  saveUserAppSettings,
   getQARules,
   saveQARules,
   QARule,
@@ -295,11 +295,11 @@ export default function SettingsView() {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [copiedAndroidWebhook, setCopiedAndroidWebhook] = useState(false);
 
-  // Employee App, Arrival Window & Voice Calling state
-  const [employeeEnabled, setEmployeeEnabled] = useState(false);
-  const [employeeUsername, setEmployeeUsername] = useState('employee');
-  const [employeePassword, setEmployeePassword] = useState('');
-  const [hasEmployeePassword, setHasEmployeePassword] = useState(false);
+  // User App, Arrival Window & Voice Calling state
+  const [userEnabled, setUserEnabled] = useState(false);
+  const [userUsername, setUserUsername] = useState('user');
+  const [userPassword, setUserPassword] = useState('');
+  const [hasUserPassword, setHasUserPassword] = useState(false);
   const [arrivalWindowBeforeMinutes, setArrivalWindowBeforeMinutes] = useState(30);
   const [arrivalWindowAfterMinutes, setArrivalWindowAfterMinutes] = useState(30);
   const [clientManageCutoffMinutes, setClientManageCutoffMinutes] = useState(0);
@@ -322,7 +322,7 @@ export default function SettingsView() {
   const [voiceTriggerPhrase, setVoiceTriggerPhrase] = useState(DEFAULT_VOICE_TRIGGER_PHRASE);
   const [voiceTriggerMessage1, setVoiceTriggerMessage1] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_1);
   const [voiceTriggerMessage2, setVoiceTriggerMessage2] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_2);
-  const [savingEmployeeApp, setSavingEmployeeApp] = useState(false);
+  const [savingUserApp, setSavingUserApp] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
   const [copiedIframe, setCopiedIframe] = useState(false);
 
@@ -577,11 +577,11 @@ export default function SettingsView() {
       setMmSender(mm.sender || '');
     } catch (e) { console.error('SMS gateway settings fetch failed:', e); }
     try {
-      const emp = await retryOnce(getEmployeeAppSettings);
-      setEmployeeEnabled(Boolean(emp.employeeEnabled));
-      setEmployeeUsername(emp.employeeUsername || 'employee');
-      setEmployeePassword('');
-      setHasEmployeePassword(Boolean(emp.hasEmployeePassword));
+      const emp = await retryOnce(getUserAppSettings);
+      setUserEnabled(Boolean(emp.userEnabled));
+      setUserUsername(emp.userUsername || 'user');
+      setUserPassword('');
+      setHasUserPassword(Boolean(emp.hasUserPassword));
       setArrivalWindowBeforeMinutes(Number(emp.arrivalWindowBeforeMinutes ?? 30));
       setArrivalWindowAfterMinutes(Number(emp.arrivalWindowAfterMinutes ?? 30));
       setClientManageCutoffMinutes(Number(emp.clientManageCutoffMinutes ?? 0));
@@ -604,7 +604,7 @@ export default function SettingsView() {
       setVoiceTriggerPhrase(emp.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
       setVoiceTriggerMessage1(emp.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(emp.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
-    } catch (e) { console.error('employee app settings fetch failed:', e); }
+    } catch (e) { console.error('user app settings fetch failed:', e); }
     try {
       const parkingImg = await retryOnce(getParkingImageSettings);
       setParkingImageUrl(parkingImg.parkingImageUrl || '');
@@ -1669,13 +1669,13 @@ export default function SettingsView() {
       .map(item => item.trim())
       .filter(Boolean);
 
-  const handleSaveEmployeeApp = async (clearTurnSecret = false) => {
-    setSavingEmployeeApp(true);
+  const handleSaveUserApp = async (clearTurnSecret = false) => {
+    setSavingUserApp(true);
     try {
-      const saved = await saveEmployeeAppSettings({
-        employeeEnabled,
-        employeeUsername: employeeUsername.trim() || 'employee',
-        employeePassword,
+      const saved = await saveUserAppSettings({
+        userEnabled,
+        userUsername: userUsername.trim() || 'user',
+        userPassword,
         arrivalWindowBeforeMinutes: Math.max(5, Math.min(240, Number(arrivalWindowBeforeMinutes) || 30)),
         arrivalWindowAfterMinutes: Math.max(5, Math.min(240, Number(arrivalWindowAfterMinutes) || 30)),
         clientManageCutoffMinutes: Math.max(0, Math.min(1440, Number(clientManageCutoffMinutes) || 0)),
@@ -1699,10 +1699,10 @@ export default function SettingsView() {
         voiceTriggerMessage1: voiceTriggerMessage1.trim(),
         voiceTriggerMessage2: voiceTriggerMessage2.trim(),
       });
-      setEmployeeEnabled(Boolean(saved.employeeEnabled));
-      setEmployeeUsername(saved.employeeUsername || 'employee');
-      setEmployeePassword('');
-      setHasEmployeePassword(Boolean(saved.hasEmployeePassword));
+      setUserEnabled(Boolean(saved.userEnabled));
+      setUserUsername(saved.userUsername || 'user');
+      setUserPassword('');
+      setHasUserPassword(Boolean(saved.hasUserPassword));
       setWebrtcTurnCredential('');
       setHasTurnCredential(Boolean(saved.hasTurnCredential ?? saved.hasWebrtcTurnPassword));
       setArrivalAddress(saved.arrivalAddress || '');
@@ -1713,12 +1713,12 @@ export default function SettingsView() {
       setVoiceTriggerPhrase(saved.voiceTriggerPhrase ?? DEFAULT_VOICE_TRIGGER_PHRASE);
       setVoiceTriggerMessage1(saved.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(saved.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
-      triggerBanner('success', 'Employee App, arrival window, and voice calling settings saved.');
+      triggerBanner('success', 'User App, arrival window, and voice calling settings saved.');
     } catch (err) {
       console.error(err);
-      triggerBanner('error', err instanceof Error ? err.message : 'Failed to save Employee App settings.');
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to save User App settings.');
     } finally {
-      setSavingEmployeeApp(false);
+      setSavingUserApp(false);
     }
   };
 
@@ -3698,32 +3698,32 @@ export default function SettingsView() {
           </div>
         </details>
 
-        {/* Employee App, Arrival Window & Voice Calling Card */}
+        {/* User App, Arrival Window & Voice Calling Card */}
         <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
           <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Smartphone className="w-5 h-5 text-teal-600" />
               <div>
-                <h2 className="font-bold text-slate-800 text-sm">Employee App, Arrival Window &amp; Voice Calling</h2>
-                <p className="text-[10px] text-slate-500 font-sans">Phone-scrubbed Employee login, ±30m arrival check-in window, native SMS/SSE alarm triggers, and WebRTC TURN calling.</p>
+                <h2 className="font-bold text-slate-800 text-sm">User App, Arrival Window &amp; Voice Calling</h2>
+                <p className="text-[10px] text-slate-500 font-sans">Phone-scrubbed User login, ±30m arrival check-in window, native SMS/SSE alarm triggers, and WebRTC TURN calling.</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => void handleSaveEmployeeApp(false)}
-              disabled={savingEmployeeApp}
+              onClick={() => void handleSaveUserApp(false)}
+              disabled={savingUserApp}
               className="bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-lg shadow-sm transition-all cursor-pointer shrink-0"
             >
-              {savingEmployeeApp ? 'Saving...' : 'Save Employee & Calling'}
+              {savingUserApp ? 'Saving...' : 'Save User & Calling'}
             </button>
           </summary>
 
           <div className="p-4 flex flex-col gap-5 font-sans text-xs">
-            {/* Employee Account Credentials */}
+            {/* User Account Credentials */}
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-bold text-slate-800 text-xs">Employee Account Access (Phone-Scrubbed RBAC)</h3>
+                  <h3 className="font-bold text-slate-800 text-xs">User Account Access (Phone-Scrubbed RBAC)</h3>
                   <p className="text-[10px] text-slate-500 mt-0.5">
                     Grants access strictly to read-only Bookings (name, service, time, price), Availability, and Arrivals chat/calling. Requires admin <code>APP_PASSWORD</code> to be set.
                   </p>
@@ -3731,33 +3731,33 @@ export default function SettingsView() {
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={employeeEnabled}
-                  aria-label="Enable Employee Login"
-                  onClick={() => setEmployeeEnabled(prev => !prev)}
-                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${employeeEnabled ? 'bg-teal-600' : 'bg-slate-300'}`}
+                  aria-checked={userEnabled}
+                  aria-label="Enable User Login"
+                  onClick={() => setUserEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${userEnabled ? 'bg-teal-600' : 'bg-slate-300'}`}
                 >
-                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${employeeEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${userEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
-                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Employee Username</label>
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">User Username</label>
                   <input
                     type="text"
-                    value={employeeUsername}
-                    onChange={(e) => setEmployeeUsername(e.target.value)}
-                    placeholder="employee"
+                    value={userUsername}
+                    onChange={(e) => setUserUsername(e.target.value)}
+                    placeholder="user"
                     className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Employee Password</label>
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">User Password</label>
                   <input
                     type="password"
-                    value={employeePassword}
-                    onChange={(e) => setEmployeePassword(e.target.value)}
-                    placeholder={hasEmployeePassword ? 'Saved securely — enter new password to rotate & revoke sessions' : 'Minimum 6 characters'}
+                    value={userPassword}
+                    onChange={(e) => setUserPassword(e.target.value)}
+                    placeholder={hasUserPassword ? 'Saved securely — enter new password to rotate & revoke sessions' : 'Minimum 6 characters'}
                     className="text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
@@ -4070,7 +4070,7 @@ export default function SettingsView() {
                     {hasTurnCredential && (
                       <button
                         type="button"
-                        onClick={() => void handleSaveEmployeeApp(true)}
+                        onClick={() => void handleSaveUserApp(true)}
                         className="text-[9px] font-bold text-rose-600 hover:underline cursor-pointer"
                       >
                         Clear credential
@@ -4091,7 +4091,7 @@ export default function SettingsView() {
                 <div>
                   <p className="font-bold text-slate-800 text-xs">Force TURN Relay (`webrtcForceRelay`)</p>
                   <p className="text-[10px] text-slate-500 mt-0.5">
-                    Configure TURN/TURNS URLs (including <code>turns:...:443?transport=tcp</code>) and enable <code>webrtcForceRelay</code> to traverse mobile 4G/5G CGNAT and mask peer IP addresses between employee and client devices.
+                    Configure TURN/TURNS URLs (including <code>turns:...:443?transport=tcp</code>) and enable <code>webrtcForceRelay</code> to traverse mobile 4G/5G CGNAT and mask peer IP addresses between user and client devices.
                   </p>
                 </div>
                 <button

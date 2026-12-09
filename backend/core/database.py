@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from typing import Generator
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
 try:
@@ -112,6 +112,30 @@ def ensure_additive_schema(target_engine=None) -> None:
         except ImportError:
             pass
     eff_engine = target_engine or _dyn_engine()
+    try:
+        inspector = inspect(eff_engine)
+        has_legacy_events = inspector.has_table("employee_app_events")
+        has_user_events = inspector.has_table("user_app_events")
+        if has_legacy_events:
+            should_rename = not has_user_events
+            if has_user_events:
+                with eff_engine.connect() as conn:
+                    user_count = conn.exec_driver_sql("SELECT COUNT(*) FROM user_app_events").scalar() or 0
+                    legacy_count = conn.exec_driver_sql("SELECT COUNT(*) FROM employee_app_events").scalar() or 0
+                if user_count == 0 and legacy_count > 0:
+                    with eff_engine.begin() as conn:
+                        conn.exec_driver_sql("DROP TABLE user_app_events")
+                    should_rename = True
+            if should_rename:
+                with eff_engine.begin() as conn:
+                    conn.exec_driver_sql("ALTER TABLE employee_app_events RENAME TO user_app_events")
+                    conn.exec_driver_sql("DROP INDEX IF EXISTS ix_employee_app_events_created_at")
+                    conn.exec_driver_sql(
+                        "CREATE INDEX IF NOT EXISTS ix_user_app_events_created_at "
+                        "ON user_app_events (created_at)"
+                    )
+    except Exception:
+        pass
     Base.metadata.create_all(bind=eff_engine)
     try:
         with eff_engine.connect() as conn:
@@ -355,19 +379,6 @@ def init_db():
                         "ON arrival_sessions (voice_guard_until)"
                     )
                     conn.commit()
-                conn.exec_driver_sql("""
-                    CREATE TABLE IF NOT EXISTS employee_app_events (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        event_type VARCHAR NOT NULL,
-                        alert_id VARCHAR,
-                        payload_json TEXT NOT NULL DEFAULT '{}',
-                        created_at DATETIME NOT NULL
-                    )
-                """)
-                conn.exec_driver_sql(
-                    "CREATE INDEX IF NOT EXISTS ix_employee_app_events_created_at "
-                    "ON employee_app_events (created_at)"
-                )
                 conn.exec_driver_sql("""
                     CREATE TABLE IF NOT EXISTS arrival_call_sessions (
                         id VARCHAR NOT NULL PRIMARY KEY,

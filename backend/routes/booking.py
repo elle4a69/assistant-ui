@@ -20,10 +20,10 @@ try:
     from backend.core.clients import calendar_service, mobilemessage_service
     from backend.core.state import CALENDAR_MUTATION_LOCK
     from backend.core.utils import format_dt, strip_business_url_variables, _dyn
-    from backend.services.employee_service import (
+    from backend.services.user_service import (
         get_active_voice_guard_state,
-        load_employee_app_config,
-        publish_employee_event,
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
     from backend.models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
@@ -57,10 +57,10 @@ except ImportError:
     from core.clients import calendar_service, mobilemessage_service
     from core.state import CALENDAR_MUTATION_LOCK
     from core.utils import format_dt, strip_business_url_variables, _dyn
-    from services.employee_service import (
+    from services.user_service import (
         get_active_voice_guard_state,
-        load_employee_app_config,
-        publish_employee_event,
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
     from models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
@@ -266,14 +266,14 @@ def get_bookings(
             results_by_id.setdefault(de.id, new_item)
             results_by_slot.setdefault((de_start_str, de.customer_phone), new_item)
             
-    is_employee = getattr(getattr(request, "state", None), "auth_role", None) == "employee"
+    is_user = getattr(getattr(request, "state", None), "auth_role", None) == "user"
     for item in results:
         raw_summary = str(item.get("summary") or "Appointment")
         raw_name, raw_service, _, _ = _booking_reminder_parts(raw_summary, item.get("smsAccountKey"))
         client_name = "Client" if raw_name == "there" else raw_name
         item["clientName"] = client_name
         item["serviceName"] = raw_service
-        if is_employee:
+        if is_user:
             item["summary"] = redact_phone_numbers(raw_summary)
             item["clientName"] = redact_phone_numbers(client_name)
             item["serviceName"] = redact_phone_numbers(raw_service)
@@ -371,7 +371,7 @@ def update_booking_endpoint(
     db.refresh(booking)
 
     if cleared_voice_guard:
-        publish_employee_event(
+        publish_user_event(
             event_type="config_updated",
             payload=get_active_voice_guard_state(db),
         )
@@ -405,7 +405,7 @@ def update_booking_endpoint(
         except Exception as e:
             print(f"Google Calendar patch failed/skipped: {e}")
 
-    publish_employee_event(
+    publish_user_event(
         event_type="calendar_refresh",
         payload={
             "category": "system",
@@ -451,7 +451,7 @@ def delete_booking_endpoint(
             db.delete(booking)
             db.commit()
             if cleared_voice_guard:
-                publish_employee_event(
+                publish_user_event(
                     event_type="config_updated",
                     payload=get_active_voice_guard_state(db),
                 )
@@ -465,7 +465,7 @@ def delete_booking_endpoint(
     cleared_voice_guard = _clear_booking_voice_guard(db, booking_id)
     if cleared_voice_guard:
         db.commit()
-        publish_employee_event(
+        publish_user_event(
             event_type="config_updated",
             payload=get_active_voice_guard_state(db),
         )
@@ -474,7 +474,7 @@ def delete_booking_endpoint(
             background_tasks, booking_snapshot, notification_type="booking_cancelled",
             title="Booking Cancelled", priority=3,
         )
-    publish_employee_event(
+    publish_user_event(
         event_type="calendar_refresh",
         payload={
             "category": "system",
@@ -799,8 +799,8 @@ def create_manual_booking(
                 title="New Booking", priority=4,
             )
         try:
-            emp_cfg = load_employee_app_config()
-            publish_employee_event(
+            emp_cfg = load_user_app_config()
+            publish_user_event(
                 event_type="new_booking",
                 alert_id=f"booking:{booking_id}",
                 payload={

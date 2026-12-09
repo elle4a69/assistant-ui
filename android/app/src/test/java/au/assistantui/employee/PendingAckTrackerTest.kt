@@ -35,7 +35,7 @@ class PendingAckTrackerTest {
 
         val entry = tracker.enqueue(
             alertId = "booking_end_warning:123",
-            ackEndpoint = "/api/employee/alerts/booking_end_warning:123/ack"
+            ackEndpoint = "/api/user/alerts/booking_end_warning:123/ack"
         )
         assertNotNull(entry)
         assertEquals(0, entry!!.attemptCount)
@@ -71,7 +71,7 @@ class PendingAckTrackerTest {
             maxAgeMs = 30L * 60L * 1000L
         )
 
-        tracker.enqueue("alert-retry", "/api/employee/alerts/alert-retry/ack")
+        tracker.enqueue("alert-retry", "/api/user/alerts/alert-retry/ack")
 
         // Attempts 1..5 return bounded backoff: 2s, 5s, 15s, 30s, 30s
         assertEquals(2_000L, tracker.recordFailureAndGetRetryDelayMs("alert-retry"))
@@ -103,7 +103,7 @@ class PendingAckTrackerTest {
             maxAgeMs = maxAgeMs
         )
 
-        tracker.enqueue("alert-age", "/api/employee/alerts/alert-age/ack")
+        tracker.enqueue("alert-age", "/api/user/alerts/alert-age/ack")
         assertTrue(tracker.isPending("alert-age"))
 
         // Advance 29m59s: still valid
@@ -123,7 +123,7 @@ class PendingAckTrackerTest {
         val persistence = InMemoryPendingAckPersistence()
         val tracker = PendingAckTracker(persistence = persistence, nowMs = { 5_000L })
 
-        tracker.enqueue("booking_end_warning:99", "/api/employee/alerts/booking_end_warning:99/ack")
+        tracker.enqueue("booking_end_warning:99", "/api/user/alerts/booking_end_warning:99/ack")
 
         assertTrue(tracker.shouldSuppressAlert("booking_end_warning:99", isSilenceBehavior = false))
         assertFalse(tracker.shouldSuppressAlert("booking_end_warning:99", isSilenceBehavior = true))
@@ -138,8 +138,8 @@ class PendingAckTrackerTest {
         val persistence = InMemoryPendingAckPersistence()
         val tracker = PendingAckTracker(persistence = persistence, nowMs = { 5_000L })
 
-        tracker.enqueue("alert-1", "/api/employee/alerts/alert-1/ack")
-        tracker.enqueue("alert-2", "/api/employee/alerts/alert-2/ack")
+        tracker.enqueue("alert-1", "/api/user/alerts/alert-1/ack")
+        tracker.enqueue("alert-2", "/api/user/alerts/alert-2/ack")
         assertEquals(2, tracker.getDuePendingAcks().size)
 
         assertTrue(tracker.clearAll())

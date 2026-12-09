@@ -53,7 +53,7 @@ def mms_env(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "SessionLocal", TestingSession)
     monkeypatch.setattr(core_config, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "admin-pw-test")
 
@@ -78,11 +78,11 @@ def mms_env(tmp_path, monkeypatch):
     assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "admin-pw-test"}).status_code == 200
     assert (
         admin_client.post(
-            "/api/settings/employee-app",
+            "/api/settings/user-app",
             json={
-                "employeeEnabled": True,
-                "employeeUsername": "staff",
-                "employeePassword": "staff-pw-test",
+                "userEnabled": True,
+                "userUsername": "staff",
+                "userPassword": "staff-pw-test",
                 "arrivalWindowBeforeMinutes": 30,
                 "arrivalWindowAfterMinutes": 30,
                 "voiceCallEnabled": True,

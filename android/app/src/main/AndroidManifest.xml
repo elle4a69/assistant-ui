@@ -32,7 +32,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.EmployeeShell">
+        android:theme="@style/Theme.UserShell">
 
         <activity
             android:name=".MainActivity"
@@ -53,17 +53,17 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.EmployeeShell.FullScreenAlert"
+            android:theme="@style/Theme.UserShell.FullScreenAlert"
             android:turnScreenOn="true" />
 
         <service
-            android:name=".EmployeeEventForegroundService"
+            android:name=".UserEventForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Real-time employee booking and arrival hardware alarm monitor" />
+                android:value="Real-time user booking and arrival hardware alarm monitor" />
         </service>
 
         <receiver

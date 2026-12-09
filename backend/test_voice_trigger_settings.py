@@ -13,13 +13,13 @@ from sqlalchemy.pool import StaticPool
 import backend.core.database as core_db
 import backend.main as main
 from backend.core.database import Base, get_db
-from backend.models.domain import EmployeeAppEvent
-from backend.services.employee_service import (
+from backend.models.domain import UserAppEvent
+from backend.services.user_service import (
     DEFAULT_VOICE_TRIGGER_MESSAGE_1,
     DEFAULT_VOICE_TRIGGER_MESSAGE_2,
     DEFAULT_VOICE_TRIGGER_PHRASE,
-    build_employee_app_config_response,
-    public_employee_settings_view,
+    build_user_app_config_response,
+    public_user_settings_view,
 )
 
 
@@ -47,18 +47,18 @@ def voice_trigger_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "SessionLocal", TestingSession)
 
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "admin-pw-test")
 
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "admin-pw-test"})
     setup_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-pw-test",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-pw-test",
         },
     )
     assert setup_res.status_code == 200
@@ -73,13 +73,13 @@ def voice_trigger_env(monkeypatch, tmp_path):
 
 
 def test_default_voice_trigger_fields_in_views(voice_trigger_env):
-    settings_view = public_employee_settings_view()
+    settings_view = public_user_settings_view()
     assert settings_view["voiceTriggerEnabled"] is False
     assert settings_view["voiceTriggerPhrase"] == DEFAULT_VOICE_TRIGGER_PHRASE
     assert settings_view["voiceTriggerMessage1"] == DEFAULT_VOICE_TRIGGER_MESSAGE_1
     assert settings_view["voiceTriggerMessage2"] == DEFAULT_VOICE_TRIGGER_MESSAGE_2
 
-    app_cfg = build_employee_app_config_response()
+    app_cfg = build_user_app_config_response()
     assert app_cfg["voiceTriggerEnabled"] is False
     assert app_cfg["voiceTriggerPhrase"] == DEFAULT_VOICE_TRIGGER_PHRASE
     assert app_cfg["voiceTriggerMessage1"] == DEFAULT_VOICE_TRIGGER_MESSAGE_1
@@ -90,10 +90,10 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
     TestingSession, tmp_path, admin_client, emp_client, public_client = voice_trigger_env
 
     # Unauthenticated public requests must fail closed with 401
-    assert public_client.get("/api/employee/voice-trigger-settings").status_code == 401
+    assert public_client.get("/api/user/voice-trigger-settings").status_code == 401
     assert (
         public_client.put(
-            "/api/employee/voice-trigger-settings",
+            "/api/user/voice-trigger-settings",
             json={
                 "voiceTriggerEnabled": True,
                 "voiceTriggerPhrase": "code red",
@@ -105,7 +105,7 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
     )
 
     # Employee GET returns defaults
-    emp_get = emp_client.get("/api/employee/voice-trigger-settings")
+    emp_get = emp_client.get("/api/user/voice-trigger-settings")
     assert emp_get.status_code == 200
     emp_get_body = emp_get.json()
     assert emp_get_body["voiceTriggerEnabled"] is False
@@ -114,7 +114,7 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
 
     # Employee PUT updates config, increments configVersion, and emits config_updated SSE
     emp_put = emp_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": True,
             "voiceTriggerPhrase": "  help me now  ",
@@ -132,8 +132,8 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
         "configVersion": initial_version + 1,
     }
 
-    # Persisted on disk in employee_app_config.json
-    persisted = json.loads((tmp_path / "employee_app_config.json").read_text(encoding="utf-8"))
+    # Persisted on disk in user_app_config.json
+    persisted = json.loads((tmp_path / "user_app_config.json").read_text(encoding="utf-8"))
     assert persisted["voiceTriggerEnabled"] is True
     assert persisted["voiceTriggerPhrase"] == "help me now"
     assert persisted["voiceTriggerMessage1"] == "Police notified of location."
@@ -143,9 +143,9 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
     # SSE config_updated event recorded with configVersion & voiceTriggerEnabled
     with TestingSession() as db:
         events = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .all()
         )
         assert len(events) >= 1
@@ -154,12 +154,12 @@ def test_employee_and_admin_voice_trigger_get_put_rbac_and_sse(voice_trigger_env
         assert latest_payload["voiceTriggerEnabled"] is True
 
     # Admin GET and PUT are also allowed
-    admin_get = admin_client.get("/api/employee/voice-trigger-settings")
+    admin_get = admin_client.get("/api/user/voice-trigger-settings")
     assert admin_get.status_code == 200
     assert admin_get.json()["voiceTriggerPhrase"] == "help me now"
 
     admin_put = admin_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": False,
             "voiceTriggerPhrase": "safe word",
@@ -177,7 +177,7 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
 
     # Empty or too-short phrase when enabled -> 400
     bad_empty = emp_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": True,
             "voiceTriggerPhrase": "   ",
@@ -188,7 +188,7 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
     assert bad_empty.status_code == 400
 
     bad_short = emp_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": True,
             "voiceTriggerPhrase": "ab",
@@ -200,7 +200,7 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
 
     # Empty message1/message2 -> 400
     bad_msg1 = emp_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": False,
             "voiceTriggerPhrase": "emergency",
@@ -211,7 +211,7 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
     assert bad_msg1.status_code == 400
 
     bad_msg2 = emp_client.put(
-        "/api/employee/voice-trigger-settings",
+        "/api/user/voice-trigger-settings",
         json={
             "voiceTriggerEnabled": False,
             "voiceTriggerPhrase": "emergency",
@@ -223,10 +223,10 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
 
     # Admin POST /api/settings/employee-app validation -> 400
     admin_bad = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "voiceTriggerEnabled": True,
             "voiceTriggerPhrase": "hi",
         },
@@ -235,10 +235,10 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
 
     # Admin POST /api/settings/employee-app persistence
     admin_ok = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "voiceTriggerEnabled": True,
             "voiceTriggerPhrase": "redwood",
             "voiceTriggerMessage1": "Custom msg 1",
@@ -252,7 +252,7 @@ def test_voice_trigger_validation_and_admin_settings_persistence(voice_trigger_e
     assert body["voiceTriggerMessage1"] == "Custom msg 1"
     assert body["voiceTriggerMessage2"] == "Custom msg 2"
 
-    persisted = json.loads((tmp_path / "employee_app_config.json").read_text(encoding="utf-8"))
+    persisted = json.loads((tmp_path / "user_app_config.json").read_text(encoding="utf-8"))
     assert persisted["voiceTriggerEnabled"] is True
     assert persisted["voiceTriggerPhrase"] == "redwood"
     assert persisted["voiceTriggerMessage1"] == "Custom msg 1"
@@ -325,7 +325,7 @@ def test_im_ready_arms_voice_guard_regardless_of_show_duration(voice_trigger_env
         session_id = session.id
 
     # Initially inactive
-    cfg_before = emp_client.get("/api/employee/app-config")
+    cfg_before = emp_client.get("/api/user/app-config")
     assert cfg_before.status_code == 200
     assert cfg_before.json()["voiceGuardActive"] is False
     assert cfg_before.json()["voiceGuardUntil"] is None
@@ -351,9 +351,9 @@ def test_im_ready_arms_voice_guard_regardless_of_show_duration(voice_trigger_env
         assert refreshed.voice_guard_until <= after_send + timedelta(minutes=45, seconds=5)
 
         events = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .all()
         )
         assert len(events) >= 1
@@ -361,7 +361,7 @@ def test_im_ready_arms_voice_guard_regardless_of_show_duration(voice_trigger_env
         assert latest["voiceGuardActive"] is True
         assert latest["voiceGuardUntil"] == body["voiceGuardUntil"]
 
-    cfg_after = emp_client.get("/api/employee/app-config")
+    cfg_after = emp_client.get("/api/user/app-config")
     assert cfg_after.status_code == 200
     assert cfg_after.json()["voiceGuardActive"] is True
     assert cfg_after.json()["voiceGuardUntil"] == body["voiceGuardUntil"]
@@ -410,7 +410,7 @@ def test_voice_guard_preserved_on_session_expiry_and_cleared_by_alert_worker(voi
         assert refreshed.voice_guard_until == guard_until
 
     # Still active in app-config
-    cfg_active = emp_client.get("/api/employee/app-config")
+    cfg_active = emp_client.get("/api/user/app-config")
     assert cfg_active.status_code == 200
     assert cfg_active.json()["voiceGuardActive"] is True
 
@@ -419,7 +419,7 @@ def test_voice_guard_preserved_on_session_expiry_and_cleared_by_alert_worker(voi
         sess = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
         sess.voice_guard_until = datetime.utcnow() - timedelta(seconds=5)
         db.commit()
-        before_event_count = db.query(EmployeeAppEvent).filter(EmployeeAppEvent.event_type == "config_updated").count()
+        before_event_count = db.query(UserAppEvent).filter(UserAppEvent.event_type == "config_updated").count()
 
     process_due_arrival_alerts()
 
@@ -427,9 +427,9 @@ def test_voice_guard_preserved_on_session_expiry_and_cleared_by_alert_worker(voi
         refreshed = db.query(ArrivalSession).filter(ArrivalSession.id == session_id).first()
         assert refreshed.voice_guard_until is None
         events = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .all()
         )
         assert len(events) == before_event_count + 1
@@ -481,9 +481,9 @@ def test_voice_guard_cleared_on_cancel_reschedule_and_admin_booking_mutations(vo
     with TestingSession() as db:
         assert db.query(ArrivalSession).filter(ArrivalSession.id == sid_resched).first().voice_guard_until is None
         latest = json.loads(
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .first()
             .payload_json
         )
@@ -496,9 +496,9 @@ def test_voice_guard_cleared_on_cancel_reschedule_and_admin_booking_mutations(vo
     with TestingSession() as db:
         assert db.query(ArrivalSession).filter(ArrivalSession.id == sid_cancel).first().voice_guard_until is None
         latest = json.loads(
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .first()
             .payload_json
         )
@@ -514,9 +514,9 @@ def test_voice_guard_cleared_on_cancel_reschedule_and_admin_booking_mutations(vo
     with TestingSession() as db:
         assert db.query(ArrivalSession).filter(ArrivalSession.id == sid_put).first().voice_guard_until is None
         latest = json.loads(
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .first()
             .payload_json
         )
@@ -529,9 +529,9 @@ def test_voice_guard_cleared_on_cancel_reschedule_and_admin_booking_mutations(vo
     with TestingSession() as db:
         assert db.query(ArrivalSession).filter(ArrivalSession.id == sid_del).first().voice_guard_until is None
         latest = json.loads(
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .first()
             .payload_json
         )

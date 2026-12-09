@@ -19,7 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class EmployeeJsBridge(
+class UserJsBridge(
     private val context: Context,
     private val configStore: ConfigStore,
     private val currentWebViewUrlProvider: () -> String?,
@@ -161,7 +161,7 @@ class EmployeeJsBridge(
         }
         configStore.setVoiceGuardUntilIso(voiceGuardUntilIso)
         try {
-            EmployeeEventForegroundService.refreshVoiceTrigger(appContext)
+            UserEventForegroundService.refreshVoiceTrigger(appContext)
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to refresh voice trigger service from JS bridge", t)
         }
@@ -201,7 +201,7 @@ class EmployeeJsBridge(
     }
 
     companion object {
-        private const val TAG = "EmployeeJsBridge"
+        private const val TAG = "UserJsBridge"
 
         fun buildReadinessStatusJson(context: Context, configStore: ConfigStore): JSONObject {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

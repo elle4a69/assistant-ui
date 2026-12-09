@@ -23,9 +23,9 @@ try:
         PUBLIC_EXACT_PATHS,
     )
     from backend.core.clients import resolve_provider_context
-    from backend.services.employee_service import (
-        load_employee_app_config,
-        verify_employee_password,
+    from backend.services.user_service import (
+        load_user_app_config,
+        verify_user_password,
     )
 except ImportError:
     from core.config import (
@@ -39,13 +39,15 @@ except ImportError:
         PUBLIC_EXACT_PATHS,
     )
     from core.clients import resolve_provider_context
-    from services.employee_service import (
-        load_employee_app_config,
-        verify_employee_password,
+    from services.user_service import (
+        load_user_app_config,
+        verify_user_password,
     )
 
 
-_EMPLOYEE_ARRIVAL_ROUTE_PATTERNS = (
+_USER_ARRIVAL_ROUTE_PATTERNS = (
+    ("GET", re.compile(r"^/api/user/voice-trigger-settings$")),
+    ("PUT", re.compile(r"^/api/user/voice-trigger-settings$")),
     ("GET", re.compile(r"^/api/employee/voice-trigger-settings$")),
     ("PUT", re.compile(r"^/api/employee/voice-trigger-settings$")),
     ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
@@ -101,7 +103,11 @@ def _admin_hmac_key(auth_password: str) -> bytes:
     return f"admin:{auth_password}".encode("utf-8")
 
 
-def _employee_hmac_key(auth_password: str, password_hash: str) -> bytes:
+def _user_hmac_key(auth_password: str, password_hash: str) -> bytes:
+    return f"user:{auth_password}:{password_hash}".encode("utf-8")
+
+
+def _legacy_employee_hmac_key(auth_password: str, password_hash: str) -> bytes:
     return f"employee:{auth_password}:{password_hash}".encode("utf-8")
 
 
@@ -166,52 +172,52 @@ def _valid_admin_session(token: str) -> bool:
     return False
 
 
-def _valid_employee_credentials(username: str, password: str) -> bool:
+def _valid_user_credentials(username: str, password: str) -> bool:
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
     if not auth_password or not username or not password:
         return False
     if hmac.compare_digest(username, auth_username):
         return False
-    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg_loader = _dyn("load_user_app_config", load_user_app_config)
     cfg = cfg_loader()
-    if not cfg.get("employeeEnabled") or not cfg.get("employeePasswordHash"):
+    if not cfg.get("userEnabled") or not cfg.get("userPasswordHash"):
         return False
-    expected_user = str(cfg.get("employeeUsername") or "")
+    expected_user = str(cfg.get("userUsername") or "")
     if not expected_user or not hmac.compare_digest(username, expected_user):
         return False
-    return verify_employee_password(password, str(cfg["employeePasswordHash"]))
+    return verify_user_password(password, str(cfg["userPasswordHash"]))
 
 
-def _employee_session_token(expires_at: int) -> str:
+def _user_session_token(expires_at: int) -> str:
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
-    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg_loader = _dyn("load_user_app_config", load_user_app_config)
     cfg = cfg_loader()
-    emp_user = str(cfg.get("employeeUsername") or "employee")
-    emp_epoch = int(cfg.get("authEpoch") or 1)
-    emp_hash = str(cfg.get("employeePasswordHash") or "")
-    payload = f"employee:{emp_user}:{emp_epoch}:{expires_at}"
+    usr_user = str(cfg.get("userUsername") or "user")
+    usr_epoch = int(cfg.get("authEpoch") or 1)
+    usr_hash = str(cfg.get("userPasswordHash") or "")
+    payload = f"user:{usr_user}:{usr_epoch}:{expires_at}"
     signature = hmac.new(
-        _employee_hmac_key(auth_password, emp_hash),
+        _user_hmac_key(auth_password, usr_hash),
         payload.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}:{signature}".encode("utf-8")).decode("ascii")
 
 
-def _valid_employee_session(token: str) -> bool:
+def _valid_user_session(token: str) -> bool:
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     auth_username = _dyn("AUTH_USERNAME", AUTH_USERNAME)
     if not auth_password or not token:
         return False
-    cfg_loader = _dyn("load_employee_app_config", load_employee_app_config)
+    cfg_loader = _dyn("load_user_app_config", load_user_app_config)
     cfg = cfg_loader()
-    emp_hash = str(cfg.get("employeePasswordHash") or "")
-    emp_user = str(cfg.get("employeeUsername") or "")
-    emp_epoch = int(cfg.get("authEpoch") or 1)
-    if not cfg.get("employeeEnabled") or not emp_hash or not emp_user:
+    usr_hash = str(cfg.get("userPasswordHash") or "")
+    usr_user = str(cfg.get("userUsername") or "")
+    usr_epoch = int(cfg.get("authEpoch") or 1)
+    if not cfg.get("userEnabled") or not usr_hash or not usr_user:
         return False
-    if hmac.compare_digest(emp_user, auth_username):
+    if hmac.compare_digest(usr_user, auth_username):
         return False
     try:
         decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
@@ -220,17 +226,22 @@ def _valid_employee_session(token: str) -> bool:
         expires_at = int(expires_text)
     except (ValueError, UnicodeDecodeError):
         return False
-    if role != "employee" or token_epoch != emp_epoch:
+    if role not in {"user", "employee"} or token_epoch != usr_epoch:
         return False
     if expires_at <= int(datetime.now(timezone.utc).timestamp()):
         return False
-    payload = f"employee:{username}:{token_epoch}:{expires_at}"
+    payload = f"{role}:{username}:{token_epoch}:{expires_at}"
+    hmac_key = (
+        _user_hmac_key(auth_password, usr_hash)
+        if role == "user"
+        else _legacy_employee_hmac_key(auth_password, usr_hash)
+    )
     expected = hmac.new(
-        _employee_hmac_key(auth_password, emp_hash),
+        hmac_key,
         payload.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    return hmac.compare_digest(username, emp_user) and hmac.compare_digest(signature, expected)
+    return hmac.compare_digest(username, usr_user) and hmac.compare_digest(signature, expected)
 
 
 def _set_admin_session_cookie(response: Response, request: Request) -> None:
@@ -250,7 +261,7 @@ def _set_admin_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _set_employee_session_cookie(response: Response, request: Request) -> None:
+def _set_user_session_cookie(response: Response, request: Request) -> None:
     forwarded_proto = request.headers.get("x-forwarded-proto", "")
     secure = request.url.scheme == "https" or forwarded_proto.lower() == "https"
     max_age = _dyn("AUTH_SESSION_MAX_AGE", AUTH_SESSION_MAX_AGE)
@@ -258,7 +269,7 @@ def _set_employee_session_cookie(response: Response, request: Request) -> None:
     expires_at = int(datetime.now(timezone.utc).timestamp()) + max_age
     response.set_cookie(
         cookie_name,
-        _employee_session_token(expires_at),
+        _user_session_token(expires_at),
         max_age=max_age,
         httponly=True,
         secure=secure,
@@ -268,16 +279,16 @@ def _set_employee_session_cookie(response: Response, request: Request) -> None:
 
 
 def resolve_request_role(request: Request) -> Optional[str]:
-    """Return 'admin', 'employee', or None from session cookie or HTTP Basic auth."""
+    """Return 'admin', 'user', or None from session cookie or HTTP Basic auth."""
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     token = request.cookies.get(cookie_name, "")
     if token:
         validate_admin_sess = _dyn("_valid_admin_session", _valid_admin_session)
         if callable(validate_admin_sess) and validate_admin_sess(token):
             return "admin"
-        validate_emp_sess = _dyn("_valid_employee_session", _valid_employee_session)
-        if callable(validate_emp_sess) and validate_emp_sess(token):
-            return "employee"
+        validate_usr_sess = _dyn("_valid_user_session", _valid_user_session)
+        if callable(validate_usr_sess) and validate_usr_sess(token):
+            return "user"
 
     authorization = request.headers.get("Authorization", "")
     scheme, _, encoded = authorization.partition(" ")
@@ -289,9 +300,9 @@ def resolve_request_role(request: Request) -> Optional[str]:
                 validate_admin_creds = _dyn("_valid_admin_credentials", _valid_admin_credentials)
                 if callable(validate_admin_creds) and validate_admin_creds(supplied_username, supplied_password):
                     return "admin"
-                validate_emp_creds = _dyn("_valid_employee_credentials", _valid_employee_credentials)
-                if callable(validate_emp_creds) and validate_emp_creds(supplied_username, supplied_password):
-                    return "employee"
+                validate_usr_creds = _dyn("_valid_user_credentials", _valid_user_credentials)
+                if callable(validate_usr_creds) and validate_usr_creds(supplied_username, supplied_password):
+                    return "user"
         except Exception:
             pass
     return None
@@ -302,8 +313,8 @@ def is_admin_request(request: Request) -> bool:
     return resolve_request_role(request) == "admin"
 
 
-def is_employee_allowed_request(request: Request) -> bool:
-    """Default-deny RBAC allowlist for authenticated employee sessions."""
+def is_user_allowed_request(request: Request) -> bool:
+    """Default-deny RBAC allowlist for authenticated user sessions."""
     path = request.url.path.rstrip("/") or "/"
     method = request.method.upper()
 
@@ -326,6 +337,8 @@ def is_employee_allowed_request(request: Request) -> bool:
         "/api/calendar/freebusy",
         "/api/settings/availability",
         "/api/settings/working-hours",
+        "/api/user/app-config",
+        "/api/user/events",
         "/api/employee/app-config",
         "/api/employee/events",
     }:
@@ -338,7 +351,7 @@ def is_employee_allowed_request(request: Request) -> bool:
     }:
         return True
 
-    for allowed_method, pattern in _EMPLOYEE_ARRIVAL_ROUTE_PATTERNS:
+    for allowed_method, pattern in _USER_ARRIVAL_ROUTE_PATTERNS:
         if method == allowed_method and pattern.fullmatch(path):
             return True
 
@@ -441,12 +454,12 @@ __all__ = [
     "_admin_session_token",
     "_valid_admin_session",
     "_set_admin_session_cookie",
-    "_valid_employee_credentials",
-    "_employee_session_token",
-    "_valid_employee_session",
-    "_set_employee_session_cookie",
+    "_valid_user_credentials",
+    "_user_session_token",
+    "_valid_user_session",
+    "_set_user_session_cookie",
     "resolve_request_role",
-    "is_employee_allowed_request",
+    "is_user_allowed_request",
     "is_public_request",
     "build_authority_context",
     "is_admin_request",

@@ -101,7 +101,7 @@ data class DeclarativeAlertEnvelope(
                 behavior = behavior,
                 burstCount = obj.optInt("burstCount", 2).coerceIn(1, 10),
                 forceMaxAlarmVolume = obj.optBoolean("forceMaxAlarmVolume", true),
-                title = PhoneNormalizer.redactPhoneNumbers(obj.optString("title", "Employee Alert")),
+                title = PhoneNormalizer.redactPhoneNumbers(obj.optString("title", "User Alert")),
                 bodyLines = lines,
                 ackEndpoint = rawAck,
                 deepLinkPath = safeDeepLink,
@@ -126,10 +126,10 @@ sealed class ServerSseAction {
     ) : ServerSseAction()
 }
 
-object EmployeeEventDecoder {
+object UserEventDecoder {
 
     /**
-     * Decodes a W3C SSE message emitted by `/api/employee/events` into one or more
+     * Decodes a W3C SSE message emitted by `/api/user/events` into one or more
      * hardware/WebView actions. Throws org.json.JSONException on malformed JSON so
      * callers log diagnostics rather than silently masking corrupt frames.
      */
@@ -279,7 +279,7 @@ object EmployeeEventDecoder {
             "arrival" -> "Customer Has Arrived"
             "arrival_message" -> "New Arrival Message"
             "new_booking" -> "New Booking Confirmed"
-            else -> "Employee Alert"
+            else -> "User Alert"
         }
         val title = PhoneNormalizer.redactPhoneNumbers(
             json.optString("title").trim().ifEmpty { defaultTitle }

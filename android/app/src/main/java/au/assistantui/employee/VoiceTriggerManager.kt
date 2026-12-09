@@ -597,8 +597,8 @@ class VoiceTriggerManager private constructor(context: Context) {
             if (!granted) return
         }
 
-        val cancelIntent = Intent(appContext, EmployeeEventForegroundService::class.java).apply {
-            action = EmployeeEventForegroundService.ACTION_CANCEL_VOICE_ALERT
+        val cancelIntent = Intent(appContext, UserEventForegroundService::class.java).apply {
+            action = UserEventForegroundService.ACTION_CANCEL_VOICE_ALERT
         }
         val cancelPendingIntent = PendingIntent.getService(
             appContext,

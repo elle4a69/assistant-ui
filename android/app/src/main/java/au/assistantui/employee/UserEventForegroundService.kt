@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-class EmployeeEventForegroundService : Service() {
+class UserEventForegroundService : Service() {
 
     private lateinit var configStore: ConfigStore
     private lateinit var powerManager: PowerManager
@@ -170,7 +170,7 @@ class EmployeeEventForegroundService : Service() {
         }
 
         if (!configStore.hasAuthenticatedSession()) {
-            Log.w(TAG, "No authenticated employee session in ConfigStore; stopping foreground service.")
+            Log.w(TAG, "No authenticated user session in ConfigStore; stopping foreground service.")
             stopMonitorAndSelf()
             return START_NOT_STICKY
         }
@@ -326,7 +326,7 @@ class EmployeeEventForegroundService : Service() {
         if (running.compareAndSet(false, true)) {
             val worker = Thread({
                 runSseLoop()
-            }, "EmployeeSseMonitor")
+            }, "UserSseMonitor")
             worker.isDaemon = true
             sseWorkerThread = worker
             worker.start()
@@ -377,7 +377,7 @@ class EmployeeEventForegroundService : Service() {
             AlarmEngine.getInstance(this).flushPendingAcks()
 
             val reqBuilder = Request.Builder()
-                .url("$origin/api/employee/events")
+                .url("$origin/api/user/events")
                 .header("Accept", "text/event-stream")
                 .header("Cache-Control", "no-cache")
                 .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$cookie")
@@ -395,7 +395,7 @@ class EmployeeEventForegroundService : Service() {
                     val code = response.code
                     if (code == 401 || code == 403) {
                         Log.w(TAG, "SSE stream rejected with HTTP $code; revoking local session.")
-                        handleAuthRevoked("Employee session expired or revoked (HTTP $code).")
+                        handleAuthRevoked("User session expired or revoked (HTTP $code).")
                         return
                     }
                     if (!response.isSuccessful) {
@@ -457,7 +457,7 @@ class EmployeeEventForegroundService : Service() {
         cookie: String
     ) {
         val actions = try {
-            EmployeeEventDecoder.decode(
+            UserEventDecoder.decode(
                 message = message,
                 defaultNewBookingChimeCount = configStore.newBookingChimeCount
             )
@@ -494,12 +494,12 @@ class EmployeeEventForegroundService : Service() {
     }
 
     /**
-     * Synchronizes `/api/employee/app-config` into ConfigStore.
+     * Synchronizes `/api/user/app-config` into ConfigStore.
      * Returns true if successful, or false if transient failure / auth revoked.
      */
     private fun syncAppConfigOnce(origin: String, cookie: String): Boolean {
         val req = Request.Builder()
-            .url("$origin/api/employee/app-config")
+            .url("$origin/api/user/app-config")
             .header("Accept", "application/json")
             .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$cookie")
             .get()
@@ -508,11 +508,11 @@ class EmployeeEventForegroundService : Service() {
         return try {
             configHttpClient.newCall(req).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
-                    handleAuthRevoked("Employee access rejected (HTTP ${resp.code}).")
+                    handleAuthRevoked("User access rejected (HTTP ${resp.code}).")
                     return false
                 }
                 if (!resp.isSuccessful) {
-                    Log.w(TAG, "GET /api/employee/app-config returned HTTP ${resp.code}")
+                    Log.w(TAG, "GET /api/user/app-config returned HTTP ${resp.code}")
                     return false
                 }
                 val rawBody = resp.body?.string().orEmpty()
@@ -534,7 +534,7 @@ class EmployeeEventForegroundService : Service() {
                 true
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to sync /api/employee/app-config: ${t.message}")
+            Log.w(TAG, "Failed to sync /api/user/app-config: ${t.message}")
             false
         }
     }
@@ -631,7 +631,7 @@ class EmployeeEventForegroundService : Service() {
     }
 
     companion object {
-        private const val TAG = "EmployeeEventFGS"
+        private const val TAG = "UserEventFGS"
         const val SSE_READ_TIMEOUT_MS = 35_000L
         private const val ALERT_WAKE_LOCK_TIMEOUT_MS = 10_000L
 
@@ -655,21 +655,21 @@ class EmployeeEventForegroundService : Service() {
         const val EXTRA_EVENT_TYPE = "extra_event_type"
 
         fun startOrReconnect(context: Context) {
-            val intent = Intent(context, EmployeeEventForegroundService::class.java).apply {
+            val intent = Intent(context, UserEventForegroundService::class.java).apply {
                 action = ACTION_START_OR_RECONNECT
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun refreshVoiceTrigger(context: Context) {
-            val intent = Intent(context, EmployeeEventForegroundService::class.java).apply {
+            val intent = Intent(context, UserEventForegroundService::class.java).apply {
                 action = ACTION_REFRESH_VOICE_TRIGGER
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, EmployeeEventForegroundService::class.java)
+            val intent = Intent(context, UserEventForegroundService::class.java)
             context.stopService(intent)
         }
     }

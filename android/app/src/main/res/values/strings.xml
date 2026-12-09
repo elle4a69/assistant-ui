@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Assistant Employee</string>
-    <string name="fgs_channel_name">Employee Live Monitor</string>
+    <string name="app_name">Assistant User</string>
+    <string name="fgs_channel_name">User Live Monitor</string>
     <string name="fgs_channel_desc">Maintains real-time booking, arrival, and voice call event stream</string>
     <string name="alert_channel_name">Critical Arrival &amp; Call Alarms</string>
     <string name="alert_channel_desc">Full-screen hardware alarms for customer arrivals, voice calls, and bookings</string>

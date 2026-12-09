@@ -14,11 +14,11 @@ def redact_phone_numbers(text: Optional[str]) -> str:
     if not text:
         return ""
     try:
-        from backend.services.employee_service import redact_phone_numbers as _svc_redact
+        from backend.services.user_service import redact_phone_numbers as _svc_redact
         return _svc_redact(text)
     except ImportError:
         try:
-            from services.employee_service import redact_phone_numbers as _svc_redact
+            from services.user_service import redact_phone_numbers as _svc_redact
             return _svc_redact(text)
         except ImportError:
             return re.sub(r"(?<!\w)\+?\d[\d\s().-]{6,14}\d(?!\w)", "[redacted-phone]", str(text))

@@ -1,4 +1,4 @@
-"""Employee App bootstrap configuration and pool-safe Server-Sent Events (SSE) routes."""
+"""User App bootstrap configuration and pool-safe Server-Sent Events (SSE) routes."""
 
 from __future__ import annotations
 
@@ -11,38 +11,40 @@ from sqlalchemy.orm import Session
 try:
     from backend.core.database import get_db
     from backend.schemas.domain import VoiceTriggerSettingsInput
-    from backend.services.employee_service import (
-        build_employee_app_config_response,
-        load_employee_app_config,
+    from backend.services.user_service import (
+        build_user_app_config_response,
+        load_user_app_config,
         save_voice_trigger_settings,
-        stream_employee_events,
+        stream_user_events,
     )
 except ImportError:
     from core.database import get_db
     from schemas.domain import VoiceTriggerSettingsInput
-    from services.employee_service import (
-        build_employee_app_config_response,
-        load_employee_app_config,
+    from services.user_service import (
+        build_user_app_config_response,
+        load_user_app_config,
         save_voice_trigger_settings,
-        stream_employee_events,
+        stream_user_events,
     )
 
 router = APIRouter()
 
 
+@router.get("/api/user/app-config")
 @router.get("/api/employee/app-config")
-def get_employee_app_config(db: Session = Depends(get_db)):
+def get_user_app_config(db: Session = Depends(get_db)):
     """Return thin-shell bootstrap config, build hash, SMS trigger rules, and ICE servers."""
-    return build_employee_app_config_response(db=db)
+    return build_user_app_config_response(db=db)
 
 
+@router.get("/api/user/events")
 @router.get("/api/employee/events")
-async def get_employee_events_stream(
+async def get_user_events_stream(
     request: Request,
     last_event_id: Optional[int] = Query(default=None, alias="lastEventId", ge=0),
     stream_timeout_seconds: Optional[float] = Query(default=None, alias="streamTimeoutSeconds", ge=0.0, le=60.0),
 ):
-    """Stream phone-scrubbed declarative employee events without holding a pooled DB session."""
+    """Stream phone-scrubbed declarative user events without holding a pooled DB session."""
     header_val = (request.headers.get("Last-Event-ID") or "").strip()
     cursor = 0
     if last_event_id is not None:
@@ -56,7 +58,7 @@ async def get_employee_events_stream(
         "X-Accel-Buffering": "no",
     }
     return StreamingResponse(
-        stream_employee_events(
+        stream_user_events(
             request=request,
             last_event_id=cursor,
             stream_timeout_seconds=stream_timeout_seconds,
@@ -66,10 +68,11 @@ async def get_employee_events_stream(
     )
 
 
+@router.get("/api/user/voice-trigger-settings")
 @router.get("/api/employee/voice-trigger-settings")
-def get_employee_voice_trigger_settings():
+def get_user_voice_trigger_settings():
     """Return voice-activated offline deterrence alert settings and configVersion."""
-    cfg = load_employee_app_config()
+    cfg = load_user_app_config()
     return {
         "voiceTriggerEnabled": bool(cfg["voiceTriggerEnabled"]),
         "voiceTriggerPhrase": cfg["voiceTriggerPhrase"],
@@ -79,8 +82,9 @@ def get_employee_voice_trigger_settings():
     }
 
 
+@router.put("/api/user/voice-trigger-settings")
 @router.put("/api/employee/voice-trigger-settings")
-def update_employee_voice_trigger_settings(payload: VoiceTriggerSettingsInput):
+def update_user_voice_trigger_settings(payload: VoiceTriggerSettingsInput):
     """Persist voice-activated offline deterrence alert settings and broadcast config_updated SSE."""
     try:
         return save_voice_trigger_settings(
@@ -95,8 +99,8 @@ def update_employee_voice_trigger_settings(payload: VoiceTriggerSettingsInput):
 
 __all__ = [
     "router",
-    "get_employee_app_config",
-    "get_employee_events_stream",
-    "get_employee_voice_trigger_settings",
-    "update_employee_voice_trigger_settings",
+    "get_user_app_config",
+    "get_user_events_stream",
+    "get_user_voice_trigger_settings",
+    "update_user_voice_trigger_settings",
 ]

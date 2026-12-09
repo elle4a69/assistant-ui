@@ -22,7 +22,7 @@ from backend.models.domain import (
     ArrivalChatMessage,
     ArrivalSession,
     CalendarEvent,
-    EmployeeAppEvent,
+    UserAppEvent,
     Message,
     Thread,
     ThreadEvent,
@@ -56,7 +56,7 @@ def phase2_env(monkeypatch, tmp_path):
     main.calendar_service._cache.clear()
 
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "ARRIVAL_LINK_SECRET_PATH", str(tmp_path / "arrival_link_secret.key"))
     monkeypatch.setattr(main, "BOOKING_REMINDER_SENT_PATH", str(tmp_path / "booking_reminders_sent.json"))
     monkeypatch.setattr(main, "WORKING_HOURS_PATH", str(tmp_path / "working_hours.json"))
@@ -75,11 +75,11 @@ def phase2_env(monkeypatch, tmp_path):
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "admin-pw-test"})
     admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-pw-test",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-pw-test",
             "arrivalWindowBeforeMinutes": 30,
             "arrivalWindowAfterMinutes": 30,
             "voiceCallEnabled": True,
@@ -134,10 +134,10 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
 
     # Invalid arrivalGoogleMapsUrl is rejected with 422
     bad_maps = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "arrivalGoogleMapsUrl": "javascript:alert(1)",
         },
     )
@@ -145,10 +145,10 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
 
     # Valid arrival settings populate status payload (including auto Maps URL & unredacted parking code)
     good_cfg = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "arrivalAddress": "123 Collins St, Hobart TAS 7000",
             "arrivalParkingInstructions": "Gate code 0412345678, park in bay 4",
             "arrivalGoogleMapsUrl": "",
@@ -648,9 +648,9 @@ def test_one_time_reschedule_limit_sms_and_provider_notification(phase2_env, mon
         ).one()
         assert ev is not None
         emp_ev = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "booking_rescheduled")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "booking_rescheduled")
+            .order_by(UserAppEvent.id.desc())
             .first()
         )
         assert emp_ev is not None
@@ -741,7 +741,7 @@ def test_permanent_post_checkin_and_arrival_chat_toggle(phase2_env):
     tz_hobart = ZoneInfo("Australia/Hobart")
     start_soon = datetime.now(tz_hobart) + timedelta(minutes=10)
 
-    emp_cfg = emp_client.get("/api/employee/app-config").json()
+    emp_cfg = emp_client.get("/api/user/app-config").json()
     assert emp_cfg["arrivalChatEnabled"] is True
     assert emp_cfg["requireCheckinForChatAndCall"] is True
     assert emp_cfg["allowCallBeforeCheckin"] is False
@@ -775,10 +775,10 @@ def test_permanent_post_checkin_and_arrival_chat_toggle(phase2_env):
 
     # Even if legacy override flags are sent as False/True, post-check-in remains permanently enforced
     admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "arrivalWindowBeforeMinutes": 30,
             "arrivalWindowAfterMinutes": 30,
             "voiceCallEnabled": True,
@@ -804,10 +804,10 @@ def test_permanent_post_checkin_and_arrival_chat_toggle(phase2_env):
 
     # Disable arrivalChatEnabled -> active session chat is disabled with 409
     upd_off = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
+            "userEnabled": True,
+            "userUsername": "staff",
             "arrivalWindowBeforeMinutes": 30,
             "arrivalWindowAfterMinutes": 30,
             "voiceCallEnabled": True,
@@ -1208,7 +1208,7 @@ def test_quick_reply_image_upload_delete_rbac_and_public_serving(phase2_env):
     assert "imageUrl" not in up_body["arrivalQuickReplies"][0]
 
     # GET /api/employee/app-config reflects hydrated imageUrl only for slot 2
-    cfg_res = emp_client.get("/api/employee/app-config")
+    cfg_res = emp_client.get("/api/user/app-config")
     assert cfg_res.status_code == 200
     replies = cfg_res.json()["arrivalQuickReplies"]
     assert replies[2]["imageUrl"] == up_body["imageUrl"]
@@ -1217,9 +1217,9 @@ def test_quick_reply_image_upload_delete_rbac_and_public_serving(phase2_env):
     # config_updated SSE event emitted
     with TestingSession() as db:
         ev = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.event_type == "config_updated")
-            .order_by(EmployeeAppEvent.id.desc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type == "config_updated")
+            .order_by(UserAppEvent.id.desc())
             .first()
         )
         assert ev is not None

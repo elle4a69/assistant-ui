@@ -19,11 +19,11 @@ from backend.models.domain import (
     ArrivalCallSession,
     ArrivalSession,
     CalendarEvent,
-    EmployeeAppEvent,
+    UserAppEvent,
     Thread,
 )
-from backend.services.employee_service import (
-    publish_employee_event,
+from backend.services.user_service import (
+    publish_user_event,
     redact_phone_numbers,
 )
 
@@ -51,7 +51,7 @@ def isolated_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "engine", engine)
     monkeypatch.setattr(main, "SessionLocal", TestingSession)
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AVAILABILITY_CONFIG_PATH", str(tmp_path / "availability_config.json"))
     monkeypatch.setattr(main, "WORKING_HOURS_PATH", str(tmp_path / "working_hours.json"))
     monkeypatch.setattr(main.calendar_service, "service", None)
@@ -85,11 +85,11 @@ def test_employee_enable_rejected_with_409_when_admin_password_unset(isolated_en
     monkeypatch.setattr(main, "AUTH_PASSWORD", "")
     client = TestClient(main.app)
     res = client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff1",
-            "employeePassword": "staff-password-123",
+            "userEnabled": True,
+            "userUsername": "staff1",
+            "userPassword": "staff-password-123",
         },
     )
     assert res.status_code == 409
@@ -106,11 +106,11 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
 
     # Configure employee account via admin
     save_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
             "newBookingChimeCount": 3,
             "webrtcTurnUrls": [
                 "turn:turn.example.com:3478?transport=udp",
@@ -123,10 +123,10 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
     )
     assert save_res.status_code == 200
     settings_body = save_res.json()
-    assert settings_body["employeeEnabled"] is True
-    assert settings_body["hasEmployeePassword"] is True
-    assert "employeePassword" not in settings_body
-    assert "employeePasswordHash" not in settings_body
+    assert settings_body["userEnabled"] is True
+    assert settings_body["hasUserPassword"] is True
+    assert "userPassword" not in settings_body
+    assert "userPasswordHash" not in settings_body
     assert "webrtcTurnPassword" not in settings_body
     assert settings_body["hasWebrtcTurnPassword"] is True
 
@@ -166,8 +166,8 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
         json={"username": "staff", "password": "staff-password-999"},
     )
     assert emp_login.status_code == 200
-    assert emp_login.json() == {"authenticated": True, "role": "employee"}
-    assert emp_client.get("/api/auth/status").json() == {"authenticated": True, "role": "employee"}
+    assert emp_login.json() == {"authenticated": True, "role": "user"}
+    assert emp_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
 
     # Allowlisted GET /api/calendar/bookings succeeds and scrubs PII
     emp_bookings = emp_client.get("/api/calendar/bookings")
@@ -184,7 +184,7 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
     # Allowlisted availability & app-config succeed
     assert emp_client.get("/api/settings/availability").status_code == 200
     assert emp_client.get("/api/settings/working-hours").status_code == 200
-    app_cfg = emp_client.get("/api/employee/app-config")
+    app_cfg = emp_client.get("/api/user/app-config")
     assert app_cfg.status_code == 200
     assert app_cfg.json()["newBookingChimeCount"] == 3
     assert app_cfg.json()["webrtcForceRelay"] is True
@@ -206,7 +206,7 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
     for method, forbidden_path in (
         ("GET", "/api/threads"),
         ("GET", "/api/settings"),
-        ("GET", "/api/settings/employee-app"),
+        ("GET", "/api/settings/user-app"),
         ("GET", "/api/settings/mobilemessage"),
         ("GET", "/api/push/config"),
         ("DELETE", "/api/calendar/bookings/b-rbac-1"),
@@ -218,11 +218,11 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
 
     # Rotating employee password increments authEpoch and immediately revokes old cookie (401)
     rotate_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "rotated-password-888",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "rotated-password-888",
         },
     )
     assert rotate_res.status_code == 200
@@ -235,11 +235,11 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
     admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     emp_client = TestClient(main.app)
@@ -249,7 +249,7 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
     now_hobart = datetime.now(ZoneInfo("Australia/Hobart")).replace(tzinfo=None)
     with TestingSession() as db:
         # Insert an 8-day-old event that should be pruned
-        old_ev = EmployeeAppEvent(
+        old_ev = UserAppEvent(
             event_type="new_booking",
             alert_id="booking:old",
             payload_json='{"title":"Old"}',
@@ -287,7 +287,7 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
         db.commit()
 
     # Publish a live event containing forbidden keys and raw phone numbers
-    ev_id = publish_employee_event(
+    ev_id = publish_user_event(
         event_type="arrival_message",
         alert_id="msg:test-1",
         payload={
@@ -307,7 +307,7 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
 
     # Stream initial snapshot + replay from Last-Event-ID: 1
     sse_res = emp_client.get(
-        "/api/employee/events?streamTimeoutSeconds=0.05",
+        "/api/user/events?streamTimeoutSeconds=0.05",
         headers={"Last-Event-ID": str(ev_id - 1)},
     )
     assert sse_res.status_code == 200
@@ -325,7 +325,7 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
 
     # Verify >7-day-old event was pruned
     with TestingSession() as db:
-        assert db.query(EmployeeAppEvent).filter(EmployeeAppEvent.alert_id == "booking:old").count() == 0
+        assert db.query(UserAppEvent).filter(UserAppEvent.alert_id == "booking:old").count() == 0
 
 
 def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_env):
@@ -333,11 +333,11 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
     admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     emp_client = TestClient(main.app)
@@ -345,13 +345,13 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
 
     now_utc = datetime.utcnow()
     with TestingSession() as db:
-        anchor_ev = EmployeeAppEvent(
+        anchor_ev = UserAppEvent(
             event_type="new_booking",
             alert_id="booking:anchor",
             payload_json=json.dumps({"title": "Anchor"}),
             created_at=now_utc - timedelta(minutes=30),
         )
-        stale_end_ev = EmployeeAppEvent(
+        stale_end_ev = UserAppEvent(
             event_type="booking_end_warning",
             alert_id="booking_end:stale-sess",
             payload_json=json.dumps({
@@ -361,7 +361,7 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
             }),
             created_at=now_utc - timedelta(minutes=20),
         )
-        old_arrival_ev = EmployeeAppEvent(
+        old_arrival_ev = UserAppEvent(
             event_type="arrival_message",
             alert_id="msg:old-ok",
             payload_json=json.dumps({
@@ -370,7 +370,7 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
             }),
             created_at=now_utc - timedelta(minutes=20),
         )
-        recent_end_ev = EmployeeAppEvent(
+        recent_end_ev = UserAppEvent(
             event_type="booking_end_warning",
             alert_id="booking_end:recent-sess",
             payload_json=json.dumps({
@@ -387,7 +387,7 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
         recent_id = recent_end_ev.id
 
     sse_res = emp_client.get(
-        "/api/employee/events?streamTimeoutSeconds=0.05",
+        "/api/user/events?streamTimeoutSeconds=0.05",
         headers={"Last-Event-ID": str(anchor_id)},
     )
     assert sse_res.status_code == 200
@@ -403,11 +403,11 @@ def test_arrival_quick_replies_defaults_employee_update_persistence_and_validati
     admin_client = TestClient(main.app)
     admin_client.post("/api/auth/login", json={"username": "admin", "password": "super-secret-admin"})
     admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
             "newBookingChimeCount": 4,
         },
     )
@@ -416,7 +416,7 @@ def test_arrival_quick_replies_defaults_employee_update_persistence_and_validati
     assert emp_client.post("/api/auth/login", json={"username": "staff", "password": "staff-password-999"}).status_code == 200
 
     # 1. GET /api/employee/app-config includes 6 arrivalQuickReplies defaults
-    cfg_res = emp_client.get("/api/employee/app-config")
+    cfg_res = emp_client.get("/api/user/app-config")
     assert cfg_res.status_code == 200
     cfg_data = cfg_res.json()
     assert len(cfg_data["arrivalQuickReplies"]) == 6
@@ -433,7 +433,7 @@ def test_arrival_quick_replies_defaults_employee_update_persistence_and_validati
     initial_version = cfg_data["configVersion"]
 
     # Sensitive /api/settings/employee-app remains blocked for employee
-    assert emp_client.get("/api/settings/employee-app").status_code == 403
+    assert emp_client.get("/api/settings/user-app").status_code == 403
 
     # 2. PUT /api/arrival/admin/quick-replies succeeds for employee role and persists across reloads
     updated_items = [
@@ -451,12 +451,12 @@ def test_arrival_quick_replies_defaults_employee_update_persistence_and_validati
     assert put_body["arrivalQuickReplies"] == updated_items
 
     # Verify persistence via fresh employee & admin reads, without touching other fields
-    reloaded_emp = emp_client.get("/api/employee/app-config").json()
+    reloaded_emp = emp_client.get("/api/user/app-config").json()
     assert reloaded_emp["arrivalQuickReplies"] == updated_items
     assert reloaded_emp["configVersion"] == initial_version + 1
     assert reloaded_emp["newBookingChimeCount"] == 4
 
-    reloaded_admin = admin_client.get("/api/settings/employee-app").json()
+    reloaded_admin = admin_client.get("/api/settings/user-app").json()
     assert reloaded_admin["arrivalQuickReplies"] == updated_items
     assert reloaded_admin["newBookingChimeCount"] == 4
 
@@ -474,3 +474,157 @@ def test_arrival_quick_replies_defaults_employee_update_persistence_and_validati
     assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": bad_long_label}).status_code in {400, 422}
 
     assert emp_client.put("/api/arrival/admin/quick-replies", json={"arrivalQuickReplies": updated_items[:5]}).status_code in {400, 422}
+
+
+
+def test_legacy_employee_config_auto_migrates_to_user_app_config_with_credentials(isolated_env):
+    _, tmp_path = isolated_env
+    from backend.services.user_service import hash_user_password, load_user_app_config
+
+    legacy_hash = hash_user_password("legacy-staff-pw-123")
+    legacy_path = tmp_path / "employee_app_config.json"
+    user_path = tmp_path / "user_app_config.json"
+    assert not user_path.exists()
+
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "employeeEnabled": True,
+                "employeeUsername": "legacyuser",
+                "employeePasswordHash": legacy_hash,
+                "authEpoch": 3,
+                "newBookingChimeCount": 5,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_user_app_config()
+    assert loaded["userEnabled"] is True
+    assert loaded["userUsername"] == "legacyuser"
+    assert loaded["userPasswordHash"] == legacy_hash
+    assert loaded["authEpoch"] == 3
+    assert loaded["newBookingChimeCount"] == 5
+
+    # Auto-migrated file is persisted at user_app_config.json with new keys
+    assert user_path.exists()
+    persisted = json.loads(user_path.read_text(encoding="utf-8"))
+    assert persisted["userEnabled"] is True
+    assert persisted["userUsername"] == "legacyuser"
+    assert persisted["userPasswordHash"] == legacy_hash
+    assert "employeeEnabled" not in persisted
+    assert "employeeUsername" not in persisted
+    assert "employeePasswordHash" not in persisted
+
+    # Migrated credentials authenticate as role="user"
+    client = TestClient(main.app)
+    login_res = client.post(
+        "/api/auth/login",
+        json={"username": "legacyuser", "password": "legacy-staff-pw-123"},
+    )
+    assert login_res.status_code == 200
+    assert login_res.json() == {"authenticated": True, "role": "user"}
+
+
+def test_legacy_employee_app_events_table_auto_migrates_in_ensure_additive_schema(tmp_path):
+    from sqlalchemy import inspect as sa_inspect
+
+    db_path = tmp_path / "legacy_events.db"
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            """
+            CREATE TABLE employee_app_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type VARCHAR(64) NOT NULL,
+                alert_id VARCHAR(128),
+                payload_json TEXT NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.exec_driver_sql(
+            "CREATE INDEX ix_employee_app_events_created_at ON employee_app_events (created_at)"
+        )
+        conn.exec_driver_sql(
+            """
+            INSERT INTO employee_app_events (event_type, alert_id, payload_json, created_at)
+            VALUES ('new_booking', 'booking:legacy-1', '{"summary":"Test"}', '2026-01-01 00:00:00')
+            """
+        )
+
+    core_db.ensure_additive_schema(engine)
+
+    inspector = sa_inspect(engine)
+    assert inspector.has_table("user_app_events")
+    assert not inspector.has_table("employee_app_events")
+
+    with engine.connect() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT event_type, alert_id, payload_json FROM user_app_events"
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0] == ("new_booking", "booking:legacy-1", '{"summary":"Test"}')
+    engine.dispose()
+
+
+def test_legacy_employee_hmac_cookie_and_employee_route_aliases(isolated_env):
+    import base64
+    import hashlib
+    import hmac
+
+    from backend.core.config import AUTH_COOKIE_NAME
+    from backend.services.auth_service import _legacy_employee_hmac_key
+    from backend.services.user_service import load_user_app_config
+
+    admin_client = TestClient(main.app)
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).status_code == 200
+
+    assert admin_client.post(
+        "/api/settings/user-app",
+        json={
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
+        },
+    ).status_code == 200
+
+    # Also verify /api/settings/employee-app alias works for admin
+    alias_get = admin_client.get("/api/settings/employee-app")
+    assert alias_get.status_code == 200
+    assert alias_get.json()["userUsername"] == "staff"
+
+    # Mint a legacy "employee:..." HMAC session cookie
+    from datetime import timezone
+
+    cfg = load_user_app_config()
+    expires_at = int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp())
+    payload = f"employee:{cfg['userUsername']}:{cfg['authEpoch']}:{expires_at}"
+    sig = hmac.new(
+        _legacy_employee_hmac_key("super-secret-admin", cfg["userPasswordHash"]),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    legacy_cookie = base64.urlsafe_b64encode(f"{payload}:{sig}".encode("utf-8")).decode("ascii")
+
+    legacy_client = TestClient(main.app)
+    legacy_client.cookies.set(AUTH_COOKIE_NAME, legacy_cookie)
+
+    status_res = legacy_client.get("/api/auth/status")
+    assert status_res.status_code == 200
+    assert status_res.json() == {"authenticated": True, "role": "user"}
+
+    # Legacy /api/employee/* aliases work for authenticated user session
+    assert legacy_client.get("/api/employee/app-config").status_code == 200
+    assert legacy_client.get("/api/employee/voice-trigger-settings").status_code == 200
+    with legacy_client.stream("GET", "/api/employee/events?streamTimeoutSeconds=0.05") as stream_res:
+        assert stream_res.status_code == 200
+
+    # Admin-only routes remain 403 even with legacy employee cookie
+    assert legacy_client.get("/api/settings/employee-app").status_code == 403

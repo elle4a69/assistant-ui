@@ -58,7 +58,7 @@ from backend.schemas import *
 from backend.services import *
 from backend.services import (
     auth_service,
-    employee_service,
+    user_service,
     arrival_service,
     booking_service,
     sms_service,
@@ -128,7 +128,7 @@ from backend.routes.curator import router as curator_router
 from backend.routes.settings import router as settings_router
 from backend.routes.operations import router as operations_router
 from backend.routes.bootcamp import router as bootcamp_router
-from backend.routes.employee import router as employee_router
+from backend.routes.user import router as user_router
 from backend.routes.misc import router as misc_router
 from backend.routes import *
 from backend.services import *
@@ -193,7 +193,7 @@ app.include_router(curator_router)
 app.include_router(settings_router)
 app.include_router(operations_router)
 app.include_router(bootcamp_router)
-app.include_router(employee_router)
+app.include_router(user_router)
 
 # Mount static frontend assets and SPA fallback router
 frontend_dist = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "dist"))
@@ -230,15 +230,15 @@ async def require_basic_auth(request: Request, call_next):
     role = resolve_request_role(request)
     request.state.auth_role = role
 
-    if role == "employee":
-        if not is_employee_allowed_request(request):
+    if role == "user":
+        if not is_user_allowed_request(request):
             return JSONResponse(
                 status_code=403,
-                content={"detail": "Employee accounts do not have permission for this action."},
+                content={"detail": "User accounts do not have permission for this action."},
             )
         response = await call_next(request)
         if not request.cookies.get(AUTH_COOKIE_NAME, ""):
-            _set_employee_session_cookie(response, request)
+            _set_user_session_cookie(response, request)
         return response
 
     if role == "admin":

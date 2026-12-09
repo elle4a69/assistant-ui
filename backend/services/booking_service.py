@@ -61,9 +61,9 @@ try:
     from backend.core.database import SessionLocal
     from backend.core.state import CALENDAR_MUTATION_LOCK
     from backend.core.utils import strip_business_url_variables
-    from backend.services.employee_service import (
-        load_employee_app_config,
-        publish_employee_event,
+    from backend.services.user_service import (
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
     from backend.models import (
@@ -99,9 +99,9 @@ except ImportError:
     from core.database import SessionLocal
     from core.state import CALENDAR_MUTATION_LOCK
     from core.utils import strip_business_url_variables
-    from services.employee_service import (
-        load_employee_app_config,
-        publish_employee_event,
+    from services.user_service import (
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
     from models import (
@@ -969,14 +969,14 @@ def confirm_conversational_booking(
             elapsed_ms=round((time.monotonic() - attempted_at) * 1000),
         )
     try:
-        emp_cfg = load_employee_app_config()
-        publish_employee_event(
+        user_cfg = load_user_app_config()
+        publish_user_event(
             event_type="new_booking",
             alert_id=f"booking:{booking_id}",
             payload={
                 "category": "new_booking",
                 "behavior": "burst",
-                "burstCount": int(emp_cfg.get("newBookingChimeCount", 2)),
+                "burstCount": int(user_cfg.get("newBookingChimeCount", 2)),
                 "forceMaxAlarmVolume": True,
                 "title": "New Booking Confirmed",
                 "bodyLines": [

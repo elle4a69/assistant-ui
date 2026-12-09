@@ -32,7 +32,7 @@ import {
   formatArrivalExpiryLabel,
   getAdminArrivalSession,
   getArrivalAssetUrl,
-  getEmployeeAppConfig,
+  getUserAppConfig,
   listArrivalSessions,
   parseBookingSummaryParts,
   redactPhoneText,
@@ -46,7 +46,7 @@ import {
   stopIncomingAlarm,
 } from './incomingMessageAlarm';
 import PwaControls from './PwaControls';
-import { getEmployeeNativeBridge, useArrivalVoiceCall } from './useArrivalVoiceCall';
+import { getUserNativeBridge, useArrivalVoiceCall } from './useArrivalVoiceCall';
 
 const BUSINESS_TIME_ZONE = 'Australia/Hobart';
 const LONG_PRESS_MS = 500;
@@ -123,11 +123,11 @@ function readDeepLinkParams(): { sessionId: string | null; callId: string | null
 }
 
 export interface ArrivalProviderViewProps {
-  role?: 'admin' | 'employee';
+  role?: 'admin' | 'user';
 }
 
 export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderViewProps) {
-  const isEmployee = role === 'employee';
+  const isUser = role === 'user';
   const [sessions, setSessions] = useState<ArrivalSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() => readDeepLinkParams().sessionId);
   const [deepLinkCallId, setDeepLinkCallId] = useState<string | null>(() => readDeepLinkParams().callId);
@@ -164,9 +164,9 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     return () => window.clearInterval(tick);
   }, []);
 
-  const loadEmployeeConfig = useCallback(async () => {
+  const loadUserConfig = useCallback(async () => {
     try {
-      const cfg = await getEmployeeAppConfig();
+      const cfg = await getUserAppConfig();
       setBeforeMins(Number(cfg.arrivalWindowBeforeMinutes ?? 30));
       setAfterMins(Number(cfg.arrivalWindowAfterMinutes ?? 30));
       setVoiceCallEnabled(cfg.voiceCallEnabled !== false);
@@ -184,8 +184,8 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   }, []);
 
   useEffect(() => {
-    void loadEmployeeConfig();
-  }, [loadEmployeeConfig]);
+    void loadUserConfig();
+  }, [loadUserConfig]);
 
   useEffect(() => {
     const syncFromUrl = () => {
@@ -249,12 +249,16 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
       const detail = (event as CustomEvent<{ event?: string; type?: string }> | undefined)?.detail;
       const evtType = detail?.event || detail?.type;
       if (evtType === 'config_updated') {
-        void loadEmployeeConfig();
+        void loadUserConfig();
       }
     };
+    window.addEventListener('user-native-sse', onNativeSse);
     window.addEventListener('employee-native-sse', onNativeSse);
-    return () => window.removeEventListener('employee-native-sse', onNativeSse);
-  }, [loadEmployeeConfig, refresh, refreshSelected]);
+    return () => {
+      window.removeEventListener('user-native-sse', onNativeSse);
+      window.removeEventListener('employee-native-sse', onNativeSse);
+    };
+  }, [loadUserConfig, refresh, refreshSelected]);
 
   const activeCount = useMemo(
     () => sessions.filter(item => item.status === 'active' && !item.acknowledgedAt).length,
@@ -386,7 +390,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     try {
       const result = await sendAdminArrivalMessage(selected.id, preset.message, { quickReplySlot: preset.slot });
       if (preset.slot === 3) {
-        getEmployeeNativeBridge()?.refreshVoiceTrigger?.(result?.voiceGuardUntil ?? null);
+        getUserNativeBridge()?.refreshVoiceTrigger?.(result?.voiceGuardUntil ?? null);
       }
       stopIncomingAlarm();
       void dismissArrivalPushNotification(selected.id);
@@ -586,7 +590,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             <p className="text-xs font-semibold text-slate-500">{activeCount} waiting now</p>
           </div>
         </div>
-        {!isEmployee && (
+        {!isUser && (
           <div className="flex flex-wrap items-center justify-end gap-2">
             <PwaControls onError={setError} />
           </div>
@@ -597,7 +601,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
         <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-700">
           <div className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{isEmployee ? redactPhoneText(error) : error}</span>
+            <span>{isUser ? redactPhoneText(error) : error}</span>
           </div>
           <button type="button" onClick={() => setError('')} className="text-rose-500 hover:text-rose-800">Dismiss</button>
         </div>
@@ -617,7 +621,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               item.booking.clientName,
               item.booking.serviceName,
             );
-            const titleText = isEmployee
+            const titleText = isUser
               ? `${parts.clientName} · ${parts.serviceName}`
               : item.booking.summary;
             return (
@@ -646,7 +650,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                   </span>
                 </div>
                 <p className="mt-1 truncate text-xs text-slate-500">
-                  {isEmployee
+                  {isUser
                     ? formatBusinessDateTime(item.booking.startTime) || 'Scheduled appointment'
                     : `${item.booking.customerPhone || 'No phone'} · ${formatBusinessDateTime(item.booking.startTime)}`}
                 </p>
@@ -859,7 +863,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
 
                       {voiceCall.error && (
                         <div role="alert" className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
-                          <span>{isEmployee ? redactPhoneText(voiceCall.error) : voiceCall.error}</span>
+                          <span>{isUser ? redactPhoneText(voiceCall.error) : voiceCall.error}</span>
                           <button type="button" onClick={voiceCall.clearError} className="text-rose-500 hover:text-rose-800">
                             Dismiss
                           </button>
@@ -882,7 +886,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                         key={message.id}
                         className="mx-auto max-w-[90%] rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-center text-[11px] font-semibold text-slate-600"
                       >
-                        {`${isEmployee ? redactPhoneText(message.text) : message.text} · ${formatBusinessDateTime(message.createdAt)}`}
+                        {`${isUser ? redactPhoneText(message.text) : message.text} · ${formatBusinessDateTime(message.createdAt)}`}
                       </div>
                     ) : (
                       <div
@@ -903,7 +907,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                               className="mb-2 w-full max-w-[240px] rounded-xl object-cover"
                             />
                           )}
-                          {isEmployee ? redactPhoneText(message.text) : message.text}
+                          {isUser ? redactPhoneText(message.text) : message.text}
                         </div>
                         <span className="mt-1 px-1 text-[10px] font-medium text-slate-400">
                           {formatBusinessDateTime(message.createdAt)}

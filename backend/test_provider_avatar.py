@@ -20,10 +20,10 @@ WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
 @pytest.fixture
 def isolated_avatar_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "super-secret-admin")
-    # Ensure employee_service reads/writes in tmp_path too
+    # Ensure user_service reads/writes in tmp_path too
     monkeypatch.setattr(settings_routes, "DATA_DIR", str(tmp_path))
     return tmp_path
 
@@ -37,15 +37,15 @@ def _login_admin(client: TestClient) -> None:
     assert res.json() == {"authenticated": True, "role": "admin"}
 
 
-def _setup_and_login_employee(tmp_path: Path) -> TestClient:
+def _setup_and_login_user(tmp_path: Path) -> TestClient:
     admin = TestClient(main.app)
     _login_admin(admin)
     save_res = admin.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     assert save_res.status_code == 200
@@ -56,7 +56,7 @@ def _setup_and_login_employee(tmp_path: Path) -> TestClient:
         json={"username": "staff", "password": "staff-password-999"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "employee"}
+    assert login_res.json() == {"authenticated": True, "role": "user"}
     return emp
 
 
@@ -71,7 +71,7 @@ def _expected_default_avatar_bytes() -> bytes:
     raise AssertionError("Default tori_avatar.jpg not found in frontend/dist or frontend/public")
 
 
-def test_public_provider_avatar_default_unauthenticated_and_employee(isolated_avatar_env):
+def test_public_provider_avatar_default_unauthenticated_and_user(isolated_avatar_env):
     expected_bytes = _expected_default_avatar_bytes()
 
     unauth_client = TestClient(main.app)
@@ -82,13 +82,13 @@ def test_public_provider_avatar_default_unauthenticated_and_employee(isolated_av
     head_res = unauth_client.head("/api/public/provider-avatar")
     assert head_res.status_code == 200
 
-    emp_client = _setup_and_login_employee(isolated_avatar_env)
+    emp_client = _setup_and_login_user(isolated_avatar_env)
     emp_res = emp_client.get("/api/public/provider-avatar")
     assert emp_res.status_code == 200
     assert emp_res.content == expected_bytes
 
 
-def test_provider_avatar_rbac_blocks_unauthenticated_and_employee(isolated_avatar_env):
+def test_provider_avatar_rbac_blocks_unauthenticated_and_user(isolated_avatar_env):
     unauth_client = TestClient(main.app)
     assert (
         unauth_client.post(
@@ -99,7 +99,7 @@ def test_provider_avatar_rbac_blocks_unauthenticated_and_employee(isolated_avata
     )
     assert unauth_client.delete("/api/settings/provider-avatar").status_code == 401
 
-    emp_client = _setup_and_login_employee(isolated_avatar_env)
+    emp_client = _setup_and_login_user(isolated_avatar_env)
     assert (
         emp_client.post(
             "/api/settings/provider-avatar",

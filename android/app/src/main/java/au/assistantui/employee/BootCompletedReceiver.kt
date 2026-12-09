@@ -31,14 +31,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
         }
 
         try {
-            EmployeeEventForegroundService.startOrReconnect(context)
+            UserEventForegroundService.startOrReconnect(context)
         } catch (e: Exception) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 e is ForegroundServiceStartNotAllowedException
             ) {
                 Log.w(TAG, "OS restricted FGS start after $action; posting resume notification", e)
             } else {
-                Log.e(TAG, "Unable to auto-start EmployeeEventForegroundService after $action", e)
+                Log.e(TAG, "Unable to auto-start UserEventForegroundService after $action", e)
             }
             postTapToResumeNotification(context)
         }
@@ -65,7 +65,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
         val notif = NotificationCompat.Builder(context, AlarmEngine.ALERT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setContentTitle("Resume Employee Live Monitor")
+            .setContentTitle("Resume User Live Monitor")
             .setContentText("Tap once after device restart to re-arm live arrival & booking alerts.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

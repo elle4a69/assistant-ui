@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
     private val serviceBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                EmployeeEventForegroundService.ACTION_WEBVIEW_RELOAD -> {
+                UserEventForegroundService.ACTION_WEBVIEW_RELOAD -> {
                     if (configStore.hasAuthenticatedSession()) {
                         webView.clearCache(true)
                         val currentUrl = webView.url
@@ -152,23 +152,23 @@ class MainActivity : AppCompatActivity() {
                         ) {
                             webView.reload()
                         } else {
-                            loadEmployeePath("/bookings")
+                            loadUserPath("/bookings")
                         }
                     }
                 }
-                EmployeeEventForegroundService.ACTION_AUTH_REVOKED -> {
-                    val reason = intent.getStringExtra(EmployeeEventForegroundService.EXTRA_REASON)
+                UserEventForegroundService.ACTION_AUTH_REVOKED -> {
+                    val reason = intent.getStringExtra(UserEventForegroundService.EXTRA_REASON)
                         ?: "Session expired. Please sign in again."
                     performLocalLogoutCleanup(reason)
                 }
-                EmployeeEventForegroundService.ACTION_SSE_BRIDGE_EVENT -> {
-                    val eventType = intent.getStringExtra(EmployeeEventForegroundService.EXTRA_EVENT_TYPE)
+                UserEventForegroundService.ACTION_SSE_BRIDGE_EVENT -> {
+                    val eventType = intent.getStringExtra(UserEventForegroundService.EXTRA_EVENT_TYPE)
                         .orEmpty()
                     readinessSheet.refreshIfShowing()
                     if (eventType.isNotEmpty() && webContainer.visibility == View.VISIBLE) {
                         val safeEvent = JSONObject.quote(eventType)
                         webView.evaluateJavascript(
-                            "window.dispatchEvent(new CustomEvent('employee-native-sse', { detail: { type: $safeEvent } }));",
+                            "window.dispatchEvent(new CustomEvent('user-native-sse', { detail: { type: $safeEvent } }));",
                             null
                         )
                     }
@@ -214,7 +214,7 @@ class MainActivity : AppCompatActivity() {
             startMonitorSafely()
             if (configStore.voiceTriggerEnabled) {
                 try {
-                    EmployeeEventForegroundService.refreshVoiceTrigger(this)
+                    UserEventForegroundService.refreshVoiceTrigger(this)
                 } catch (t: Throwable) {
                     Log.w(TAG, "Unable to refresh voice trigger FGS from onResume", t)
                 }
@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
             syncConfigStoreCookieIntoWebView(configStore.serverOrigin, configStore.sessionCookieValue)
             showWebWorkspace()
             startMonitorSafely()
-            loadEmployeePath(deepLink ?: if (isInitialCreate) "/bookings" else null)
+            loadUserPath(deepLink ?: if (isInitialCreate) "/bookings" else null)
         } else {
             pendingDeepLinkPath = deepLink
             showSetupView(null)
@@ -302,7 +302,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Assistant Employee Shell"
+            text = "Assistant User"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
             typeface = Typeface.DEFAULT_BOLD
@@ -354,12 +354,12 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(14) }
         )
 
-        container.addView(buildFieldLabel("Employee Username"))
+        container.addView(buildFieldLabel("Username"))
         usernameInput = buildStyledInput(
-            hintText = "employee",
+            hintText = "user",
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         ).apply {
-            setText(configStore.employeeUsername.ifEmpty { "employee" })
+            setText(configStore.userUsername.ifEmpty { "user" })
         }
         container.addView(
             usernameInput,
@@ -371,7 +371,7 @@ class MainActivity : AppCompatActivity() {
 
         container.addView(buildFieldLabel("Password"))
         passwordInput = buildStyledInput(
-            hintText = "Enter employee password",
+            hintText = "Enter password",
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         )
         container.addView(
@@ -464,20 +464,19 @@ class MainActivity : AppCompatActivity() {
             cookieManager.setAcceptCookie(true)
             cookieManager.setAcceptThirdPartyCookies(this, false)
 
-            addJavascriptInterface(
-                EmployeeJsBridge(
-                    context = this@MainActivity,
-                    configStore = configStore,
-                    currentWebViewUrlProvider = { this.url },
-                    onOpenDeviceReadiness = {
-                        mainHandler.post { readinessSheet.show() }
-                    },
-                    onLogoutRequested = {
-                        mainHandler.post { executeLogoutAndShowSetup("Signed out.") }
-                    }
-                ),
-                "EmployeeBridge"
+            val jsBridge = UserJsBridge(
+                context = this@MainActivity,
+                configStore = configStore,
+                currentWebViewUrlProvider = { this.url },
+                onOpenDeviceReadiness = {
+                    mainHandler.post { readinessSheet.show() }
+                },
+                onLogoutRequested = {
+                    mainHandler.post { executeLogoutAndShowSetup("Signed out.") }
+                }
             )
+            addJavascriptInterface(jsBridge, "UserBridge")
+            addJavascriptInterface(jsBridge, "EmployeeBridge")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -704,7 +703,7 @@ class MainActivity : AppCompatActivity() {
         val canonicalOrigin = (originValidation as OriginValidationResult.Valid).origin.canonicalUrl
 
         if (username.isEmpty() || password.isEmpty()) {
-            showSetupError("Employee username and password are required.")
+            showSetupError("Username and password are required.")
             return
         }
 
@@ -752,9 +751,9 @@ class MainActivity : AppCompatActivity() {
                     return@execute
                 }
 
-                // Verify employee / admin access against /api/employee/app-config (fail-closed)
+                // Verify user / admin access against /api/user/app-config (fail-closed)
                 val appConfigReq = Request.Builder()
-                    .url("$canonicalOrigin/api/employee/app-config")
+                    .url("$canonicalOrigin/api/user/app-config")
                     .header("Accept", "application/json")
                     .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$extractedSessionToken")
                     .get()
@@ -765,7 +764,7 @@ class MainActivity : AppCompatActivity() {
                     val cfgBody = cfgResp.body?.string().orEmpty()
                     if (!cfgResp.isSuccessful) {
                         val detail = parseErrorDetail(cfgBody)
-                            ?: "Employee workspace access rejected (HTTP ${cfgResp.code})."
+                            ?: "User workspace access rejected (HTTP ${cfgResp.code})."
                         postLoginError(detail)
                         return@execute
                     }
@@ -775,7 +774,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 configStore.serverOrigin = canonicalOrigin
-                configStore.employeeUsername = username
+                configStore.userUsername = username
                 configStore.sessionCookieValue = extractedSessionToken
                 initialConfigJson?.let { configStore.syncFromAppConfigJson(it) }
 
@@ -790,16 +789,16 @@ class MainActivity : AppCompatActivity() {
 
                     val targetPath = pendingDeepLinkPath ?: "/bookings"
                     pendingDeepLinkPath = null
-                    loadEmployeePath(targetPath)
+                    loadUserPath(targetPath)
 
-                    val status = EmployeeJsBridge.buildReadinessStatusJson(this, configStore)
+                    val status = UserJsBridge.buildReadinessStatusJson(this, configStore)
                     if (!status.optBoolean("allReady", false) && !configStore.firstReadinessPromptShown) {
                         configStore.firstReadinessPromptShown = true
                         readinessSheet.show()
                     }
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "Native employee login failed", t)
+                Log.e(TAG, "Native user login failed", t)
                 postLoginError("Connection failed: ${t.message ?: "Unable to reach server."}")
             }
         }
@@ -864,7 +863,7 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().flush()
             startMonitorSafely()
         } else if (webToken.isEmpty() && allowLogoutIfMissing && configStore.hasAuthenticatedSession()) {
-            performLocalLogoutCleanup("Signed out from Employee Workspace.")
+            performLocalLogoutCleanup("Signed out from User Workspace.")
         }
     }
 
@@ -875,7 +874,7 @@ class MainActivity : AppCompatActivity() {
 
         ioExecutor.execute {
             val req = Request.Builder()
-                .url("$origin/api/employee/app-config")
+                .url("$origin/api/user/app-config")
                 .header("Accept", "application/json")
                 .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$cookie")
                 .get()
@@ -928,7 +927,7 @@ class MainActivity : AppCompatActivity() {
     private fun performLocalLogoutCleanup(message: String?) {
         configStore.clearSession()
         AlarmEngine.getInstance(this).silence("*")
-        EmployeeEventForegroundService.stop(this)
+        UserEventForegroundService.stop(this)
 
         try {
             val cm = CookieManager.getInstance()
@@ -951,8 +950,8 @@ class MainActivity : AppCompatActivity() {
         webContainer.visibility = View.GONE
         setupScrollView.visibility = View.VISIBLE
         serverUrlInput.setText(configStore.serverOrigin)
-        if (configStore.employeeUsername.isNotEmpty()) {
-            usernameInput.setText(configStore.employeeUsername)
+        if (configStore.userUsername.isNotEmpty()) {
+            usernameInput.setText(configStore.userUsername)
         }
         if (!reason.isNullOrBlank()) {
             showSetupError(reason)
@@ -961,7 +960,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadEmployeePath(path: String?) {
+    private fun loadUserPath(path: String?) {
         val origin = configStore.serverOrigin
         if (origin.isEmpty() || path == null) return
         val safePath = if (path.startsWith("/")) path else "/$path"
@@ -971,17 +970,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun startMonitorSafely() {
         try {
-            EmployeeEventForegroundService.startOrReconnect(this)
+            UserEventForegroundService.startOrReconnect(this)
         } catch (t: Throwable) {
-            Log.e(TAG, "Unable to start EmployeeEventForegroundService", t)
+            Log.e(TAG, "Unable to start UserEventForegroundService", t)
         }
     }
 
     private fun registerServiceReceivers() {
         val filter = IntentFilter().apply {
-            addAction(EmployeeEventForegroundService.ACTION_WEBVIEW_RELOAD)
-            addAction(EmployeeEventForegroundService.ACTION_AUTH_REVOKED)
-            addAction(EmployeeEventForegroundService.ACTION_SSE_BRIDGE_EVENT)
+            addAction(UserEventForegroundService.ACTION_WEBVIEW_RELOAD)
+            addAction(UserEventForegroundService.ACTION_AUTH_REVOKED)
+            addAction(UserEventForegroundService.ACTION_SSE_BRIDGE_EVENT)
         }
         ContextCompat.registerReceiver(
             this,

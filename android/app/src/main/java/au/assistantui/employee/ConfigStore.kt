@@ -27,10 +27,18 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
             prefs.edit().putString(KEY_SERVER_ORIGIN, value.trim()).commit()
         }
 
-    var employeeUsername: String
-        get() = prefs.getString(KEY_EMPLOYEE_USERNAME, "").orEmpty()
+    var userUsername: String
+        get() {
+            val current = prefs.getString(KEY_USER_USERNAME, "").orEmpty()
+            if (current.isNotEmpty()) return current
+            val legacy = prefs.getString(KEY_LEGACY_EMPLOYEE_USERNAME, "").orEmpty()
+            if (legacy.isNotEmpty()) {
+                prefs.edit().putString(KEY_USER_USERNAME, legacy).apply()
+            }
+            return legacy
+        }
         set(value) {
-            prefs.edit().putString(KEY_EMPLOYEE_USERNAME, value.trim()).apply()
+            prefs.edit().putString(KEY_USER_USERNAME, value.trim()).apply()
         }
 
     var sessionCookieValue: String
@@ -270,7 +278,7 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
     }
 
     /**
-     * Synchronizes local preferences from `/api/employee/app-config`.
+     * Synchronizes local preferences from `/api/user/app-config`.
      */
     fun syncFromAppConfigJson(json: JSONObject): AppConfigSyncResult {
         val previousBuild = frontendBuildId
@@ -350,7 +358,8 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
         private const val PREFS_NAME = "assistant_employee_shell_prefs"
 
         private const val KEY_SERVER_ORIGIN = "server_origin"
-        private const val KEY_EMPLOYEE_USERNAME = "employee_username"
+        private const val KEY_USER_USERNAME = "user_username"
+        private const val KEY_LEGACY_EMPLOYEE_USERNAME = "employee_username"
         private const val KEY_SESSION_COOKIE = "session_cookie"
         private const val KEY_LAST_EVENT_ID = "last_event_id"
         private const val KEY_FRONTEND_BUILD_ID = "frontend_build_id"

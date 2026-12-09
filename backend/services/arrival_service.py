@@ -47,13 +47,13 @@ try:
         Thread,
         ThreadEvent,
     )
-    from backend.services.employee_service import (
+    from backend.services.user_service import (
         BOOKING_END_ALARM_GRACE_MINUTES,
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
         get_active_voice_guard_state,
-        load_employee_app_config,
-        publish_employee_event,
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
 except ImportError:
@@ -75,13 +75,13 @@ except ImportError:
         Thread,
         ThreadEvent,
     )
-    from services.employee_service import (
+    from services.user_service import (
         BOOKING_END_ALARM_GRACE_MINUTES,
         CALL_RING_TIMEOUT_SECONDS,
         build_webrtc_ice_servers,
         get_active_voice_guard_state,
-        load_employee_app_config,
-        publish_employee_event,
+        load_user_app_config,
+        publish_user_event,
         redact_phone_numbers,
     )
 
@@ -406,7 +406,7 @@ def compute_arrival_window_info(
 ) -> Dict[str, Any]:
     """Evaluate arrival check-in, chat, voice call, and self-service modification windows."""
     now = now_utc or datetime.utcnow()
-    emp_cfg = cfg if cfg is not None else load_employee_app_config()
+    emp_cfg = cfg if cfg is not None else load_user_app_config()
     before_min = int(emp_cfg.get("arrivalWindowBeforeMinutes", 30))
     after_min = int(emp_cfg.get("arrivalWindowAfterMinutes", 30))
     cutoff_min = int(emp_cfg.get("clientManageCutoffMinutes", 0))
@@ -551,7 +551,7 @@ def expire_stale_arrival_calls(db: Optional[Session] = None, session_id: Optiona
             local_db.close()
 
     for call_id, arr_sess_id in expired_calls:
-        publish_employee_event(
+        publish_user_event(
             event_type="call_ended",
             alert_id=f"call:{call_id}",
             payload={
@@ -645,7 +645,7 @@ def expire_arrival_sessions_if_due(
     for sid, booking_id, closed_call_ids in active_transitions:
         emit_arrival_silence_event(sid, booking_id)
         for cid in closed_call_ids:
-            publish_employee_event(
+            publish_user_event(
                 event_type="call_ended",
                 alert_id=f"call:{cid}",
                 payload={
@@ -680,7 +680,7 @@ def _arrival_payload(
     cfg: Optional[Dict[str, Any]] = None,
     line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
-    cfg = cfg if cfg is not None else load_employee_app_config()
+    cfg = cfg if cfg is not None else load_user_app_config()
     if booking is _UNSET:
         booking = _arrival_booking(db, session.booking_id)
     win = compute_arrival_window_info(booking, session, cfg=cfg)
@@ -688,7 +688,7 @@ def _arrival_payload(
         active_call = get_active_arrival_call(db, session.id)
     client_name, service_name, provider_name = _parse_summary_parts(booking.summary if booking else "Appointment")
 
-    is_restricted = viewer_role in {"client", "employee"}
+    is_restricted = viewer_role in {"client", "user"}
 
     resolved_amount = _resolve_booking_amount(
         booking,
@@ -703,7 +703,7 @@ def _arrival_payload(
             fallback_account_key=session.sms_account_key,
             line_services_cache=line_services_cache,
         )
-    elif viewer_role == "employee":
+    elif viewer_role == "user":
         booking_dict = {
             "id": booking.id if booking else session.booking_id,
             "summary": redact_phone_numbers(booking.summary if booking else "Appointment"),
@@ -995,7 +995,7 @@ def _issue_arrival_invite(
     db.add(session)
     db.flush()
     if cleared_voice_guard:
-        publish_employee_event(
+        publish_user_event(
             event_type="config_updated",
             payload=get_active_voice_guard_state(db, now=now),
         )
@@ -1093,7 +1093,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
     client_name, service_name, _ = _parse_summary_parts(booking.summary if booking else "Appointment")
     label = redact_phone_numbers(f"{client_name} · {service_name}")
     is_followup = bool(session.followup_alert_active)
-    publish_employee_event(
+    publish_user_event(
         event_type="customer_arrival",
         alert_id=f"arrival:{session.id}",
         payload={
@@ -1114,7 +1114,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
 
 
 def emit_arrival_silence_event(session_id: str, booking_id: Optional[str] = None) -> None:
-    publish_employee_event(
+    publish_user_event(
         event_type="alert_silenced",
         alert_id=f"arrival:{session_id}",
         payload={
@@ -1133,7 +1133,7 @@ def emit_arrival_silence_event(session_id: str, booking_id: Optional[str] = None
 
 
 def emit_booking_end_silence_event(session_id: str, booking_id: Optional[str] = None) -> None:
-    publish_employee_event(
+    publish_user_event(
         event_type="alert_silenced",
         alert_id=f"booking_end:{session_id}",
         payload={
@@ -1159,7 +1159,7 @@ def emit_arrival_message_burst_event(
 ) -> None:
     client_name, _, _ = _parse_summary_parts(booking_summary)
     snippet = redact_phone_numbers(f"{client_name}: {(message_text or '')[:140]}")
-    publish_employee_event(
+    publish_user_event(
         event_type="arrival_message",
         alert_id=f"msg:{message_id}",
         payload={
@@ -1598,7 +1598,7 @@ def process_due_arrival_alerts() -> int:
             label = redact_phone_numbers(f"{client_name} · {service_name}")
             end_str = row.end_time.strftime("%I:%M %p").lstrip("0") if row.end_time else ""
             detail_line = f"Ends at {end_str} (5m warning)" if end_str else "5 minutes remaining in booking."
-            publish_employee_event(
+            publish_user_event(
                 event_type="booking_end_warning",
                 alert_id=f"booking_end:{row.id}",
                 payload={
@@ -1626,7 +1626,7 @@ def process_due_arrival_alerts() -> int:
             for guard_session in expired_guard_sessions:
                 guard_session.voice_guard_until = None
             db.commit()
-            publish_employee_event(
+            publish_user_event(
                 event_type="config_updated",
                 payload=get_active_voice_guard_state(db, now=now),
             )
@@ -1766,7 +1766,7 @@ def handle_inbound_sms_arrival_tunnel(
     """Evaluate inbound SMS against booking arrival windows, activating or mirroring into ArrivalSession."""
     text = str(body or "").strip()
     now = received_at_naive or datetime.utcnow()
-    emp_cfg = load_employee_app_config()
+    emp_cfg = load_user_app_config()
     arrival_check_fn = _dyn("is_clear_customer_arrival", is_clear_customer_arrival)
     arrival_record_fn = _dyn("record_customer_arrival_event", record_customer_arrival_event)
     clear_phrase = bool(callable(arrival_check_fn) and arrival_check_fn(text))

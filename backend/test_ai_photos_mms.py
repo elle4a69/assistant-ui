@@ -54,7 +54,7 @@ def isolated_ai_photo_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "engine", engine)
     monkeypatch.setattr(main, "SessionLocal", TestingSession)
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "super-secret-admin")
 
@@ -72,13 +72,13 @@ def _login_admin() -> TestClient:
     return client
 
 
-def _login_employee(admin_client: TestClient) -> TestClient:
+def _login_user(admin_client: TestClient) -> TestClient:
     save_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     assert save_res.status_code == 200
@@ -101,7 +101,7 @@ def test_ai_photos_rbac_and_crud_endpoints(isolated_ai_photo_env):
     assert unauth.get("/api/settings/ai-photos/abc/file").status_code == 401
 
     admin = _login_admin()
-    emp = _login_employee(admin)
+    emp = _login_user(admin)
     assert emp.get("/api/settings/ai-photos").status_code == 403
     assert emp.post("/api/settings/ai-photos", files={"file": ("p.png", PNG_BYTES, "image/png")}).status_code == 403
     assert emp.delete("/api/settings/ai-photos/abc").status_code == 403

@@ -577,7 +577,7 @@ def test_bookings_get_and_put_return_buffer_minutes(monkeypatch):
         )
         monkeypatch.setattr(svc, "invalidate_bookings_cache", lambda: None)
         monkeypatch.setattr(svc, "patch_booking_event", lambda *_a, **_kw: None)
-        monkeypatch.setattr(booking_routes, "publish_employee_event", lambda **_kw: None)
+        monkeypatch.setattr(booking_routes, "publish_user_event", lambda **_kw: None)
         monkeypatch.setattr(booking_routes, "_queue_booking_notification", lambda *_a, **_kw: None)
         _patch_booking_env(monkeypatch, svc, datetime(2030, 1, 7, 8, 0, tzinfo=TZ))
 
@@ -590,8 +590,8 @@ def test_bookings_get_and_put_return_buffer_minutes(monkeypatch):
         assert by_id_admin["gcal-only-nobuf"]["bufferMinutes"] == 0
         assert by_id_admin["sqlite-only-buf"]["customerPhone"] == "+61412345678"
 
-        # Employee role (PII stripped, bufferMinutes preserved)
-        emp_req = SimpleNamespace(state=SimpleNamespace(auth_role="employee"))
+        # User role (PII stripped, bufferMinutes preserved)
+        emp_req = SimpleNamespace(state=SimpleNamespace(auth_role="user"))
         emp_rows = booking_routes.get_bookings(request=emp_req, db=db, include_past=True)
         by_id_emp = {row["id"]: row for row in emp_rows}
         assert by_id_emp["sqlite-only-buf"]["bufferMinutes"] == 15

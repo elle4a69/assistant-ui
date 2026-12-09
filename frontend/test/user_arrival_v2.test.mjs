@@ -59,7 +59,7 @@ class OrderedSessionStorage {
   }
 }
 
-test('employee PII scrubbing redacts AU/E.164 phone numbers while preserving timestamps, UUIDs, prices, and short links', async () => {
+test('user PII scrubbing redacts AU/E.164 phone numbers while preserving timestamps, UUIDs, prices, and short links', async () => {
   const api = await loadApiModule();
   const text = [
     'Client +61 412 345 678 / 0412-345-678 / (03) 9123 4567 / +1 (555) 234-5678',
@@ -198,9 +198,9 @@ test('WebRTC voice call watchdog constants, duration formatting, and role-scoped
     readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(appSrc, /employee/);
-  assert.match(bookingsSrc, /isEmployee/);
-  assert.match(providerSrc, /!isEmployee && [\s\S]*?<PwaControls/);
+  assert.match(appSrc, /isUser/);
+  assert.match(bookingsSrc, /isUser/);
+  assert.match(providerSrc, /!isUser && [\s\S]*?<PwaControls/);
 
   assert.match(clientSrc, /data-testid="arrival-booking-service"/);
   assert.match(clientSrc, /data-testid="arrival-booking-datetime"/);
@@ -218,7 +218,7 @@ test('WebRTC voice call watchdog constants, duration formatting, and role-scoped
   assert.match(settingsSrc, /Outbound SMS Provider/);
   assert.match(settingsSrc, /Enable Android SMS Gateway Inbound/);
   assert.match(settingsSrc, /Enable MobileMessage Inbound/);
-  assert.match(settingsSrc, /Employee App, Arrival Window &amp; Voice Calling/);
+  assert.match(settingsSrc, /User App, Arrival Window &amp; Voice Calling/);
   assert.match(settingsSrc, /webrtcForceRelay/);
   assert.match(settingsSrc, /mask peer IP addresses/);
   assert.match(settingsSrc, /data-testid="parking-image-upload-btn"/);
@@ -431,8 +431,8 @@ test('arrival siren is permanently on, triggers without threadId, and loops cont
   alarm.setArrivalSoundEnabled(false);
   assert.equal(alarm.getArrivalSoundEnabled(), true);
 
-  const employeeSession = {
-    id: 'emp-sess-no-thread',
+  const userSession = {
+    id: 'user-sess-no-thread',
     bookingId: 'bk-1',
     threadId: null,
     arrivalEventId: null,
@@ -446,14 +446,14 @@ test('arrival siren is permanently on, triggers without threadId, and loops cont
     lastActivityAt: '2026-12-08T01:00:00Z',
     booking: { summary: 'Relaxation 60m', customerPhone: '' },
   };
-  const due = alarm.processArrivalSessionSnapshot([employeeSession]);
+  const due = alarm.processArrivalSessionSnapshot([userSession]);
   assert.equal(due.length, 1);
-  assert.equal(due[0].id, 'emp-sess-no-thread');
+  assert.equal(due[0].id, 'user-sess-no-thread');
   assert.equal(due[0].followupAlertActive, false);
   assert.equal(due[0].followupReason, null);
 
   const followupSession = {
-    ...employeeSession,
+    ...userSession,
     acknowledgedAt: '2026-12-08T01:00:20Z',
     followupAlertActive: true,
     followupReason: 'You have not messaged the client yet.',
@@ -614,7 +614,7 @@ test('App.tsx and ArrivalProviderView.tsx wire booking-end 5m warning modal, cyc
   assert.match(providerSrc, /stopBookingEndRingtone\(\)/);
 });
 
-test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/employee/voice-trigger-settings with defaults and error handling', async () => {
+test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/user/voice-trigger-settings with defaults and error handling', async () => {
   const calls = [];
   const api = await loadApiModule(async (url, init) => {
     calls.push({ url, init });
@@ -632,7 +632,7 @@ test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/employee/vo
 
   const loaded = await api.getVoiceTriggerSettings();
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/api\/employee\/voice-trigger-settings$/);
+  assert.match(calls[0].url, /\/api\/user\/voice-trigger-settings$/);
   assert.equal(loaded.voiceTriggerEnabled, true);
   assert.equal(loaded.voiceTriggerPhrase, 'emergency');
   assert.equal(loaded.voiceTriggerMessage1, 'Tori, your current location and request for assistance has been sent to Police.');
@@ -645,7 +645,7 @@ test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/employee/vo
     voiceTriggerMessage2: 'Alert 2',
   });
   assert.equal(calls.length, 2);
-  assert.match(calls[1].url, /\/api\/employee\/voice-trigger-settings$/);
+  assert.match(calls[1].url, /\/api\/user\/voice-trigger-settings$/);
   assert.equal(calls[1].init.method, 'PUT');
   assert.equal(saved.voiceTriggerEnabled, false);
   assert.equal(saved.voiceTriggerPhrase, 'code red');
@@ -666,7 +666,7 @@ test('getVoiceTriggerSettings and saveVoiceTriggerSettings call /api/employee/vo
   );
 });
 
-test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert controls and employee modal', async () => {
+test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert controls and user modal', async () => {
   const [settingsSrc, appSrc] = await Promise.all([
     readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
@@ -683,8 +683,8 @@ test('SettingsView.tsx and App.tsx wire Voice-Activated Offline Deterrence Alert
   assert.match(settingsSrc, /voiceTriggerMessage2/);
 
   assert.match(appSrc, /if \(path !== '\/bookings' && path !== '\/availability' && path !== '\/arrivals'\)/);
-  assert.match(appSrc, /data-testid="employee-voice-alert-button"/);
-  assert.match(appSrc, /data-testid="employee-voice-alert-modal"/);
+  assert.match(appSrc, /data-testid="user-voice-alert-button"/);
+  assert.match(appSrc, /data-testid="user-voice-alert-modal"/);
   assert.match(appSrc, /Voice-Activated Alert Settings/);
   assert.match(appSrc, /getVoiceTriggerSettings\(\)/);
   assert.match(appSrc, /saveVoiceTriggerSettings\(/);
@@ -776,7 +776,7 @@ test('sendAdminArrivalMessage returns voiceGuardUntil and slot 3 quick reply tri
 
   assert.match(voiceCallSrc, /refreshVoiceTrigger\?:\s*\(voiceGuardUntilIso\?:\s*string\s*\|\s*null\)\s*=>\s*void;/);
   assert.match(providerSrc, /const result = await sendAdminArrivalMessage\(selected\.id,\s*preset\.message,\s*\{\s*quickReplySlot:\s*preset\.slot\s*\}\);/);
-  assert.match(providerSrc, /if \(preset\.slot === 3\) \{\s*getEmployeeNativeBridge\(\)\?\.refreshVoiceTrigger\?\.\(result\?\.voiceGuardUntil \?\? null\);\s*\}/);
+  assert.match(providerSrc, /if \(preset\.slot === 3\) \{\s*getUserNativeBridge\(\)\?\.refreshVoiceTrigger\?\.\(result\?\.voiceGuardUntil \?\? null\);\s*\}/);
 });
 
 test('BookingsView renders clamped post-booking buffer blackout blocks and bufferMinutes contract', async () => {

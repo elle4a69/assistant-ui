@@ -759,9 +759,9 @@ def test_acknowledge_sends_sit_tight_sms_sets_2m_followup_and_is_fail_closed_and
 def test_followup_alert_worker_fires_after_2m_emits_require_message_and_repeats_60s(
     admin_and_public_clients, monkeypatch
 ):
-    from backend.models.domain import EmployeeAppEvent
+    from backend.models.domain import UserAppEvent
     from backend.services.arrival_service import process_due_arrival_alerts
-    from backend.services.employee_service import build_employee_active_snapshot
+    from backend.services.user_service import build_user_active_snapshot
 
     admin_client, public_client = admin_and_public_clients
     booking_id = "arrival-followup-worker-test"
@@ -809,12 +809,12 @@ def test_followup_alert_worker_fires_after_2m_emits_require_message_and_repeats_
             first_count = sess.alert_count
 
             ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"arrival:{sess_id}",
-                    EmployeeAppEvent.event_type == "customer_arrival",
+                    UserAppEvent.alert_id == f"arrival:{sess_id}",
+                    UserAppEvent.event_type == "customer_arrival",
                 )
-                .order_by(EmployeeAppEvent.id.desc())
+                .order_by(UserAppEvent.id.desc())
                 .first()
             )
             assert ev is not None
@@ -826,7 +826,7 @@ def test_followup_alert_worker_fires_after_2m_emits_require_message_and_repeats_
         finally:
             db.close()
 
-        snap = build_employee_active_snapshot()
+        snap = build_user_active_snapshot()
         matching = [item for item in snap["activeArrivals"] if item["sessionId"] == sess_id]
         assert len(matching) == 1
         assert matching[0]["title"] == "You must message the client"
@@ -859,7 +859,7 @@ def test_followup_alert_worker_fires_after_2m_emits_require_message_and_repeats_
 def test_send_message_quick_reply_slot_0_schedules_6m_followup_and_other_replies_clear(
     admin_and_public_clients, monkeypatch
 ):
-    from backend.models.domain import EmployeeAppEvent
+    from backend.models.domain import UserAppEvent
 
     admin_client, public_client = admin_and_public_clients
     booking_id = "arrival-slot0-6m-test"
@@ -908,12 +908,12 @@ def test_send_message_quick_reply_slot_0_schedules_6m_followup_and_other_replies
             assert 359 <= delta_sec <= 361
 
             silence_ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"arrival:{sess_id}",
-                    EmployeeAppEvent.event_type == "alert_silenced",
+                    UserAppEvent.alert_id == f"arrival:{sess_id}",
+                    UserAppEvent.event_type == "alert_silenced",
                 )
-                .order_by(EmployeeAppEvent.id.desc())
+                .order_by(UserAppEvent.id.desc())
                 .first()
             )
             assert silence_ev is not None

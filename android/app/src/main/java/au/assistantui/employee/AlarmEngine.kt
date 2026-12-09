@@ -452,7 +452,7 @@ class AlarmEngine private constructor(context: Context) {
                     Log.e(TAG, "Voice deterrence onComplete callback error", t)
                 }
             }
-        }, "EmployeeVoiceDeterrence-$gen")
+        }, "UserVoiceDeterrence-$gen")
         thread.isDaemon = true
         thread.priority = Thread.MAX_PRIORITY
         thread.start()
@@ -560,7 +560,7 @@ class AlarmEngine private constructor(context: Context) {
 
         val playThread = Thread({
             runPcmPlaybackLoop(envelope, gen)
-        }, "EmployeeAlarmPcm-$gen")
+        }, "UserAlarmPcm-$gen")
         playThread.isDaemon = true
         playThread.priority = Thread.MAX_PRIORITY
         playThread.start()
@@ -827,8 +827,8 @@ class AlarmEngine private constructor(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val ackServiceIntent = Intent(appContext, EmployeeEventForegroundService::class.java).apply {
-            action = EmployeeEventForegroundService.ACTION_ACK_ALERT
+        val ackServiceIntent = Intent(appContext, UserEventForegroundService::class.java).apply {
+            action = UserEventForegroundService.ACTION_ACK_ALERT
             putExtra(EXTRA_ENVELOPE_JSON, envelopeJson)
         }
         val ackPendingIntent = PendingIntent.getService(

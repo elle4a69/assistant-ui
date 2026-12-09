@@ -80,20 +80,20 @@ test('getArrivalSoundEnabled always returns true even when localStorage alarm se
   assert.equal(alarm.getArrivalSoundEnabled(), true);
 });
 
-test('processArrivalSessionSnapshot triggers for employee sessions without threadId and handles followupAlertActive', async () => {
+test('processArrivalSessionSnapshot triggers for user sessions without threadId and handles followupAlertActive', async () => {
   const alarm = await loadAlarmModule();
-  const employeeArrival = arrival({
-    id: 'emp-arrival-1',
+  const userArrival = arrival({
+    id: 'user-arrival-1',
     threadId: null,
     smsAccountKey: null,
   });
-  const due = alarm.processArrivalSessionSnapshot([employeeArrival]);
+  const due = alarm.processArrivalSessionSnapshot([userArrival]);
   assert.equal(due.length, 1);
-  assert.equal(due[0].id, 'emp-arrival-1');
+  assert.equal(due[0].id, 'user-arrival-1');
   assert.equal(due[0].followupAlertActive, false);
   assert.equal(due[0].followupReason, null);
 
-  const acknowledged = { ...employeeArrival, acknowledgedAt: '2026-08-24T02:00:30Z' };
+  const acknowledged = { ...userArrival, acknowledgedAt: '2026-08-24T02:00:30Z' };
   assert.deepEqual(alarm.processArrivalSessionSnapshot([acknowledged]), []);
 
   const followup = {

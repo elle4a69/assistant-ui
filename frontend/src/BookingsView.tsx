@@ -8,7 +8,7 @@ import {
   getWorkingHours,
   createArrivalInvite,
   ensureBookingArrivalSession,
-  getEmployeeAppConfig,
+  getUserAppConfig,
   computeArrivalWindow,
   parseBookingSummaryParts,
   CalendarBooking,
@@ -43,7 +43,7 @@ import {
 
 interface BookingsViewProps {
   onOpenThread: (threadId: string) => void;
-  role?: 'admin' | 'employee';
+  role?: 'admin' | 'user';
   controlledTab?: 'bookings' | 'availability';
   onControlledTabChange?: (tab: 'bookings' | 'availability') => void;
   onOpenArrivalSession?: (sessionId: string) => void;
@@ -171,7 +171,7 @@ function StatusBadge({ status }: { status?: string }) {
 
 interface BookingCardProps {
   booking: CalendarBooking;
-  isEmployee: boolean;
+  isUser: boolean;
   isInArrivalWindow: boolean;
   openingArrivalId: string | null;
   topPx: number;
@@ -191,7 +191,7 @@ interface BookingCardProps {
 }
 
 function BookingCard({
-  booking, isEmployee, isInArrivalWindow, openingArrivalId,
+  booking, isUser, isInArrivalWindow, openingArrivalId,
   topPx, heightPx, isExpanded, isDragging,
   onToggleExpand, onDragStart, onResizeStart,
   onEdit, onDelete, onStatusChange, onOpenThread, onCreateArrivalLink, onOpenArrivalShortcut
@@ -202,7 +202,7 @@ function BookingCard({
   const isVeryShort = heightPx < 32;
   const isShort = heightPx < 56;
   const parsedParts = parseBookingSummaryParts(booking.summary, booking.clientName, booking.serviceName);
-  const displayTitle = isEmployee
+  const displayTitle = isUser
     ? `${parsedParts.clientName} · ${parsedParts.serviceName}`
     : booking.summary;
   const priceLabel = typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : '';
@@ -221,7 +221,7 @@ function BookingCard({
       className={`absolute z-10 rounded-lg border border-slate-200 border-l-[3px] shadow-sm select-none overflow-hidden ${colorClass} ${isDragging ? 'opacity-40 ring-2 ring-rose-400 z-30' : 'hover:shadow-md hover:z-20'}`}
     >
       {/* Draggable overlay — admin only */}
-      {!isEmployee && (
+      {!isUser && (
         <div
           className="absolute inset-x-0 top-0 cursor-grab active:cursor-grabbing z-10"
           style={{ height: isVeryShort ? '100%' : 'calc(100% - 12px)' }}
@@ -231,10 +231,10 @@ function BookingCard({
 
       {/* Content */}
       <div
-        className={`relative z-10 h-full flex flex-col px-1.5 pointer-events-none ${isEmployee ? 'justify-center py-0.5' : 'pt-1 pb-3'}`}
+        className={`relative z-10 h-full flex flex-col px-1.5 pointer-events-none ${isUser ? 'justify-center py-0.5' : 'pt-1 pb-3'}`}
         style={{ gap: isVeryShort ? 0 : 1 }}
       >
-        {isEmployee ? (
+        {isUser ? (
           <div className="flex items-center gap-1.5 min-w-0">
             <span className={`font-bold text-slate-800 truncate leading-tight ${isVeryShort ? 'text-[9px]' : 'text-[10px]'}`}>
               {displayTitle}
@@ -267,7 +267,7 @@ function BookingCard({
           </>
         )}
 
-        {/* In-window arrival/call shortcut for employee & admin */}
+        {/* In-window arrival/call shortcut for user & admin */}
         {isInArrivalWindow && !isVeryShort && (
           <div className="mt-0.5 pointer-events-auto">
             <button
@@ -284,7 +284,7 @@ function BookingCard({
         )}
 
         {/* Expanded section — admin only */}
-        {!isEmployee && isExpanded && !isShort && (
+        {!isUser && isExpanded && !isShort && (
           <div className="flex flex-col gap-0.5 mt-0.5 pointer-events-auto">
             {booking.customerPhone && (
               <div className="flex items-center gap-1">
@@ -332,7 +332,7 @@ function BookingCard({
       </div>
 
       {/* Expand/collapse button — admin only */}
-      {!isEmployee && !isVeryShort && (
+      {!isUser && !isVeryShort && (
         <button
           onMouseDown={e => e.stopPropagation()}
           onClick={e => { e.stopPropagation(); onToggleExpand(); }}
@@ -344,7 +344,7 @@ function BookingCard({
       )}
 
       {/* Resize handle — admin only */}
-      {!isEmployee && (
+      {!isUser && (
         <div
           className="absolute inset-x-0 bottom-0 h-3 flex items-center justify-center cursor-ns-resize z-20 pointer-events-auto group"
           onMouseDown={e => { e.stopPropagation(); onResizeStart(e, booking.id); }}
@@ -364,14 +364,14 @@ export default function BookingsView({
   onControlledTabChange,
   onOpenArrivalSession,
 }: BookingsViewProps) {
-  const isEmployee = role === 'employee';
+  const isUser = role === 'user';
   const [bookings, setBookings] = useState<CalendarBooking[]>([]);
   const [workingHours, setWorkingHours] = useState<WorkingHourEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'day' | 'list' | 'availability'>(() => (
-    controlledTab === 'availability' ? 'availability' : (isEmployee ? 'list' : 'day')
+    controlledTab === 'availability' ? 'availability' : (isUser ? 'list' : 'day')
   ));
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [dateInputVal, setDateInputVal] = useState<string>(formatLocalDateISO(new Date()));
@@ -390,9 +390,9 @@ export default function BookingsView({
     if (controlledTab === 'availability') {
       setViewMode('availability');
     } else if (controlledTab === 'bookings') {
-      setViewMode(current => (current === 'availability' ? (isEmployee ? 'list' : 'day') : current));
+      setViewMode(current => (current === 'availability' ? (isUser ? 'list' : 'day') : current));
     }
-  }, [controlledTab, isEmployee]);
+  }, [controlledTab, isUser]);
 
   const switchViewMode = useCallback((next: 'day' | 'list' | 'availability') => {
     setViewMode(next);
@@ -473,7 +473,7 @@ export default function BookingsView({
 
   useEffect(() => {
     fetchAllData();
-    void getEmployeeAppConfig()
+    void getUserAppConfig()
       .then(cfg => {
         setArrivalBeforeMins(Number(cfg.arrivalWindowBeforeMinutes ?? 30));
         setArrivalAfterMins(Number(cfg.arrivalWindowAfterMinutes ?? 30));
@@ -488,8 +488,12 @@ export default function BookingsView({
 
   useEffect(() => {
     const onNativeSse = () => { void fetchAllData(); };
+    window.addEventListener('user-native-sse', onNativeSse);
     window.addEventListener('employee-native-sse', onNativeSse);
-    return () => window.removeEventListener('employee-native-sse', onNativeSse);
+    return () => {
+      window.removeEventListener('user-native-sse', onNativeSse);
+      window.removeEventListener('employee-native-sse', onNativeSse);
+    };
   }, [fetchAllData]);
 
   const isBookingInArrivalWindow = useCallback((booking: CalendarBooking): boolean => {
@@ -568,7 +572,7 @@ export default function BookingsView({
   }, [selectedDate, workingHours]);
 
   const handleUpdateStatus = async (booking: CalendarBooking, newStatus: StatusType) => {
-    if (isEmployee) return;
+    if (isUser) return;
     try {
       const updated = await updateBooking(booking.id, { status: newStatus });
       setBookings(prev => prev.map(b => b.id === booking.id ? { ...b, status: newStatus, ...updated } : b));
@@ -579,7 +583,7 @@ export default function BookingsView({
   };
 
   const confirmDelete = async (id: string) => {
-    if (isEmployee) return;
+    if (isUser) return;
     try {
       await deleteBooking(id);
       setBookings(prev => prev.filter(b => b.id !== id));
@@ -590,7 +594,7 @@ export default function BookingsView({
   };
 
   const startEditing = (booking: CalendarBooking) => {
-    if (isEmployee) return;
+    if (isUser) return;
     const sDate = new Date(booking.startTime);
     const eDate = new Date(booking.endTime);
     const startParts = getBusinessDateParts(sDate);
@@ -630,7 +634,7 @@ export default function BookingsView({
   };
 
   const openCustomerThread = async (booking: CalendarBooking) => {
-    if (isEmployee || !booking.customerPhone || openingBookingId) return;
+    if (isUser || !booking.customerPhone || openingBookingId) return;
     setOpeningBookingId(booking.id);
     try {
       const targetPhone = canonicalPhone(booking.customerPhone);
@@ -663,7 +667,7 @@ export default function BookingsView({
   };
 
   const generateArrivalLink = async (booking: CalendarBooking) => {
-    if (isEmployee || generatingArrivalId) return;
+    if (isUser || generatingArrivalId) return;
     setGeneratingArrivalId(booking.id);
     setError(null);
     try {
@@ -739,7 +743,7 @@ export default function BookingsView({
 
   // ── Mouse drag for move ──────────────────────────────────────────────────
   const handleDragStart = (e: React.MouseEvent, bookingId: string) => {
-    if (isEmployee) return;
+    if (isUser) return;
     e.preventDefault();
     const booking = bookings.find(b => b.id === bookingId);
     if (!booking) return;
@@ -758,7 +762,7 @@ export default function BookingsView({
 
   // ── Mouse drag for resize ─────────────────────────────────────────────────
   const handleResizeStart = (e: React.MouseEvent, bookingId: string) => {
-    if (isEmployee) return;
+    if (isUser) return;
     e.preventDefault();
     e.stopPropagation();
     const booking = bookings.find(b => b.id === bookingId);
@@ -919,7 +923,7 @@ export default function BookingsView({
           )}
           {/* Quick Action: Edit Availability */}
           <button
-            onClick={() => switchViewMode(viewMode === 'availability' ? (isEmployee ? 'list' : 'day') : 'availability')}
+            onClick={() => switchViewMode(viewMode === 'availability' ? (isUser ? 'list' : 'day') : 'availability')}
             className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
               viewMode === 'availability'
                 ? 'bg-rose-50 border-rose-200 text-rose-700'
@@ -980,7 +984,7 @@ export default function BookingsView({
       {/* ── Main View Area ── */}
       {viewMode === 'availability' ? (
         <div className="flex-1 bg-white rounded-2xl border border-slate-150 shadow-xs overflow-hidden flex flex-col min-h-0">
-          <AvailabilityScheduleView onBackToBookings={() => switchViewMode(isEmployee ? 'list' : 'day')} />
+          <AvailabilityScheduleView onBackToBookings={() => switchViewMode(isUser ? 'list' : 'day')} />
         </div>
       ) : (
       <div className="flex-1 bg-white rounded-2xl border border-slate-150 shadow-xs overflow-hidden flex flex-col min-h-0">
@@ -1071,7 +1075,7 @@ export default function BookingsView({
                   <Fragment key={booking.id}>
                   <BookingCard
                     booking={booking}
-                    isEmployee={isEmployee}
+                    isUser={isUser}
                     isInArrivalWindow={isBookingInArrivalWindow(booking)}
                     openingArrivalId={openingArrivalId}
                     topPx={topPx}
@@ -1128,7 +1132,7 @@ export default function BookingsView({
                 const endObj = new Date(booking.endTime);
                 const durationMins = Math.round((endObj.getTime() - dateObj.getTime()) / 60000);
                 const inWindow = isBookingInArrivalWindow(booking);
-                if (isEmployee) {
+                if (isUser) {
                   const parsed = parseBookingSummaryParts(booking.summary, booking.clientName, booking.serviceName);
                   return (
                     <div
@@ -1262,7 +1266,7 @@ export default function BookingsView({
                   </div>
                 );
               })}
-              {!isEmployee && (
+              {!isUser && (
                 <div className="mt-2 w-full max-w-sm self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
                   <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Completed bookings only</p>
                   {completedTotals.rows.length > 0 ? completedTotals.rows.map(([provider, amount]) => (
@@ -1287,7 +1291,7 @@ export default function BookingsView({
       )}
 
       {/* ── Edit Modal ── */}
-      {!isEmployee && arrivalLink && (
+      {!isUser && arrivalLink && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
@@ -1302,7 +1306,7 @@ export default function BookingsView({
         </div>
       )}
 
-      {!isEmployee && editingBooking && (
+      {!isUser && editingBooking && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-slate-150 p-6 shadow-2xl max-w-md w-full flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1361,7 +1365,7 @@ export default function BookingsView({
       )}
 
       {/* ── Delete Confirm ── */}
-      {!isEmployee && deleteConfirmBookingId !== null && (
+      {!isUser && deleteConfirmBookingId !== null && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-slate-150 p-6 shadow-2xl max-w-sm w-full flex flex-col gap-4">
             <div className="flex items-center gap-3">

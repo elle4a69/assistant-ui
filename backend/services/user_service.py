@@ -1,4 +1,4 @@
-"""Employee App configuration, PII phone scrubbing, password hashing, and pool-safe SSE ledger."""
+"""User App configuration, PII phone scrubbing, password hashing, and pool-safe SSE ledger."""
 
 from __future__ import annotations
 
@@ -25,20 +25,20 @@ try:
         AUTH_USERNAME,
         BASE_DIR,
         DATA_DIR,
-        EMPLOYEE_APP_CONFIG_PATH,
+        USER_APP_CONFIG_PATH,
     )
     from backend.core.database import db_session
     from backend.core.state import (
-        EMPLOYEE_EVENT_WAKEUP,
-        _employee_config_lock,
-        _employee_sse_lock,
-        _employee_sse_waiters,
+        USER_EVENT_WAKEUP,
+        _user_config_lock,
+        _user_sse_lock,
+        _user_sse_waiters,
     )
     from backend.models.domain import (
         ArrivalCallSession,
         ArrivalSession,
         CalendarEvent,
-        EmployeeAppEvent,
+        UserAppEvent,
     )
     from backend.services.media_asset_service import get_quick_reply_image_state
 except ImportError:
@@ -47,26 +47,26 @@ except ImportError:
         AUTH_USERNAME,
         BASE_DIR,
         DATA_DIR,
-        EMPLOYEE_APP_CONFIG_PATH,
+        USER_APP_CONFIG_PATH,
     )
     from core.database import db_session
     from core.state import (
-        EMPLOYEE_EVENT_WAKEUP,
-        _employee_config_lock,
-        _employee_sse_lock,
-        _employee_sse_waiters,
+        USER_EVENT_WAKEUP,
+        _user_config_lock,
+        _user_sse_lock,
+        _user_sse_waiters,
     )
     from models.domain import (
         ArrivalCallSession,
         ArrivalSession,
         CalendarEvent,
-        EmployeeAppEvent,
+        UserAppEvent,
     )
     from services.media_asset_service import get_quick_reply_image_state
 
 logger = logging.getLogger(__name__)
 
-EMPLOYEE_EVENT_RETENTION_DAYS = 7
+USER_EVENT_RETENTION_DAYS = 7
 SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
 CALL_RING_TIMEOUT_SECONDS = 45
@@ -108,7 +108,7 @@ _PHONE_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9+/=_-])(?:\(\d{2,4}\)[\s.-]*)?\d(?:[\s.-]?\d){7,14}(?![A-Za-z0-9+/=_-])"),
 )
 
-_FORBIDDEN_EMPLOYEE_KEYS = frozenset({
+_FORBIDDEN_USER_KEYS = frozenset({
     "customerPhone",
     "customer_phone",
     "notes",
@@ -128,20 +128,24 @@ def _dyn(name: str, fallback: Any = None) -> Any:
     return fallback
 
 
-def _resolve_employee_config_path() -> str:
+def _resolve_user_config_path() -> str:
     import sys
     for mod_name in ("main", "backend.main"):
         mod = sys.modules.get(mod_name)
         if mod is not None:
+            if hasattr(mod, "USER_APP_CONFIG_PATH"):
+                val = getattr(mod, "USER_APP_CONFIG_PATH")
+                if str(val) != str(USER_APP_CONFIG_PATH):
+                    return str(val)
             if hasattr(mod, "EMPLOYEE_APP_CONFIG_PATH"):
                 val = getattr(mod, "EMPLOYEE_APP_CONFIG_PATH")
-                if str(val) != str(EMPLOYEE_APP_CONFIG_PATH):
+                if str(val) != str(os.path.join(DATA_DIR, "employee_app_config.json")):
                     return str(val)
             if hasattr(mod, "DATA_DIR"):
                 data_dir = getattr(mod, "DATA_DIR")
                 if str(data_dir) != str(DATA_DIR):
-                    return os.path.join(str(data_dir), "employee_app_config.json")
-    return EMPLOYEE_APP_CONFIG_PATH
+                    return os.path.join(str(data_dir), "user_app_config.json")
+    return USER_APP_CONFIG_PATH
 
 
 def redact_phone_numbers(text: Optional[str]) -> str:
@@ -165,25 +169,25 @@ def redact_phone_numbers(text: Optional[str]) -> str:
     return masked
 
 
-def sanitize_employee_payload(value: Any) -> Any:
+def sanitize_user_payload(value: Any) -> Any:
     """Recursively strip forbidden PII keys and scrub phone numbers from all strings."""
     if isinstance(value, str):
         return redact_phone_numbers(value)
     if isinstance(value, list):
-        return [sanitize_employee_payload(item) for item in value]
+        return [sanitize_user_payload(item) for item in value]
     if isinstance(value, tuple):
-        return [sanitize_employee_payload(item) for item in value]
+        return [sanitize_user_payload(item) for item in value]
     if isinstance(value, dict):
         cleaned: Dict[str, Any] = {}
         for k, v in value.items():
-            if str(k) in _FORBIDDEN_EMPLOYEE_KEYS:
+            if str(k) in _FORBIDDEN_USER_KEYS:
                 continue
-            cleaned[str(k)] = sanitize_employee_payload(v)
+            cleaned[str(k)] = sanitize_user_payload(v)
         return cleaned
     return value
 
 
-def hash_employee_password(password: str, iterations: int = 260_000) -> str:
+def hash_user_password(password: str, iterations: int = 260_000) -> str:
     """Create a salted PBKDF2-HMAC-SHA256 password hash."""
     salt_bytes = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac(
@@ -195,7 +199,7 @@ def hash_employee_password(password: str, iterations: int = 260_000) -> str:
     return f"pbkdf2_sha256${iterations}${salt_bytes.hex()}${digest.hex()}"
 
 
-def verify_employee_password(password: str, stored_hash: str) -> bool:
+def verify_user_password(password: str, stored_hash: str) -> bool:
     """Constant-time verification of a PBKDF2-HMAC-SHA256 password hash."""
     if not password or not stored_hash:
         return False
@@ -225,12 +229,12 @@ def _env_turn_urls() -> List[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-def _default_employee_config() -> Dict[str, Any]:
+def _default_user_config() -> Dict[str, Any]:
     force_relay_env = os.getenv("WEBRTC_FORCE_RELAY", "").strip().lower() in {"1", "true", "yes", "on"}
     return {
-        "employeeEnabled": False,
-        "employeeUsername": "employee",
-        "employeePasswordHash": "",
+        "userEnabled": False,
+        "userUsername": "user",
+        "userPasswordHash": "",
         "authEpoch": 1,
         "arrivalWindowBeforeMinutes": 30,
         "arrivalWindowAfterMinutes": 30,
@@ -333,24 +337,45 @@ def _clean_string_list(values: Any, *, max_items: int = 50) -> List[str]:
     return list(seen.keys())
 
 
-def load_employee_app_config() -> Dict[str, Any]:
-    """Load employee app, arrival window, and WebRTC configuration with safe defaults."""
-    cfg = _default_employee_config()
-    path = _resolve_employee_config_path()
-    legacy_path = os.path.join(os.path.dirname(path), "employee_app.json")
-    read_path = path if os.path.exists(path) else (legacy_path if os.path.exists(legacy_path) else "")
+def load_user_app_config() -> Dict[str, Any]:
+    """Load user app, arrival window, and WebRTC configuration with safe defaults."""
+    cfg = _default_user_config()
+    path = _resolve_user_config_path()
+    config_dir = os.path.dirname(path)
+    legacy_config_path = os.path.join(config_dir, "employee_app_config.json")
+    oldest_legacy_path = os.path.join(config_dir, "employee_app.json")
+    migrating_from_legacy = False
+    if os.path.exists(path):
+        read_path = path
+    elif os.path.exists(legacy_config_path):
+        read_path = legacy_config_path
+        migrating_from_legacy = True
+    elif os.path.exists(oldest_legacy_path):
+        read_path = oldest_legacy_path
+        migrating_from_legacy = True
+    else:
+        read_path = ""
     if read_path:
         try:
             with open(read_path, "r", encoding="utf-8") as handle:
                 saved = json.load(handle)
             if isinstance(saved, dict):
+                if "userEnabled" not in saved and "employeeEnabled" in saved:
+                    saved["userEnabled"] = saved["employeeEnabled"]
+                if "userUsername" not in saved and "employeeUsername" in saved:
+                    saved["userUsername"] = saved["employeeUsername"]
+                if "userPasswordHash" not in saved and "employeePasswordHash" in saved:
+                    saved["userPasswordHash"] = saved["employeePasswordHash"]
+                saved.pop("employeeEnabled", None)
+                saved.pop("employeeUsername", None)
+                saved.pop("employeePasswordHash", None)
                 cfg.update(saved)
         except Exception as exc:
-            logger.warning("Could not read employee app config (%s): %s", read_path, type(exc).__name__)
+            logger.warning("Could not read user app config (%s): %s", read_path, type(exc).__name__)
 
-    cfg["employeeUsername"] = str(cfg.get("employeeUsername") or "employee").strip() or "employee"
-    cfg["employeePasswordHash"] = str(cfg.get("employeePasswordHash") or "").strip()
-    cfg["employeeEnabled"] = bool(cfg.get("employeeEnabled", False) and cfg["employeePasswordHash"])
+    cfg["userUsername"] = str(cfg.get("userUsername") or "user").strip() or "user"
+    cfg["userPasswordHash"] = str(cfg.get("userPasswordHash") or "").strip()
+    cfg["userEnabled"] = bool(cfg.get("userEnabled", False) and cfg["userPasswordHash"])
     cfg["authEpoch"] = max(1, int(cfg.get("authEpoch") or 1))
     cfg["arrivalWindowBeforeMinutes"] = max(0, min(240, int(cfg.get("arrivalWindowBeforeMinutes", 30))))
     cfg["arrivalWindowAfterMinutes"] = max(0, min(240, int(cfg.get("arrivalWindowAfterMinutes", 30))))
@@ -377,7 +402,7 @@ def load_employee_app_config() -> Dict[str, Any]:
     cfg["arrivalGoogleMapsUrl"] = raw_maps_url
     raw_welcome = cfg.get("arrivalWelcomeMessage")
     if raw_welcome is None:
-        cfg["arrivalWelcomeMessage"] = _default_employee_config()["arrivalWelcomeMessage"]
+        cfg["arrivalWelcomeMessage"] = _default_user_config()["arrivalWelcomeMessage"]
     else:
         cfg["arrivalWelcomeMessage"] = str(raw_welcome).strip()[:1000]
     cfg["arrivalQuickReplies"] = _normalize_arrival_quick_replies(cfg.get("arrivalQuickReplies"))
@@ -389,16 +414,27 @@ def load_employee_app_config() -> Dict[str, Any]:
     raw_vt_msg2 = str(cfg.get("voiceTriggerMessage2") or "").strip()[:300]
     cfg["voiceTriggerMessage2"] = raw_vt_msg2 or DEFAULT_VOICE_TRIGGER_MESSAGE_2
     cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
+    if migrating_from_legacy and not os.path.exists(path):
+        try:
+            with _user_config_lock:
+                if not os.path.exists(path):
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
+                    with open(tmp_path, "w", encoding="utf-8") as handle:
+                        json.dump(cfg, handle, indent=2)
+                    os.replace(tmp_path, path)
+        except Exception as exc:
+            logger.warning("Could not persist migrated user app config (%s): %s", path, type(exc).__name__)
     return cfg
 
 
-def public_employee_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Admin-safe view of employee app settings (never exposes password or hash)."""
-    resolved = cfg if cfg is not None else load_employee_app_config()
+def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Admin-safe view of user app settings (never exposes password or hash)."""
+    resolved = cfg if cfg is not None else load_user_app_config()
     return {
-        "employeeEnabled": bool(resolved["employeeEnabled"] and resolved["employeePasswordHash"]),
-        "employeeUsername": resolved["employeeUsername"],
-        "hasEmployeePassword": bool(resolved["employeePasswordHash"]),
+        "userEnabled": bool(resolved["userEnabled"] and resolved["userPasswordHash"]),
+        "userUsername": resolved["userUsername"],
+        "hasUserPassword": bool(resolved["userPasswordHash"]),
         "arrivalWindowBeforeMinutes": resolved["arrivalWindowBeforeMinutes"],
         "arrivalWindowAfterMinutes": resolved["arrivalWindowAfterMinutes"],
         "clientManageCutoffMinutes": resolved["clientManageCutoffMinutes"],
@@ -427,39 +463,39 @@ def public_employee_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[
     }
 
 
-def save_employee_app_config(
+def save_user_app_config(
     updates: Dict[str, Any],
     *,
     auth_password: Optional[str] = None,
     auth_username: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Validate and atomically persist employee app settings, rotating authEpoch on credential changes."""
+    """Validate and atomically persist user app settings, rotating authEpoch on credential changes."""
     eff_admin_pw = auth_password if auth_password is not None else _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     eff_admin_user = auth_username if auth_username is not None else _dyn("AUTH_USERNAME", AUTH_USERNAME)
 
-    with _employee_config_lock:
-        current = load_employee_app_config()
-        desired_enabled = bool(updates.get("employeeEnabled", current["employeeEnabled"]))
+    with _user_config_lock:
+        current = load_user_app_config()
+        desired_enabled = bool(updates.get("userEnabled", current["userEnabled"]))
         if desired_enabled and not eff_admin_pw:
-            raise PermissionError("Configure an admin APP_PASSWORD before enabling employee login.")
+            raise PermissionError("Configure an admin APP_PASSWORD before enabling user login.")
 
-        desired_username = str(updates.get("employeeUsername") or current["employeeUsername"]).strip()
+        desired_username = str(updates.get("userUsername") or current["userUsername"]).strip()
         if not desired_username:
-            raise ValueError("Employee username is required.")
+            raise ValueError("User username is required.")
         if eff_admin_user and desired_username == eff_admin_user:
-            raise ValueError("Employee username must be distinct from the admin username.")
+            raise ValueError("User username must be distinct from the admin username.")
 
-        supplied_password = str(updates.get("employeePassword") or "").strip()
-        password_hash = current["employeePasswordHash"]
+        supplied_password = str(updates.get("userPassword") or "").strip()
+        password_hash = current["userPasswordHash"]
         password_changed = False
         if supplied_password:
             if len(supplied_password) < 6:
-                raise ValueError("Employee password must be at least 6 characters.")
-            password_hash = hash_employee_password(supplied_password)
+                raise ValueError("User password must be at least 6 characters.")
+            password_hash = hash_user_password(supplied_password)
             password_changed = True
 
         if desired_enabled and not password_hash:
-            raise ValueError("Set an employee password before enabling employee login.")
+            raise ValueError("Set a user password before enabling user login.")
 
         stun_urls = _clean_string_list(updates.get("webrtcStunUrls", current["webrtcStunUrls"]), max_items=20)
         for url in stun_urls:
@@ -531,16 +567,16 @@ def save_employee_app_config(
         next_epoch = int(current.get("authEpoch") or 1)
         if (
             password_changed
-            or desired_username != current["employeeUsername"]
-            or (current["employeeEnabled"] and not desired_enabled)
+            or desired_username != current["userUsername"]
+            or (current["userEnabled"] and not desired_enabled)
         ):
             next_epoch += 1
 
         next_version = int(current.get("configVersion") or 1) + 1
         saved_payload: Dict[str, Any] = {
-            "employeeEnabled": desired_enabled,
-            "employeeUsername": desired_username,
-            "employeePasswordHash": password_hash,
+            "userEnabled": desired_enabled,
+            "userUsername": desired_username,
+            "userPasswordHash": password_hash,
             "authEpoch": next_epoch,
             "arrivalWindowBeforeMinutes": max(0, min(240, int(updates.get("arrivalWindowBeforeMinutes", current["arrivalWindowBeforeMinutes"])))),
             "arrivalWindowAfterMinutes": max(0, min(240, int(updates.get("arrivalWindowAfterMinutes", current["arrivalWindowAfterMinutes"])))),
@@ -573,14 +609,14 @@ def save_employee_app_config(
             "configVersion": next_version,
         }
 
-        path = _resolve_employee_config_path()
+        path = _resolve_user_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(saved_payload, handle, indent=2)
         os.replace(tmp_path, path)
 
-    publish_employee_event(
+    publish_user_event(
         event_type="config_updated",
         alert_id=None,
         payload={
@@ -597,7 +633,7 @@ def save_employee_app_config(
             "frontendBuildId": compute_frontend_build_id(),
         },
     )
-    return load_employee_app_config()
+    return load_user_app_config()
 
 
 def save_arrival_quick_replies(items: Any) -> List[Dict[str, Any]]:
@@ -634,21 +670,21 @@ def save_arrival_quick_replies(items: Any) -> List[Dict[str, Any]]:
 
     normalized = [dict(slots[i]) for i in range(6)]
 
-    with _employee_config_lock:
-        current = load_employee_app_config()
+    with _user_config_lock:
+        current = load_user_app_config()
         next_version = int(current.get("configVersion") or 1) + 1
         saved_payload = dict(current)
         saved_payload["arrivalQuickReplies"] = normalized
         saved_payload["configVersion"] = next_version
 
-        path = _resolve_employee_config_path()
+        path = _resolve_user_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(saved_payload, handle, indent=2)
         os.replace(tmp_path, path)
 
-    return [dict(item) for item in load_employee_app_config()["arrivalQuickReplies"]]
+    return [dict(item) for item in load_user_app_config()["arrivalQuickReplies"]]
 
 
 def save_voice_trigger_settings(
@@ -665,8 +701,8 @@ def save_voice_trigger_settings(
         message2,
     )
 
-    with _employee_config_lock:
-        current = load_employee_app_config()
+    with _user_config_lock:
+        current = load_user_app_config()
         next_version = int(current.get("configVersion") or 1) + 1
         saved_payload = dict(current)
         saved_payload["voiceTriggerEnabled"] = valid_enabled
@@ -675,14 +711,14 @@ def save_voice_trigger_settings(
         saved_payload["voiceTriggerMessage2"] = valid_msg2
         saved_payload["configVersion"] = next_version
 
-        path = _resolve_employee_config_path()
+        path = _resolve_user_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(saved_payload, handle, indent=2)
         os.replace(tmp_path, path)
 
-    publish_employee_event(
+    publish_user_event(
         event_type="config_updated",
         payload={
             "configVersion": next_version,
@@ -700,7 +736,7 @@ def save_voice_trigger_settings(
 
 def build_webrtc_ice_servers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Build standard RTCIceServer entries from saved STUN and TURN settings."""
-    resolved = cfg if cfg is not None else load_employee_app_config()
+    resolved = cfg if cfg is not None else load_user_app_config()
     servers: List[Dict[str, Any]] = []
     stun_urls = list(resolved.get("webrtcStunUrls") or [])
     if stun_urls:
@@ -763,9 +799,9 @@ def get_active_voice_guard_state(
     }
 
 
-def build_employee_app_config_response(db: Optional[Session] = None) -> Dict[str, Any]:
+def build_user_app_config_response(db: Optional[Session] = None) -> Dict[str, Any]:
     """Return runtime bootstrap configuration for the install-once Android shell and WebView."""
-    cfg = load_employee_app_config()
+    cfg = load_user_app_config()
     voice_guard = get_active_voice_guard_state(db=db)
     return {
         "configVersion": cfg["configVersion"],
@@ -792,16 +828,16 @@ def build_employee_app_config_response(db: Optional[Session] = None) -> Dict[str
     }
 
 
-def _pulse_employee_sse_waiters() -> None:
+def _pulse_user_sse_waiters() -> None:
     """Wake all active SSE stream tasks across threads safely."""
     try:
         running_loop = asyncio.get_running_loop()
-        EMPLOYEE_EVENT_WAKEUP.set()
+        USER_EVENT_WAKEUP.set()
     except RuntimeError:
         running_loop = None
 
-    with _employee_sse_lock:
-        waiters: List[Tuple[Any, Any]] = list(_employee_sse_waiters)
+    with _user_sse_lock:
+        waiters: List[Tuple[Any, Any]] = list(_user_sse_waiters)
 
     for loop, waiter in waiters:
         try:
@@ -813,19 +849,19 @@ def _pulse_employee_sse_waiters() -> None:
             pass
 
 
-def publish_employee_event(
+def publish_user_event(
     event_type: str,
     payload: Dict[str, Any],
     alert_id: Optional[str] = None,
 ) -> Optional[int]:
-    """Persist a phone-scrubbed declarative event to employee_app_events and wake SSE listeners."""
+    """Persist a phone-scrubbed declarative event to user_app_events and wake SSE listeners."""
     now = datetime.utcnow()
-    scrubbed_payload = sanitize_employee_payload(dict(payload or {}))
+    scrubbed_payload = sanitize_user_payload(dict(payload or {}))
     scrubbed_alert_id = redact_phone_numbers(alert_id) if alert_id else None
     serialized = json.dumps(scrubbed_payload, ensure_ascii=False, separators=(",", ":"))
     try:
         with db_session() as db:
-            row = EmployeeAppEvent(
+            row = UserAppEvent(
                 event_type=str(event_type),
                 alert_id=scrubbed_alert_id,
                 payload_json=serialized,
@@ -834,38 +870,38 @@ def publish_employee_event(
             db.add(row)
             db.commit()
             event_id = int(row.id)
-        _pulse_employee_sse_waiters()
+        _pulse_user_sse_waiters()
         return event_id
     except Exception as exc:
-        logger.warning("Failed to publish employee SSE event (%s): %s", event_type, type(exc).__name__)
+        logger.warning("Failed to publish user SSE event (%s): %s", event_type, type(exc).__name__)
         return None
 
 
-def prune_old_employee_events(retention_days: int = EMPLOYEE_EVENT_RETENTION_DAYS) -> int:
-    """Delete EmployeeAppEvent rows older than retention_days using a short-lived session."""
+def prune_old_user_events(retention_days: int = USER_EVENT_RETENTION_DAYS) -> int:
+    """Delete UserAppEvent rows older than retention_days using a short-lived session."""
     cutoff = datetime.utcnow() - timedelta(days=max(1, retention_days))
     try:
         with db_session() as db:
             deleted = (
-                db.query(EmployeeAppEvent)
-                .filter(EmployeeAppEvent.created_at < cutoff)
+                db.query(UserAppEvent)
+                .filter(UserAppEvent.created_at < cutoff)
                 .delete(synchronize_session=False)
             )
             db.commit()
             return int(deleted or 0)
     except Exception as exc:
-        logger.debug("Could not prune old employee events: %s", type(exc).__name__)
+        logger.debug("Could not prune old user events: %s", type(exc).__name__)
         return 0
 
 
-def _serialize_event_row(row: EmployeeAppEvent) -> Dict[str, Any]:
+def _serialize_event_row(row: UserAppEvent) -> Dict[str, Any]:
     try:
         parsed = json.loads(row.payload_json or "{}")
         if not isinstance(parsed, dict):
             parsed = {}
     except (TypeError, ValueError):
         parsed = {}
-    sanitized = sanitize_employee_payload(parsed)
+    sanitized = sanitize_user_payload(parsed)
     return {
         "eventId": int(row.id),
         "eventType": row.event_type,
@@ -875,13 +911,13 @@ def _serialize_event_row(row: EmployeeAppEvent) -> Dict[str, Any]:
     }
 
 
-def fetch_employee_events_since(cursor: int, limit: int = 100) -> List[Dict[str, Any]]:
-    """Fetch committed EmployeeAppEvent rows strictly after cursor using a short-lived DB session."""
+def fetch_user_events_since(cursor: int, limit: int = 100) -> List[Dict[str, Any]]:
+    """Fetch committed UserAppEvent rows strictly after cursor using a short-lived DB session."""
     with db_session() as db:
         rows = (
-            db.query(EmployeeAppEvent)
-            .filter(EmployeeAppEvent.id > int(cursor))
-            .order_by(EmployeeAppEvent.id.asc())
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.id > int(cursor))
+            .order_by(UserAppEvent.id.asc())
             .limit(max(1, min(500, int(limit))))
             .all()
         )
@@ -901,14 +937,14 @@ def _format_hobart_short_time(dt: Optional[datetime]) -> str:
     return aware.strftime("%a %d %b, %I:%M %p")
 
 
-def build_employee_active_snapshot() -> Dict[str, Any]:
+def build_user_active_snapshot() -> Dict[str, Any]:
     """Return unacknowledged active arrivals, ringing incoming calls, and current max event ID."""
-    prune_old_employee_events()
+    prune_old_user_events()
     now_utc = datetime.utcnow()
     call_cutoff = now_utc - timedelta(seconds=CALL_RING_TIMEOUT_SECONDS)
 
     with db_session() as db:
-        latest_row = db.query(EmployeeAppEvent.id).order_by(EmployeeAppEvent.id.desc()).first()
+        latest_row = db.query(UserAppEvent.id).order_by(UserAppEvent.id.desc()).first()
         latest_event_id = int(latest_row[0]) if latest_row else 0
 
         active_sessions = (
@@ -1013,7 +1049,7 @@ def build_employee_active_snapshot() -> Dict[str, Any]:
                 "callId": call.id,
             })
 
-    cfg = load_employee_app_config()
+    cfg = load_user_app_config()
     return {
         "latestEventId": latest_event_id,
         "configVersion": cfg["configVersion"],
@@ -1052,7 +1088,7 @@ def _is_stale_booking_end_warning_event(
     return created_at <= ref_now - timedelta(minutes=BOOKING_END_ALARM_GRACE_MINUTES)
 
 
-async def stream_employee_events(
+async def stream_user_events(
     request: Any,
     last_event_id: int = 0,
     stream_timeout_seconds: Optional[float] = None,
@@ -1061,15 +1097,15 @@ async def stream_employee_events(
     loop = asyncio.get_running_loop()
     waiter = asyncio.Event()
     waiter_entry = (loop, waiter)
-    with _employee_sse_lock:
-        _employee_sse_waiters.add(waiter_entry)
+    with _user_sse_lock:
+        _user_sse_waiters.add(waiter_entry)
 
     started_monotonic = time.monotonic()
     last_emit_monotonic = started_monotonic
     last_prune_monotonic = started_monotonic
 
     try:
-        snapshot = await asyncio.to_thread(build_employee_active_snapshot)
+        snapshot = await asyncio.to_thread(build_user_active_snapshot)
         cursor = int(last_event_id) if int(last_event_id) > 0 else int(snapshot["latestEventId"])
         yield _format_sse_frame("snapshot", snapshot, event_id=cursor if cursor > 0 else None)
         last_emit_monotonic = time.monotonic()
@@ -1079,7 +1115,7 @@ async def stream_employee_events(
                 if await request.is_disconnected():
                     break
 
-            events = await asyncio.to_thread(fetch_employee_events_since, cursor)
+            events = await asyncio.to_thread(fetch_user_events_since, cursor)
             for item in events:
                 cursor = max(cursor, int(item["eventId"]))
                 if _is_stale_booking_end_warning_event(item):
@@ -1096,7 +1132,7 @@ async def stream_employee_events(
                 last_emit_monotonic = time.monotonic()
 
             if (now_mono - last_prune_monotonic) >= 3600.0:
-                await asyncio.to_thread(prune_old_employee_events)
+                await asyncio.to_thread(prune_old_user_events)
                 last_prune_monotonic = time.monotonic()
 
             wait_budget = SSE_POLL_FALLBACK_SECONDS
@@ -1112,12 +1148,12 @@ async def stream_employee_events(
             except asyncio.TimeoutError:
                 pass
     finally:
-        with _employee_sse_lock:
-            _employee_sse_waiters.discard(waiter_entry)
+        with _user_sse_lock:
+            _user_sse_waiters.discard(waiter_entry)
 
 
 __all__ = [
-    "EMPLOYEE_EVENT_RETENTION_DAYS",
+    "USER_EVENT_RETENTION_DAYS",
     "SSE_KEEPALIVE_INTERVAL_SECONDS",
     "CALL_RING_TIMEOUT_SECONDS",
     "BOOKING_END_ALARM_GRACE_MINUTES",
@@ -1127,20 +1163,20 @@ __all__ = [
     "DEFAULT_VOICE_TRIGGER_MESSAGE_2",
     "DEFAULT_ARRIVAL_QUICK_REPLIES",
     "redact_phone_numbers",
-    "sanitize_employee_payload",
-    "hash_employee_password",
-    "verify_employee_password",
-    "load_employee_app_config",
-    "public_employee_settings_view",
-    "save_employee_app_config",
+    "sanitize_user_payload",
+    "hash_user_password",
+    "verify_user_password",
+    "load_user_app_config",
+    "public_user_settings_view",
+    "save_user_app_config",
     "save_arrival_quick_replies",
     "save_voice_trigger_settings",
     "build_webrtc_ice_servers",
     "compute_frontend_build_id",
-    "build_employee_app_config_response",
-    "publish_employee_event",
-    "prune_old_employee_events",
-    "fetch_employee_events_since",
-    "build_employee_active_snapshot",
-    "stream_employee_events",
+    "build_user_app_config_response",
+    "publish_user_event",
+    "prune_old_user_events",
+    "fetch_user_events_since",
+    "build_user_active_snapshot",
+    "stream_user_events",
 ]

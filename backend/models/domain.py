@@ -206,9 +206,9 @@ class ArrivalCallSession(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
-class EmployeeAppEvent(Base):
-    """Durable phone-scrubbed SSE event ledger for the Employee App."""
-    __tablename__ = "employee_app_events"
+class UserAppEvent(Base):
+    """Durable phone-scrubbed SSE event ledger for the User App."""
+    __tablename__ = "user_app_events"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     event_type = Column(String, nullable=False, index=True)
@@ -422,7 +422,7 @@ __all__ = [
     "ArrivalSession",
     "ArrivalChatMessage",
     "ArrivalCallSession",
-    "EmployeeAppEvent",
+    "UserAppEvent",
     "PushSubscription",
     "NotificationDelivery",
     "OperationsChatMessage",

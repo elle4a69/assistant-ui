@@ -27,7 +27,7 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
-export interface EmployeeHardwareBridge {
+export interface UserHardwareBridge {
   enterCallAudioMode?: (speaker: boolean) => void;
   exitCallAudioMode?: () => void;
   openDeviceReadiness?: () => void;
@@ -40,14 +40,16 @@ export interface EmployeeHardwareBridge {
 
 declare global {
   interface Window {
-    EmployeeBridge?: EmployeeHardwareBridge;
-    EmployeeNativeBridge?: EmployeeHardwareBridge;
+    UserBridge?: UserHardwareBridge;
+    UserNativeBridge?: UserHardwareBridge;
+    EmployeeBridge?: UserHardwareBridge;
+    EmployeeNativeBridge?: UserHardwareBridge;
   }
 }
 
-export function getEmployeeNativeBridge(): EmployeeHardwareBridge | null {
+export function getUserNativeBridge(): UserHardwareBridge | null {
   if (typeof window === 'undefined') return null;
-  return window.EmployeeBridge ?? window.EmployeeNativeBridge ?? null;
+  return window.UserBridge ?? window.UserNativeBridge ?? window.EmployeeBridge ?? window.EmployeeNativeBridge ?? null;
 }
 
 export function formatCallDuration(totalSeconds: number): string {
@@ -165,7 +167,7 @@ export function useArrivalVoiceCall({
     if (!nativeAudioActiveRef.current) return;
     nativeAudioActiveRef.current = false;
     try {
-      getEmployeeNativeBridge()?.exitCallAudioMode?.();
+      getUserNativeBridge()?.exitCallAudioMode?.();
     } catch {
       // Native bridge errors must not break WebRTC cleanup.
     }
@@ -174,7 +176,7 @@ export function useArrivalVoiceCall({
   const enterNativeAudio = useCallback((speaker: boolean) => {
     nativeAudioActiveRef.current = true;
     try {
-      getEmployeeNativeBridge()?.enterCallAudioMode?.(speaker);
+      getUserNativeBridge()?.enterCallAudioMode?.(speaker);
     } catch {
       // Ignore outside Android WebView.
     }

@@ -1101,7 +1101,7 @@ def delete_thread(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    if getattr(getattr(request, "state", None), "auth_role", None) == "employee":
+    if getattr(getattr(request, "state", None), "auth_role", None) == "user":
         raise HTTPException(status_code=403, detail="Admin access required.")
 
     with OUTBOUND_SMS_SEND_LOCK:

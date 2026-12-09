@@ -128,7 +128,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
             "arrival_message" -> "NEW ARRIVAL MESSAGE"
             "new_booking" -> "NEW BOOKING"
             "offline_sms" -> "OFFLINE SMS TRIGGER"
-            else -> "URGENT EMPLOYEE ALERT"
+            else -> "URGENT USER ALERT"
         }
 
         val badge = TextView(this).apply {
@@ -178,7 +178,7 @@ class FullScreenAlertActivity : AppCompatActivity() {
         }
 
         val lines = parsed.bodyLines.ifEmpty {
-            listOf("Open Employee Workspace to review live details.")
+            listOf("Open User Workspace to review live details.")
         }
         for (line in lines) {
             val lineView = TextView(this).apply {

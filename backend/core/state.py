@@ -50,13 +50,13 @@ _operations_code_deployment_lock: threading.Lock = threading.Lock()
 _quick_replies_lock: threading.Lock = threading.Lock()
 _vapid_key_lock: threading.Lock = threading.Lock()
 
-# Calendar mutation, WebRTC signaling, and Employee SSE synchronization
+# Calendar mutation, WebRTC signaling, and User SSE synchronization
 CALENDAR_MUTATION_LOCK: threading.RLock = threading.RLock()
 WEBRTC_SIGNAL_LOCK: threading.RLock = threading.RLock()
-EMPLOYEE_EVENT_WAKEUP: asyncio.Event = asyncio.Event()
-_employee_config_lock: threading.RLock = threading.RLock()
-_employee_sse_lock: threading.Lock = threading.Lock()
-_employee_sse_waiters: Set[Tuple[Any, Any]] = set()
+USER_EVENT_WAKEUP: asyncio.Event = asyncio.Event()
+_user_config_lock: threading.RLock = threading.RLock()
+_user_sse_lock: threading.Lock = threading.Lock()
+_user_sse_waiters: Set[Tuple[Any, Any]] = set()
 
 # Operations code security boundaries
 OPERATIONS_CODE_BLOCKED_PARTS: Set[str] = {
@@ -99,10 +99,10 @@ __all__ = [
     "BOOKING_REMINDER_LOCK",
     "CALENDAR_MUTATION_LOCK",
     "WEBRTC_SIGNAL_LOCK",
-    "EMPLOYEE_EVENT_WAKEUP",
-    "_employee_config_lock",
-    "_employee_sse_lock",
-    "_employee_sse_waiters",
+    "USER_EVENT_WAKEUP",
+    "_user_config_lock",
+    "_user_sse_lock",
+    "_user_sse_waiters",
     "OPERATIONS_CODE_BLOCKED_PARTS",
     "OPERATIONS_CODE_BLOCKED_NAMES",
     "KNOWLEDGE_CHUNKS",

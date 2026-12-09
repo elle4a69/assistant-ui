@@ -44,7 +44,7 @@ import {
   unlockIncomingAlarmAudio,
   type CustomerArrivalAlert,
 } from './incomingMessageAlarm'
-import { getEmployeeNativeBridge } from './useArrivalVoiceCall'
+import { getUserNativeBridge } from './useArrivalVoiceCall'
 import {
   UserCheck,
   Smartphone,
@@ -97,16 +97,16 @@ type PortalView =
   | 'arrival'
   | 'arrivals';
 
-function resolveEmployeeBookingsTab(): 'bookings' | 'availability' {
+function resolveUserBookingsTab(): 'bookings' | 'availability' {
   if (typeof window === 'undefined') return 'bookings';
   if (window.location.pathname === '/availability') return 'availability';
   const params = new URLSearchParams(window.location.search);
   return params.get('tab') === 'availability' ? 'availability' : 'bookings';
 }
 
-function resolveViewFromLocation(path: string, isEmployee: boolean): PortalView {
+function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   if (path === '/arrival') return 'arrival';
-  if (isEmployee) {
+  if (isUser) {
     if (path === '/arrivals') return 'arrivals';
     return 'bookings';
   }
@@ -122,7 +122,7 @@ function resolveViewFromLocation(path: string, isEmployee: boolean): PortalView 
 }
 
 function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () => void }) {
-  const isEmployee = authRole === 'employee';
+  const isUser = authRole === 'user';
   const isEmbeddedBooking = typeof window !== 'undefined' && window.location.pathname.startsWith('/v2');
   const isBookingRoute = typeof window !== 'undefined' && window.location.pathname === '/booking';
   const [bookingAdminAuthenticated, setBookingAdminAuthenticated] = useState(false);
@@ -131,7 +131,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/';
 
   const getThreadIdFromUrl = () => {
-    if (typeof window === 'undefined' || isEmployee) return null;
+    if (typeof window === 'undefined' || isUser) return null;
     const params = new URLSearchParams(window.location.search);
     return params.get('thread');
   };
@@ -146,8 +146,8 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
   const [bookingEndWarningError, setBookingEndWarningError] = useState<string | null>(null);
   const triggeredBookingEndCyclesRef = useRef<Set<string>>(new Set());
-  const [employeeBookingsTab, setEmployeeBookingsTab] = useState<'bookings' | 'availability'>(resolveEmployeeBookingsTab);
-  const nativeBridge = getEmployeeNativeBridge();
+  const [userBookingsTab, setUserBookingsTab] = useState<'bookings' | 'availability'>(resolveUserBookingsTab);
+  const nativeBridge = getUserNativeBridge();
   const [voiceAlertModalOpen, setVoiceAlertModalOpen] = useState(false);
   const [voiceAlertLoading, setVoiceAlertLoading] = useState(false);
   const [voiceAlertSaving, setVoiceAlertSaving] = useState(false);
@@ -198,25 +198,25 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     }
   };
 
-  const [view, setView] = useState<PortalView>(() => resolveViewFromLocation(initialPath, isEmployee));
+  const [view, setView] = useState<PortalView>(() => resolveViewFromLocation(initialPath, isUser));
 
-  // Redirect disallowed employee routes (/ , /chat, /settings, etc.) straight to /bookings
+  // Redirect disallowed user routes (/ , /chat, /settings, etc.) straight to /bookings
   useEffect(() => {
-    if (!isEmployee || isStandaloneArrival) return;
+    if (!isUser || isStandaloneArrival) return;
     const path = window.location.pathname;
     if (path !== '/bookings' && path !== '/availability' && path !== '/arrivals') {
       window.history.replaceState(null, '', '/bookings');
       setView('bookings');
-      setEmployeeBookingsTab('bookings');
+      setUserBookingsTab('bookings');
     } else if (path === '/availability') {
       window.history.replaceState(null, '', '/bookings?tab=availability');
       setView('bookings');
-      setEmployeeBookingsTab('availability');
+      setUserBookingsTab('availability');
     }
-  }, [isEmployee, isStandaloneArrival]);
+  }, [isUser, isStandaloneArrival]);
 
   useEffect(() => {
-    if (isEmployee) { setBookingAdminAuthenticated(true); return; }
+    if (isUser) { setBookingAdminAuthenticated(true); return; }
     if (!isBookingRoute || isEmbeddedBooking) return;
     let active = true;
     void getAdminAuthStatus()
@@ -229,27 +229,27 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     return () => {
       active = false;
     };
-  }, [isBookingRoute, isEmbeddedBooking, isEmployee]);
+  }, [isBookingRoute, isEmbeddedBooking, isUser]);
 
   // Listen to browser history navigation (back/forward buttons)
   useEffect(() => {
     const handlePopState = () => {
       const path = window.location.pathname;
       const params = new URLSearchParams(window.location.search);
-      if (isEmployee && path !== '/arrival' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals') {
+      if (isUser && path !== '/arrival' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals') {
         window.history.replaceState(null, '', '/bookings');
         setSelectedThreadId(null);
-        setEmployeeBookingsTab('bookings');
+        setUserBookingsTab('bookings');
         setView('bookings');
         return;
       }
-      setSelectedThreadId(isEmployee ? null : params.get('thread'));
-      setEmployeeBookingsTab(resolveEmployeeBookingsTab());
-      setView(resolveViewFromLocation(path, isEmployee));
+      setSelectedThreadId(isUser ? null : params.get('thread'));
+      setUserBookingsTab(resolveUserBookingsTab());
+      setView(resolveViewFromLocation(path, isUser));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [isEmployee]);
+  }, [isUser]);
 
   useEffect(() => {
     if (isStandaloneBooking || isStandaloneArrival) return;
@@ -265,8 +265,8 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
     const pollOnce = async () => {
       try {
-        if (isEmployee) {
-          // Zero-403 Employee Gate: NEVER call listThreads() in employee mode!
+        if (isUser) {
+          // Zero-403 User Gate: NEVER call listThreads() in user mode!
           const [arrivalSessions, bookings] = await Promise.all([
             listArrivalSessions(),
             listBookings(),
@@ -338,6 +338,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         void pollOnce();
       }
     };
+    window.addEventListener('user-native-sse', handleNativeSse);
     window.addEventListener('employee-native-sse', handleNativeSse);
 
     const pollForIncomingMessages = async () => {
@@ -362,9 +363,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       active = false;
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
+      window.removeEventListener('user-native-sse', handleNativeSse);
       window.removeEventListener('employee-native-sse', handleNativeSse);
     };
-  }, [isStandaloneBooking, isStandaloneArrival, isEmployee]);
+  }, [isStandaloneBooking, isStandaloneArrival, isUser]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('booking-embed', isEmbeddedBooking);
@@ -373,14 +375,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
   const navigateTo = (nextView: Exclude<PortalView, 'arrival'>, urlPath: string) => {
     setSelectedThreadId(null);
-    if (isEmployee) {
+    if (isUser) {
       if (nextView === 'arrivals') {
         setView('arrivals');
         window.history.pushState(null, '', urlPath);
         return;
       }
       const nextTab = urlPath.includes('tab=availability') ? 'availability' : 'bookings';
-      setEmployeeBookingsTab(nextTab);
+      setUserBookingsTab(nextTab);
       setView('bookings');
       window.history.pushState(null, '', nextTab === 'availability' ? '/bookings?tab=availability' : '/bookings');
       return;
@@ -389,9 +391,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     window.history.pushState(null, '', urlPath);
   };
 
-  const openEmployeeBookingsTab = (tab: 'bookings' | 'availability') => {
+  const openUserBookingsTab = (tab: 'bookings' | 'availability') => {
     setSelectedThreadId(null);
-    setEmployeeBookingsTab(tab);
+    setUserBookingsTab(tab);
     setView('bookings');
     window.history.pushState(null, '', tab === 'availability' ? '/bookings?tab=availability' : '/bookings');
   };
@@ -404,7 +406,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   };
 
   const selectThread = (threadId: string | null) => {
-    if (isEmployee) return;
+    if (isUser) return;
     setSelectedThreadId(threadId);
     setView('chat');
     if (threadId) {
@@ -425,8 +427,8 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
   const openNewBooking = () => {
     dismissBookingAlert();
-    if (isEmployee) {
-      openEmployeeBookingsTab('bookings');
+    if (isUser) {
+      openUserBookingsTab('bookings');
       return;
     }
     navigateTo('bookings', '/bookings');
@@ -439,8 +441,8 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
   const openRescheduledBooking = () => {
     dismissRescheduledBookingAlert();
-    if (isEmployee) {
-      openEmployeeBookingsTab('bookings');
+    if (isUser) {
+      openUserBookingsTab('bookings');
       return;
     }
     navigateTo('bookings', '/bookings');
@@ -506,7 +508,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     if (!warning) return;
     stopBookingEndRingtone();
     setBookingEndWarningError(null);
-    if (isEmployee || !warning.threadId) {
+    if (isUser || !warning.threadId) {
       const targetUrl = `/arrivals?session=${encodeURIComponent(warning.id)}`;
       setSelectedThreadId(null);
       setView('arrivals');
@@ -563,7 +565,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       setCustomerArrivalAlerts(current => current.filter(item => item.id !== arrival?.id));
       stopIncomingAlarm();
     }
-    if (isFollowup || isEmployee || !arrival?.threadId) {
+    if (isFollowup || isUser || !arrival?.threadId) {
       const targetUrl = arrival?.id
         ? `/arrivals?session=${encodeURIComponent(arrival.id)}`
         : '/arrivals';
@@ -593,16 +595,16 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               <Smartphone className="w-4 h-4" />
             </div>
             <span className="font-extrabold text-xs sm:text-sm tracking-wider uppercase whitespace-nowrap">
-              {isEmployee ? 'Employee Workspace' : 'SMS Triage Portal'}
+              {isUser ? 'User Workspace' : 'SMS Triage Portal'}
             </span>
           </div>
 
-          {isEmployee ? (
+          {isUser ? (
             <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
               <button
-                onClick={() => openEmployeeBookingsTab('bookings')}
+                onClick={() => openUserBookingsTab('bookings')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'bookings' && employeeBookingsTab === 'bookings'
+                  view === 'bookings' && userBookingsTab === 'bookings'
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -611,9 +613,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 Bookings
               </button>
               <button
-                onClick={() => openEmployeeBookingsTab('availability')}
+                onClick={() => openUserBookingsTab('availability')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'bookings' && employeeBookingsTab === 'availability'
+                  view === 'bookings' && userBookingsTab === 'availability'
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -736,10 +738,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           )}
 
           <div className="flex items-center gap-2">
-            {isEmployee && (
+            {isUser && (
               <button
                 type="button"
-                data-testid="employee-voice-alert-button"
+                data-testid="user-voice-alert-button"
                 onClick={openVoiceAlertModal}
                 className="flex items-center gap-1.5 rounded-lg border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 hover:bg-rose-900 cursor-pointer"
                 title="Voice-Activated Alert Settings"
@@ -765,52 +767,52 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
       {/* View content shares the viewport with the mobile nav, so no duplicate spacer is needed. */}
       <main className={`${isEmbeddedBooking ? 'flex flex-col overflow-visible' : isStandaloneArrival ? 'min-h-0 flex-1 flex flex-col overflow-y-auto' : 'min-h-0 flex-1 flex flex-col overflow-hidden'}`}>
-        {!isEmployee && view === 'agent' && <SmsTriageDashboard />}
-        {!isEmployee && view === 'runner' && (
+        {!isUser && view === 'agent' && <SmsTriageDashboard />}
+        {!isUser && view === 'runner' && (
           <Suspense fallback={<div className="flex flex-1 items-center justify-center bg-slate-950 text-sm font-bold text-slate-400">Loading Coding Agent…</div>}>
             <AgentConsole />
           </Suspense>
         )}
-        {!isEmployee && view === 'customer' && <SmsClientView />}
-        {!isEmployee && view === 'settings' && <SettingsView />}
-        {!isEmployee && view === 'booking' && <CustomerBookingView />}
+        {!isUser && view === 'customer' && <SmsClientView />}
+        {!isUser && view === 'settings' && <SettingsView />}
+        {!isUser && view === 'booking' && <CustomerBookingView />}
         {view === 'bookings' && (
           <BookingsView
             onOpenThread={selectThread}
-            role={isEmployee ? 'employee' : 'admin'}
-            controlledTab={isEmployee ? employeeBookingsTab : undefined}
-            onControlledTabChange={isEmployee ? openEmployeeBookingsTab : undefined}
+            role={isUser ? 'user' : 'admin'}
+            controlledTab={isUser ? userBookingsTab : undefined}
+            onControlledTabChange={isUser ? openUserBookingsTab : undefined}
             onOpenArrivalSession={openArrivalSessionById}
           />
         )}
-        {!isEmployee && view === 'chat' && <MobileInboxView selectedId={selectedThreadId} setSelectedId={selectThread} />}
-        {!isEmployee && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
+        {!isUser && view === 'chat' && <MobileInboxView selectedId={selectedThreadId} setSelectedId={selectThread} />}
+        {!isUser && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
         {view === 'arrival' && <ArrivalClientView />}
-        {view === 'arrivals' && <ArrivalProviderView role={isEmployee ? 'employee' : 'admin'} />}
+        {view === 'arrivals' && <ArrivalProviderView role={isUser ? 'user' : 'admin'} />}
       </main>
 
       {/* Mobile Bottom Navigation Bar (the final row of the full-height app) */}
       {!isStandalone && (
         <nav data-testid="mobile-bottom-nav" className="flex h-16 w-full shrink-0 border-t border-slate-800 bg-slate-900 text-white shadow-lg sm:hidden z-40 select-none">
           <div className="flex w-full items-center justify-around px-1 overflow-x-auto">
-            {(isEmployee
+            {(isUser
               ? [
                   {
-                    id: 'emp-bookings',
-                    active: view === 'bookings' && employeeBookingsTab === 'bookings',
+                    id: 'user-bookings',
+                    active: view === 'bookings' && userBookingsTab === 'bookings',
                     label: 'Bookings',
                     icon: <CalendarCheck className="w-4.5 h-4.5" />,
-                    action: () => openEmployeeBookingsTab('bookings'),
+                    action: () => openUserBookingsTab('bookings'),
                   },
                   {
-                    id: 'emp-availability',
-                    active: view === 'bookings' && employeeBookingsTab === 'availability',
+                    id: 'user-availability',
+                    active: view === 'bookings' && userBookingsTab === 'availability',
                     label: 'Availability',
                     icon: <Clock className="w-4.5 h-4.5" />,
-                    action: () => openEmployeeBookingsTab('availability'),
+                    action: () => openUserBookingsTab('availability'),
                   },
                   {
-                    id: 'emp-arrivals',
+                    id: 'user-arrivals',
                     active: view === 'arrivals',
                     label: 'Arrivals',
                     icon: <DoorOpen className="w-4.5 h-4.5" />,
@@ -863,13 +865,13 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         </nav>
       )}
 
-      {isEmployee && voiceAlertModalOpen && !isStandalone && (
+      {isUser && voiceAlertModalOpen && !isStandalone && (
         <div
-          data-testid="employee-voice-alert-modal"
+          data-testid="user-voice-alert-modal"
           className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="employee-voice-alert-title"
+          aria-labelledby="user-voice-alert-title"
         >
           <form
             onSubmit={handleSaveVoiceAlert}
@@ -878,7 +880,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
               <div className="flex items-center gap-2">
                 <Mic className="h-4 w-4 text-rose-600" />
-                <h2 id="employee-voice-alert-title" className="text-sm font-black text-slate-800">
+                <h2 id="user-voice-alert-title" className="text-sm font-black text-slate-800">
                   Voice-Activated Alert Settings
                 </h2>
               </div>
@@ -909,7 +911,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                       role="switch"
                       aria-checked={voiceAlertForm.voiceTriggerEnabled}
                       aria-label="Enable Voice-Activated Alert"
-                      data-testid="employee-voice-alert-enabled"
+                      data-testid="user-voice-alert-enabled"
                       onClick={() => {
                         setVoiceAlertSaved(false);
                         setVoiceAlertForm(prev => ({ ...prev, voiceTriggerEnabled: !prev.voiceTriggerEnabled }));
@@ -924,7 +926,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Trigger Phrase</span>
                     <input
                       type="text"
-                      data-testid="employee-voice-alert-phrase"
+                      data-testid="user-voice-alert-phrase"
                       value={voiceAlertForm.voiceTriggerPhrase}
                       onChange={(e) => {
                         setVoiceAlertSaved(false);
@@ -939,7 +941,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Deterrence Message 1</span>
                     <textarea
                       rows={2}
-                      data-testid="employee-voice-alert-message-1"
+                      data-testid="user-voice-alert-message-1"
                       value={voiceAlertForm.voiceTriggerMessage1}
                       onChange={(e) => {
                         setVoiceAlertSaved(false);
@@ -954,7 +956,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Deterrence Message 2</span>
                     <textarea
                       rows={2}
-                      data-testid="employee-voice-alert-message-2"
+                      data-testid="user-voice-alert-message-2"
                       value={voiceAlertForm.voiceTriggerMessage2}
                       onChange={(e) => {
                         setVoiceAlertSaved(false);
@@ -989,7 +991,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </button>
               <button
                 type="submit"
-                data-testid="employee-voice-alert-save"
+                data-testid="user-voice-alert-save"
                 disabled={voiceAlertLoading || voiceAlertSaving}
                 className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
               >
@@ -1009,10 +1011,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             </div>
             <div className="space-y-2 px-6 py-5 text-slate-800">
               <p className="text-lg font-black">
-                {isEmployee ? redactPhoneText(newBookingAlert.summary || 'Appointment') : (newBookingAlert.summary || 'Appointment')}
+                {isUser ? redactPhoneText(newBookingAlert.summary || 'Appointment') : (newBookingAlert.summary || 'Appointment')}
               </p>
               <p className="text-sm font-bold">{new Date(newBookingAlert.startTime).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>
-              {!isEmployee && newBookingAlert.customerPhone && <p className="text-sm text-slate-500">{newBookingAlert.customerPhone}</p>}
+              {!isUser && newBookingAlert.customerPhone && <p className="text-sm text-slate-500">{newBookingAlert.customerPhone}</p>}
             </div>
             <div className="grid grid-cols-2 gap-3 px-5 pb-5">
               <button type="button" onClick={dismissBookingAlert} className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600">Dismiss</button>
@@ -1031,10 +1033,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             </div>
             <div className="space-y-2 px-6 py-5 text-slate-800">
               <p className="text-lg font-black">
-                {isEmployee ? redactPhoneText(rescheduledBookingAlert.summary || 'Appointment') : (rescheduledBookingAlert.summary || 'Appointment')}
+                {isUser ? redactPhoneText(rescheduledBookingAlert.summary || 'Appointment') : (rescheduledBookingAlert.summary || 'Appointment')}
               </p>
               <p className="text-sm font-bold">{new Date(rescheduledBookingAlert.startTime).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>
-              {!isEmployee && rescheduledBookingAlert.customerPhone && <p className="text-sm text-slate-500">{rescheduledBookingAlert.customerPhone}</p>}
+              {!isUser && rescheduledBookingAlert.customerPhone && <p className="text-sm text-slate-500">{rescheduledBookingAlert.customerPhone}</p>}
             </div>
             <div className="grid grid-cols-2 gap-3 px-5 pb-5">
               <button type="button" onClick={dismissRescheduledBookingAlert} className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-black text-slate-600">Dismiss</button>
@@ -1055,9 +1057,9 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             </div>
             <div className="space-y-2 px-6 py-5 text-slate-800">
               <p className="text-lg font-black">
-                {isEmployee ? redactPhoneText(customerArrivalAlert.booking.summary || 'Customer booking') : (customerArrivalAlert.booking.summary || 'Customer booking')}
+                {isUser ? redactPhoneText(customerArrivalAlert.booking.summary || 'Customer booking') : (customerArrivalAlert.booking.summary || 'Customer booking')}
               </p>
-              {!isEmployee && customerArrivalAlert.booking.customerPhone && <p className="text-sm text-slate-500">{customerArrivalAlert.booking.customerPhone}</p>}
+              {!isUser && customerArrivalAlert.booking.customerPhone && <p className="text-sm text-slate-500">{customerArrivalAlert.booking.customerPhone}</p>}
               <p className="text-xs font-black uppercase tracking-wide text-indigo-600">Tori · SMS</p>
               <p className={`text-sm font-bold ${customerArrivalAlert.followupAlertActive ? 'text-rose-700' : 'text-emerald-700'}`}>
                 {customerArrivalAlert.followupAlertActive
@@ -1092,7 +1094,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             </div>
             <div className="space-y-2 px-6 py-5 text-slate-800">
               <p className="text-lg font-black">
-                {isEmployee
+                {isUser
                   ? redactPhoneText(bookingEndWarning.booking.summary || 'Appointment')
                   : (bookingEndWarning.booking.summary || 'Appointment')}
               </p>
@@ -1100,7 +1102,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 <p className="text-sm font-bold text-slate-700">
                   {[
                     bookingEndWarning.booking.clientName
-                      ? (isEmployee ? redactPhoneText(bookingEndWarning.booking.clientName) : bookingEndWarning.booking.clientName)
+                      ? (isUser ? redactPhoneText(bookingEndWarning.booking.clientName) : bookingEndWarning.booking.clientName)
                       : null,
                     bookingEndWarning.booking.serviceName || null,
                   ].filter(Boolean).join(' · ')}
@@ -1174,7 +1176,7 @@ function AdminLogin({ onAuthenticated }: { onAuthenticated: (role: AuthRole) => 
       <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
         <div className="mb-5 flex items-center gap-3">
           <div className="rounded-xl bg-indigo-600 p-2.5 text-white"><LockKeyhole className="h-5 w-5" /></div>
-          <div><h1 className="text-lg font-black">Portal Sign In</h1><p className="text-xs text-slate-500">Admin or employee workspace login.</p></div>
+          <div><h1 className="text-lg font-black">Portal Sign In</h1><p className="text-xs text-slate-500">Admin or user workspace login.</p></div>
         </div>
         <label className="mb-3 block text-xs font-bold text-slate-600">Username
           <input autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
@@ -1238,7 +1240,7 @@ function App() {
 
   const handleLogout = () => {
     try {
-      getEmployeeNativeBridge()?.onWebLogout?.();
+      getUserNativeBridge()?.onWebLogout?.();
     } catch {
       // Ignore outside native shell
     }

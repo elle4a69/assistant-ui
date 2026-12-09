@@ -34,7 +34,7 @@ class SseParserTest {
         assertEquals(42L, parser.lastEventId)
         assertEquals("arrival_activated", dispatched.event)
 
-        val decoded = EmployeeEventDecoder.decode(dispatched.copy(data = dispatched.data.replace("\n", "")))
+        val decoded = UserEventDecoder.decode(dispatched.copy(data = dispatched.data.replace("\n", "")))
         assertEquals(1, decoded.size)
         val alert = (decoded.single() as ServerSseAction.Alert).envelope
         assertEquals("arrival:sess_1", alert.alertId)
@@ -53,7 +53,7 @@ class SseParserTest {
             data = """{"eventType":"call_updated","sessionId":"s_9","callId":"c_55","status":"ended"}"""
         )
 
-        val actions = EmployeeEventDecoder.decode(msg)
+        val actions = UserEventDecoder.decode(msg)
         assertEquals(2, actions.size)
         val silenceAction = actions[0] as ServerSseAction.Alert
         assertEquals(AlertBehavior.SILENCE, silenceAction.envelope.behavior)
@@ -73,7 +73,7 @@ class SseParserTest {
             event = "ui_reload",
             data = """{"eventType":"ui_reload","frontendBuildId":"sha256_abc123"}"""
         )
-        val reloadActions = EmployeeEventDecoder.decode(reloadMsg)
+        val reloadActions = UserEventDecoder.decode(reloadMsg)
         val uiReload = reloadActions.single() as ServerSseAction.UiReload
         assertEquals("sha256_abc123", uiReload.frontendBuildId)
 
@@ -83,7 +83,7 @@ class SseParserTest {
             event = "new_booking",
             data = """{"alertId":"booking:99","title":"New Booking","bodyLines":["Jordan • 60 min"]}"""
         )
-        val bookingActions = EmployeeEventDecoder.decode(bookingMsg, defaultNewBookingChimeCount = 3)
+        val bookingActions = UserEventDecoder.decode(bookingMsg, defaultNewBookingChimeCount = 3)
         val bookingAlert = (bookingActions.single() as ServerSseAction.Alert).envelope
         assertEquals(AlertBehavior.BURST, bookingAlert.behavior)
         assertEquals(3, bookingAlert.burstCount)
@@ -98,7 +98,7 @@ class SseParserTest {
             event = "arrival_repeat",
             data = """{"alertId":"followup:1","alertMode":"require_message","title":"You must message the client","deepLinkPath":"/bookings?chat=1"}"""
         )
-        val actions = EmployeeEventDecoder.decode(msg)
+        val actions = UserEventDecoder.decode(msg)
         val alert = (actions.single() as ServerSseAction.Alert).envelope
         assertEquals("require_message", alert.alertMode)
         assertFalse(alert.allowAck)
@@ -122,7 +122,7 @@ class SseParserTest {
             event = "booking_end_warning",
             data = """{"alertId":"booking_end:101","category":"booking_end_warning","behavior":"continuous_until_ack","maxDurationMs":30000,"title":"Booking Ending in 5 Minutes","ackEndpoint":"/api/bookings/101/end-warning-ack"}"""
         )
-        val actions = EmployeeEventDecoder.decode(msg)
+        val actions = UserEventDecoder.decode(msg)
         val alert = (actions.single() as ServerSseAction.Alert).envelope
         assertEquals("booking_end_warning", alert.category)
         assertEquals(30000L, alert.maxDurationMs)

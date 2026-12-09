@@ -10,7 +10,7 @@ from main import (
     ArrivalChatMessage,
     ArrivalSession,
     CalendarEvent,
-    EmployeeAppEvent,
+    UserAppEvent,
     Message,
     SessionLocal,
     Thread,
@@ -26,9 +26,9 @@ OTHER_PHONE = "+61400000092"
 def clients(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "test-admin-secret-pw")
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
-    from backend.services import employee_service
-    monkeypatch.setattr(employee_service, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
+    from backend.services import user_service
+    monkeypatch.setattr(user_service, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
 
     admin_client = TestClient(app)
     res = admin_client.post(
@@ -38,11 +38,11 @@ def clients(monkeypatch, tmp_path):
     assert res.status_code == 200
 
     cfg_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     assert cfg_res.status_code == 200
@@ -86,7 +86,7 @@ def _cleanup(*booking_ids: str):
         ] if booking_ids else []
         if session_ids:
             alert_ids = [f"booking_end:{sid}" for sid in session_ids] + [f"arrival:{sid}" for sid in session_ids]
-            db.query(EmployeeAppEvent).filter(EmployeeAppEvent.alert_id.in_(alert_ids)).delete(
+            db.query(UserAppEvent).filter(UserAppEvent.alert_id.in_(alert_ids)).delete(
                 synchronize_session=False
             )
             db.query(ArrivalChatMessage).filter(ArrivalChatMessage.session_id.in_(session_ids)).delete(
@@ -289,7 +289,7 @@ def test_worker_triggers_and_snapshot_includes_closed_or_expired_sessions_until_
     _mock_sms(monkeypatch)
     admin_client, employee_client, public_client = clients
     from backend.services.arrival_service import process_due_arrival_alerts
-    from backend.services.employee_service import build_employee_active_snapshot
+    from backend.services.user_service import build_user_active_snapshot
 
     booking_id = "end-alarm-worker-test"
     _cleanup(booking_id)
@@ -329,12 +329,12 @@ def test_worker_triggers_and_snapshot_includes_closed_or_expired_sessions_until_
             assert s.booking_end_alarm_at > datetime.utcnow() + timedelta(seconds=60)
 
             ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "booking_end_warning",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "booking_end_warning",
                 )
-                .order_by(EmployeeAppEvent.id.desc())
+                .order_by(UserAppEvent.id.desc())
                 .first()
             )
             assert ev is not None
@@ -361,7 +361,7 @@ def test_worker_triggers_and_snapshot_includes_closed_or_expired_sessions_until_
             db.close()
 
         # Snapshot must include the active booking_end_warning even though session is closed
-        snap = build_employee_active_snapshot()
+        snap = build_user_active_snapshot()
         end_warnings = [item for item in snap["activeArrivals"] if item.get("alertId") == f"booking_end:{sid}"]
         assert len(end_warnings) == 1
         assert end_warnings[0]["eventType"] == "booking_end_warning"
@@ -380,18 +380,18 @@ def test_worker_triggers_and_snapshot_includes_closed_or_expired_sessions_until_
         assert ack_body["bookingEndAlarmAckedAt"] is not None
 
         # Snapshot no longer contains it, and silence event was emitted
-        snap_after = build_employee_active_snapshot()
+        snap_after = build_user_active_snapshot()
         assert not [item for item in snap_after["activeArrivals"] if item.get("alertId") == f"booking_end:{sid}"]
 
         db = SessionLocal()
         try:
             silence_ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "alert_silenced",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "alert_silenced",
                 )
-                .order_by(EmployeeAppEvent.id.desc())
+                .order_by(UserAppEvent.id.desc())
                 .first()
             )
             assert silence_ev is not None
@@ -457,10 +457,10 @@ def test_cancel_reschedule_and_supersede_clear_booking_end_alarm(clients, monkey
             assert s.booking_end_alarm_at is None
             assert s.booking_end_alarm_active is False
             silence_ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid_c}",
-                    EmployeeAppEvent.event_type == "alert_silenced",
+                    UserAppEvent.alert_id == f"booking_end:{sid_c}",
+                    UserAppEvent.event_type == "alert_silenced",
                 )
                 .first()
             )
@@ -503,10 +503,10 @@ def test_cancel_reschedule_and_supersede_clear_booking_end_alarm(clients, monkey
             assert s.booking_end_alarm_acked_at is None
             assert s.booking_end_alarm_count == 0
             silence_ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid_r}",
-                    EmployeeAppEvent.event_type == "alert_silenced",
+                    UserAppEvent.alert_id == f"booking_end:{sid_r}",
+                    UserAppEvent.event_type == "alert_silenced",
                 )
                 .first()
             )
@@ -544,10 +544,10 @@ def test_cancel_reschedule_and_supersede_clear_booking_end_alarm(clients, monkey
             assert old_s.booking_end_alarm_at is None
             assert old_s.booking_end_alarm_active is False
             silence_ev = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid_s}",
-                    EmployeeAppEvent.event_type == "alert_silenced",
+                    UserAppEvent.alert_id == f"booking_end:{sid_s}",
+                    UserAppEvent.event_type == "alert_silenced",
                 )
                 .first()
             )
@@ -606,10 +606,10 @@ def test_booking_end_alarm_stops_after_grace_period(clients, monkeypatch):
             s.booking_end_alarm_at = datetime.utcnow() - timedelta(seconds=5)
             db.commit()
             events_before = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "booking_end_warning",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "booking_end_warning",
                 )
                 .count()
             )
@@ -626,10 +626,10 @@ def test_booking_end_alarm_stops_after_grace_period(clients, monkeypatch):
             assert s.booking_end_alarm_active is False
             assert s.booking_end_alarm_count == 1
             events_after = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "booking_end_warning",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "booking_end_warning",
                 )
                 .count()
             )
@@ -669,10 +669,10 @@ def test_booking_end_alarm_stops_at_max_count(clients, monkeypatch):
             s.booking_end_alarm_at = datetime.utcnow() - timedelta(seconds=5)
             db.commit()
             events_before = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "booking_end_warning",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "booking_end_warning",
                 )
                 .count()
             )
@@ -689,10 +689,10 @@ def test_booking_end_alarm_stops_at_max_count(clients, monkeypatch):
             assert s.booking_end_alarm_active is False
             assert s.booking_end_alarm_count == MAX_BOOKING_END_ALARM_COUNT
             events_after = (
-                db.query(EmployeeAppEvent)
+                db.query(UserAppEvent)
                 .filter(
-                    EmployeeAppEvent.alert_id == f"booking_end:{sid}",
-                    EmployeeAppEvent.event_type == "booking_end_warning",
+                    UserAppEvent.alert_id == f"booking_end:{sid}",
+                    UserAppEvent.event_type == "booking_end_warning",
                 )
                 .count()
             )

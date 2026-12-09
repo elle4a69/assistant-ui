@@ -48,7 +48,7 @@ def isolated_delete_thread_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "engine", engine)
     monkeypatch.setattr(main, "SessionLocal", TestingSession)
     monkeypatch.setattr(main, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(main, "EMPLOYEE_APP_CONFIG_PATH", str(tmp_path / "employee_app_config.json"))
+    monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
     monkeypatch.setattr(main, "AUTH_PASSWORD", "super-secret-admin")
 
@@ -67,13 +67,13 @@ def _login_admin() -> TestClient:
     return client
 
 
-def _login_employee(admin_client: TestClient) -> TestClient:
+def _login_user(admin_client: TestClient) -> TestClient:
     save_res = admin_client.post(
-        "/api/settings/employee-app",
+        "/api/settings/user-app",
         json={
-            "employeeEnabled": True,
-            "employeeUsername": "staff",
-            "employeePassword": "staff-password-999",
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-999",
         },
     )
     assert save_res.status_code == 200
@@ -84,7 +84,7 @@ def _login_employee(admin_client: TestClient) -> TestClient:
         json={"username": "staff", "password": "staff-password-999"},
     )
     assert res.status_code == 200
-    assert res.json() == {"authenticated": True, "role": "employee"}
+    assert res.json() == {"authenticated": True, "role": "user"}
     return emp
 
 
@@ -105,7 +105,7 @@ def test_delete_thread_rbac_401_403_and_404(isolated_delete_thread_env):
     assert unauth.delete("/api/threads/t-rbac-del").status_code == 401
 
     admin = _login_admin()
-    emp = _login_employee(admin)
+    emp = _login_user(admin)
     assert emp.delete("/api/threads/t-rbac-del").status_code == 403
 
     assert admin.delete("/api/threads/nonexistent-thread").status_code == 404

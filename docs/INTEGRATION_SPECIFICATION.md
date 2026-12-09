@@ -69,7 +69,7 @@ At start-up, the service creates additive database schema, migrates persisted st
 |---|---|---|
 | Customer | SMS, public booking form/embed, an arrival invite route | No admin session. Can submit a customer message, use the booking UI, and activate/use their scoped arrival session token. |
 | Staff/operator | SMS Triage Dashboard, bookings, arrivals | Can take over/escalate/resolve threads, add notes, send replies, edit/approve/discard AI drafts, manage bookings and customer arrival chats. The current UI identifies the staff actor with a configured/static client-side agent identifier. |
-| Employee (`role="employee"`) | Scoped 3-tab web/Android shell (`/bookings`, `/availability`, `/arrivals`) | Separate PBKDF2-HMAC-SHA256 login + `authEpoch`-revocable session cookie. Default-deny `403 Forbidden` on all non-allowlisted routes (including `POST /api/calendar/bookings`, `/api/threads*`, and `/api/settings/mobilemessage`). All responses and `502` error details are scrubbed via `redact_phone_numbers()` and omit `customerPhone`, `notes`, and `threadId`. |
+| User (`role="user"`) | Scoped 3-tab web/Android shell (`/bookings`, `/availability`, `/arrivals`) | Separate PBKDF2-HMAC-SHA256 login + `authEpoch`-revocable session cookie. Default-deny `403 Forbidden` on all non-allowlisted routes (including `POST /api/calendar/bookings`, `/api/threads*`, and `/api/settings/mobilemessage`). All responses and `502` error details are scrubbed via `redact_phone_numbers()` and omit `customerPhone`, `notes`, and `threadId`. |
 | Owner/admin | All authenticated SPA workspaces, settings, operations chat and agent console | Can change business configuration, prompts/knowledge, review curator proposals, export messages, run operations investigations and explicitly approve protected actions. |
 | External system | Webhook/API caller, FastAPI Bookings discovery provider, GitHub worker | Uses server-side contracts only. It never receives application AI keys, booking tokens, SMS credentials, or persistent cookies. |
 
@@ -151,7 +151,7 @@ Settings is a collection of administrative controls rather than a generic key-va
 - weekly working-hours editor;
 - booking confirmation template and booking-reminder configuration;
 - Unified SMS Transport & Android Gateway (`outboundProvider` selector defaulting to `android_gateway`, independent `androidGatewayEnabled` and `mobilemessageEnabled` inbound toggles, `androidGatewayUrl`/credentials/SIM `1..3`/webhook secret, and MobileMessage credentials);
-- Employee App, Arrival Window & Voice Calling (`employeeEnabled`, PBKDF2 credentials, `±30m` arrival window & self-service cutoff, offline Android SMS trigger numbers/keywords, `newBookingChimeCount`, and WebRTC STUN/TURN/`turns:...:443` + `webrtcForceRelay`);
+- User App, Arrival Window & Voice Calling (`userEnabled`, PBKDF2 credentials, `±30m` arrival window & self-service cutoff, offline Android SMS trigger numbers/keywords, `newBookingChimeCount`, and WebRTC STUN/TURN/`turns:...:443` + `webrtcForceRelay`);
 - manual Q&A rules and first-contact delayed responder settings;
 - quick replies and SMS line profile/autoreply configuration;
 - blocked contacts, bulk SMS with recipient validation/deduplication and a client request ID, plus message CSV export;
@@ -359,7 +359,7 @@ All JSON endpoints return standard FastAPI validation errors for malformed reque
 | `GET /api/auth/status` | Returns whether an admin session is authenticated. |
 | `POST /api/auth/login` | `{username,password}`; validates admin credentials and sets signed HttpOnly session cookie. |
 | `POST /api/auth/logout` | Deletes admin session cookie. |
-| `GET /api/auth/status` & `POST /api/auth/login` | Returns `{authenticated, role: "admin" | "employee" | null}`; sets role-isolated HMAC session cookie. |
+| `GET /api/auth/status` & `POST /api/auth/login` | Returns `{authenticated, role: "admin" | "user" | null}`; sets role-isolated HMAC session cookie. |
 | `POST /webhook/inbound` | Android SMS Gateway inbound webhook (`androidGatewayEnabled`, optional `X-Webhook-Secret`/`?secret=`, `phoneNumber`/`messageId` normalization, arrival SMS tunnel). |
 | `POST /webhooks/sms` | Inbound provider webhook; validates destination/account, deduplicates and starts responder processing. |
 | `POST /api/admin/sms-simulator` | Authenticated simulation of inbound SMS, returns normal pipeline result and `provider_sends: 0`. |
@@ -411,13 +411,13 @@ All JSON endpoints return standard FastAPI validation errors for malformed reque
 | `POST /api/arrival/reschedule` | Locked (`CALENDAR_MUTATION_LOCK`), fail-closed Google Calendar + SQLite self-service reschedule & reminder reset. |
 | `POST /api/arrival/cancel` | Locked, fail-closed Google Calendar + SQLite self-service cancellation. |
 | `POST /api/arrival/admin/sessions/for-booking/{booking_id}` | Idempotently fetches or initializes an `ArrivalSession` without revoking sent SMS links. |
-| `POST /api/arrival/admin/sessions/{session_id}/acknowledge` | Employee-safe arrival acknowledgement (no `threadId` required) + SSE silence event. |
-| `PUT /api/arrival/admin/quick-replies` | Persists customizable arrival-chat quick-reply presets accessible to `admin` and `employee` sessions. |
-| `GET /employee.apk` & `GET /static/employee.apk` | Public Android Employee shell APK download serving `/data/data/static/assistant-ui-employee.apk` from the persistent Fly volume (or local debug build), failing closed with `404` when absent. |
+| `POST /api/arrival/admin/sessions/{session_id}/acknowledge` | User-safe arrival acknowledgement (no `threadId` required) + SSE silence event. |
+| `PUT /api/arrival/admin/quick-replies` | Persists customizable arrival-chat quick-reply presets accessible to `admin` and `user` sessions. |
+| `GET /user.apk` & `GET /static/user.apk` | Public Android User shell APK download serving `/data/data/static/assistant-ui-user.apk` (with legacy `employee.apk` fallback) from the persistent Fly volume (or local debug build), failing closed with `404` when absent. |
 | `GET/POST /api/arrival/{client|admin/sessions}/{session_id}/call*` | Anonymized WebRTC voice call signaling (`offer`, `{call_id}/answer`, `{call_id}/ice`, `{call_id}/hangup`) under `WEBRTC_SIGNAL_LOCK` with composite `(call_id, session_id)` check, `409` glare guard, `45s` ring timeout, and offline wake-up SMS. |
-| `GET /api/employee/app-config` | Runtime config, `frontendBuildId`, arrival window, SMS triggers, and WebRTC ICE servers for Employee web/Android shell. |
-| `GET /api/employee/events` | Pool-safe async SSE stream (`Last-Event-ID` replay, `15s` `: keepalive` heartbeats, phone-scrubbed envelopes, 7-day retention). |
-| `GET/POST /api/settings/employee-app` | Admin configuration for Employee RBAC, arrival windows, SMS alarm triggers, and WebRTC STUN/TURN/`webrtcForceRelay`. |
+| `GET /api/user/app-config` | Runtime config, `frontendBuildId`, arrival window, SMS triggers, and WebRTC ICE servers for User web/Android shell (with temporary `/api/employee/app-config` alias). |
+| `GET /api/user/events` | Pool-safe async SSE stream (`Last-Event-ID` replay, `15s` `: keepalive` heartbeats, phone-scrubbed envelopes, 7-day retention; temporary `/api/employee/events` alias). |
+| `GET/POST /api/settings/user-app` | Admin configuration for User RBAC, arrival windows, SMS alarm triggers, and WebRTC STUN/TURN/`webrtcForceRelay` (with temporary `/api/settings/employee-app` alias). |
 | `POST /api/arrival/admin/sessions/{session_id}/close` | Close session. |
 | `POST /api/threads/{thread_id}/arrivals/{session_id}/acknowledge` | Mark an arrival alert acknowledged against a thread. |
 | `GET /api/push/config` | Push capability/public config. |
@@ -495,7 +495,7 @@ There is also a legacy `POST /api/locanto/sync` adapter for external classified 
 | `CalendarEvent` | summary, customer/account/thread references, start/end, status, notes/amount | Local calendar fallback/mirror and appointment relation. |
 | `ArrivalSession` / `ArrivalChatMessage` | booking/thread links, hashed tokens, `link_nonce` (16–17 char `/a/{code}` derivation), `client_last_seen_at`, state/expiry/alerts/acknowledgment, messages | Customer-arrival token boundary, online presence, and audit state. |
 | `ArrivalCallSession` (`arrival_call_sessions`) | `id`, `arrival_session_id`, `caller`, `status`, `offer_sdp`, `answer_sdp`, batched ICE candidate JSON arrays, `sms_wake_sent`, timestamps | Ephemeral anonymized WebRTC voice call signaling state. |
-| `EmployeeAppEvent` (`employee_app_events`) | autoincrement `id` (`Last-Event-ID`), `event_type`, `alert_id`, phone-scrubbed `payload_json`, `created_at` | Durable ledger backing connection-pool-safe Employee SSE replay and native Android alarms. |
+| `UserAppEvent` (`user_app_events`) | autoincrement `id` (`Last-Event-ID`), `event_type`, `alert_id`, phone-scrubbed `payload_json`, `created_at` | Durable ledger backing connection-pool-safe User SSE replay and native Android alarms. |
 | `BlockedContact` | account/customer unique key | Customer suppression control. |
 | `PushSubscription` / `NotificationDelivery` | browser transport, delivery dedupe key | Operational alerts without storing message contents in delivery ledger. |
 | `OperationsChatMessage`, `OperationsMemory`, `OperationsAction`, `SupportTicket` | owner conversation, non-secret memory, audited action proposal, customer-safe ticket status | Operations conversational/control plane. |
@@ -515,7 +515,7 @@ There is also a legacy `POST /api/locanto/sync` adapter for external classified 
 9. **Apply retention/minimisation.** Agent event history, scratch data and outcome signal buffers are deliberately bounded. New analytics should preserve redaction, retention and data-minimisation characteristics.
 10. **Do not rely on implicit defaults.** Unknown inbound SMS destination, unclear knowledge scope, stale curator proposal, ambiguous booking confirmation and unsafe AI output all intentionally require a controlled failure/review path.
 11. **WebRTC Peer IP Privacy (`webrtcForceRelay`) & CGNAT Traversal.** Direct peer-to-peer WebRTC ICE candidate exchange exposes endpoint IP addresses between peers unless relayed. Deployments requiring strict network IP masking between staff and customers (as well as reliable traversal across Australian mobile 4G/5G CGNAT) must configure `webrtcTurnUrls` (`turn:` on `:3478` and `turns:` on `:443?transport=tcp`) and enable `webrtcForceRelay: true` (`iceTransportPolicy: 'relay'`).
-12. **Additive SQLite Schema & Safe Rollback.** Schema additions (`arrival_sessions.link_nonce`, `arrival_sessions.client_last_seen_at`, `employee_app_events`, and `arrival_call_sessions`) are strictly additive and non-destructive. Rolling back application binaries requires zero data migration because legacy builds ignore nullable `link_nonce`/`client_last_seen_at` columns; if post-rollback table cleanup is desired after stopping the service and backing up `assistant.db`, run `DROP TABLE IF EXISTS arrival_call_sessions; DROP TABLE IF EXISTS employee_app_events;`.
+12. **Additive SQLite Schema & Safe Rollback.** Schema additions (`arrival_sessions.link_nonce`, `arrival_sessions.client_last_seen_at`, `user_app_events`, and `arrival_call_sessions`) are strictly additive and non-destructive. Rolling back application binaries requires zero data migration because legacy builds ignore nullable `link_nonce`/`client_last_seen_at` columns; if post-rollback table cleanup is desired after stopping the service and backing up `assistant.db`, run `DROP TABLE IF EXISTS arrival_call_sessions; DROP TABLE IF EXISTS user_app_events;`.
 
 ## 12. Integration recommendations and non-goals
 

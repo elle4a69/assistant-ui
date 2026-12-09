@@ -564,7 +564,7 @@ def delete_individual_message(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    if getattr(getattr(request, "state", None), "auth_role", None) == "employee":
+    if getattr(getattr(request, "state", None), "auth_role", None) == "user":
         raise HTTPException(status_code=403, detail="Admin access required.")
 
     with OUTBOUND_SMS_SEND_LOCK:
@@ -1069,10 +1069,14 @@ def download_ai_sms_relay_shortcut():
     raise HTTPException(status_code=404, detail="AI_SMS_Relay_Upgraded.shortcut not found")
 
 
+@router.get("/user.apk")
+@router.get("/static/user.apk")
 @router.get("/employee.apk")
 @router.get("/static/employee.apk")
-def download_employee_apk():
+def download_user_apk():
     search_paths = [
+        os.path.join(DATA_DIR, "static", "assistant-ui-user.apk"),
+        os.path.join(DATA_DIR, "assistant-ui-user.apk"),
         os.path.join(DATA_DIR, "static", "assistant-ui-employee.apk"),
         os.path.join(DATA_DIR, "assistant-ui-employee.apk"),
         os.path.join(BASE_DIR, "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
@@ -1082,10 +1086,10 @@ def download_employee_apk():
             return FileResponse(
                 path,
                 media_type="application/vnd.android.package-archive",
-                filename="assistant-ui-employee.apk",
-                headers={"Content-Disposition": 'attachment; filename="assistant-ui-employee.apk"'},
+                filename="assistant-ui-user.apk",
+                headers={"Content-Disposition": 'attachment; filename="assistant-ui-user.apk"'},
             )
-    raise HTTPException(status_code=404, detail="assistant-ui-employee.apk not found")
+    raise HTTPException(status_code=404, detail="assistant-ui-user.apk not found")
 
 
 @router.get("/{full_path:path}")
@@ -1165,7 +1169,7 @@ __all__ = [
     "download_ai_booking_relay_master_new_shortcut",
     "download_ai_booking_relay_master_shortcut",
     "download_ai_sms_relay_shortcut",
-    "download_employee_apk",
+    "download_user_apk",
     "serve_spa",
 ]
 

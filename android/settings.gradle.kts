@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AssistantEmployeeShell"
+rootProject.name = "AssistantUserShell"
 include(":app")

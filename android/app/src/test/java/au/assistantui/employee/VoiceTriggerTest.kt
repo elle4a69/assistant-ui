@@ -169,7 +169,7 @@ class VoiceTriggerTest {
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_1, store.voiceTriggerMessage1)
         assertEquals(ConfigStore.DEFAULT_VOICE_TRIGGER_MESSAGE_2, store.voiceTriggerMessage2)
 
-        // Sync custom values from /api/employee/app-config JSON
+        // Sync custom values from /api/user/app-config JSON
         val payload = JSONObject()
             .put("frontendBuildId", "build-123")
             .put("voiceTriggerEnabled", true)

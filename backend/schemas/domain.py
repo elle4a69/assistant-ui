@@ -627,10 +627,24 @@ class MobileMessageConfigInput(BaseModel):
         return data
 
 
-class EmployeeAppSettingsInput(BaseModel):
-    employeeEnabled: bool = False
-    employeeUsername: str = Field(default="employee", min_length=1, max_length=100)
-    employeePassword: Optional[str] = Field(default="", max_length=200)
+class UserAppSettingsInput(BaseModel):
+    userEnabled: bool = False
+    userUsername: str = Field(default="user", min_length=1, max_length=100)
+    userPassword: Optional[str] = Field(default="", max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_legacy_employee_keys(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        if "userEnabled" not in copied and "employeeEnabled" in copied:
+            copied["userEnabled"] = copied["employeeEnabled"]
+        if "userUsername" not in copied and "employeeUsername" in copied:
+            copied["userUsername"] = copied["employeeUsername"]
+        if "userPassword" not in copied and "employeePassword" in copied:
+            copied["userPassword"] = copied["employeePassword"]
+        return copied
     arrivalWindowBeforeMinutes: int = Field(default=30, ge=0, le=240)
     arrivalWindowAfterMinutes: int = Field(default=30, ge=0, le=240)
     clientManageCutoffMinutes: int = Field(default=0, ge=0, le=1440)
@@ -758,7 +772,7 @@ __all__ = [
     "WebRtcSignalOfferInput",
     "WebRtcSignalAnswerInput",
     "WebRtcIceInput",
-    "EmployeeAppSettingsInput",
+    "UserAppSettingsInput",
     "VoiceTriggerSettingsInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",

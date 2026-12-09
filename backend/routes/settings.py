@@ -44,7 +44,7 @@ try:
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
-        AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
+        AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
         AiPhotoUpdateInput,
     )
     from backend.services.settings_service import (
@@ -60,11 +60,11 @@ try:
         save_public_webpage_enabled,
     )
     from backend.services.booking_service import load_working_hours
-    from backend.services.employee_service import (
-        load_employee_app_config,
-        public_employee_settings_view,
-        save_employee_app_config,
-        publish_employee_event,
+    from backend.services.user_service import (
+        load_user_app_config,
+        public_user_settings_view,
+        save_user_app_config,
+        publish_user_event,
     )
     from backend.services.ai_photo_service import (
         MAX_AI_PHOTO_BYTES,
@@ -112,7 +112,7 @@ except ImportError:
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
-        AvailabilityConfigInput, AvailabilitySlotDay, EmployeeAppSettingsInput,
+        AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
         AiPhotoUpdateInput,
     )
     from services.settings_service import (
@@ -128,11 +128,11 @@ except ImportError:
         save_public_webpage_enabled,
     )
     from services.booking_service import load_working_hours
-    from services.employee_service import (
-        load_employee_app_config,
-        public_employee_settings_view,
-        save_employee_app_config,
-        publish_employee_event,
+    from services.user_service import (
+        load_user_app_config,
+        public_user_settings_view,
+        save_user_app_config,
+        publish_user_event,
     )
     from services.ai_photo_service import (
         MAX_AI_PHOTO_BYTES,
@@ -1068,17 +1068,19 @@ def get_public_parking_image():
     raise HTTPException(status_code=404, detail="Parking image not found")
 
 
+@router.get("/api/settings/user-app")
 @router.get("/api/settings/employee-app")
-def get_employee_app_settings():
-    return public_employee_settings_view()
+def get_user_app_settings():
+    return public_user_settings_view()
 
 
+@router.post("/api/settings/user-app")
 @router.post("/api/settings/employee-app")
-def update_employee_app_settings(payload: EmployeeAppSettingsInput):
+def update_user_app_settings(payload: UserAppSettingsInput):
     auth_pw = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     auth_user = _dyn("AUTH_USERNAME", AUTH_USERNAME)
     try:
-        saved = save_employee_app_config(
+        saved = save_user_app_config(
             payload.model_dump(),
             auth_password=auth_pw,
             auth_username=auth_user,
@@ -1087,7 +1089,7 @@ def update_employee_app_settings(payload: EmployeeAppSettingsInput):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"status": "success", **public_employee_settings_view(saved)}
+    return {"status": "success", **public_user_settings_view(saved)}
 
 
 @router.get("/api/settings/ai-photos")
@@ -1170,8 +1172,8 @@ __all__ = [
     "update_webpage_setting",
     "get_mobilemessage_settings",
     "save_mobilemessage_settings",
-    "get_employee_app_settings",
-    "update_employee_app_settings",
+    "get_user_app_settings",
+    "update_user_app_settings",
     "upload_provider_avatar",
     "delete_provider_avatar",
     "get_public_provider_avatar",

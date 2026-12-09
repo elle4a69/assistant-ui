@@ -340,6 +340,52 @@
     "response_model": null
   },
   {
+    "path": "/api/arrival/admin/quick-replies/{slot}/image",
+    "name": "upload_arrival_quick_reply_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "upload_arrival_quick_reply_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/quick-replies/{slot}/image",
+    "name": "delete_arrival_quick_reply_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_arrival_quick_reply_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/public/arrival-quick-reply-image/{slot}",
+    "name": "get_public_arrival_quick_reply_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_public_arrival_quick_reply_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/public/arrival-chat-image/{message_id}",
+    "name": "get_public_arrival_chat_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_public_arrival_chat_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/arrival/admin/sessions",
     "name": "list_arrival_sessions",
     "route_type": "APIRoute",
@@ -373,6 +419,19 @@
       "POST"
     ],
     "endpoint": "acknowledge_admin_arrival_session",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/arrival/admin/sessions/{session_id}/ack-end-warning",
+    "name": "acknowledge_booking_end_warning",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "acknowledge_booking_end_warning",
     "dependencies": [
       "get_db"
     ],
@@ -662,6 +721,31 @@
     "dependencies": [
       "get_db"
     ],
+    "response_model": null
+  },
+  {
+    "path": "/api/threads/{thread_id}/reply-mms",
+    "name": "reply_thread_mms",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "reply_thread_mms",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/thread-mms/{message_id}",
+    "name": "get_thread_mms_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_thread_mms_image",
+    "dependencies": [],
     "response_model": null
   },
   {
@@ -1819,24 +1903,91 @@
     "response_model": null
   },
   {
-    "path": "/api/settings/employee-app",
-    "name": "get_employee_app_settings",
+    "path": "/api/settings/parking-image",
+    "name": "get_parking_image",
     "route_type": "APIRoute",
     "methods": [
       "GET"
     ],
-    "endpoint": "get_employee_app_settings",
+    "endpoint": "get_parking_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/parking-image",
+    "name": "upload_parking_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "upload_parking_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/parking-image",
+    "name": "delete_parking_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_parking_image",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/public/parking-image",
+    "name": "get_public_parking_image",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_public_parking_image",
     "dependencies": [],
     "response_model": null
   },
   {
     "path": "/api/settings/employee-app",
-    "name": "update_employee_app_settings",
+    "name": "get_user_app_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_app_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/user-app",
+    "name": "get_user_app_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_app_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/employee-app",
+    "name": "update_user_app_settings",
     "route_type": "APIRoute",
     "methods": [
       "POST"
     ],
-    "endpoint": "update_employee_app_settings",
+    "endpoint": "update_user_app_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/user-app",
+    "name": "update_user_app_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "update_user_app_settings",
     "dependencies": [],
     "response_model": null
   },
@@ -1859,6 +2010,17 @@
       "POST"
     ],
     "endpoint": "upload_ai_photo",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/ai-photos/{photo_id}",
+    "name": "update_ai_photo_endpoint",
+    "route_type": "APIRoute",
+    "methods": [
+      "PATCH"
+    ],
+    "endpoint": "update_ai_photo_endpoint",
     "dependencies": [],
     "response_model": null
   },
@@ -1929,6 +2091,123 @@
       "POST"
     ],
     "endpoint": "claim_operations_worker_task",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/internal/operations/worker-report",
+    "name": "report_operations_worker_task",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "report_operations_worker_task",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/coding-tasks",
+    "name": "get_coding_tasks",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_coding_tasks",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/coding-tasks",
+    "name": "create_coding_task",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "create_coding_task",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/coding-tasks/{task_id}/propose-release",
+    "name": "propose_coding_task_release_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "propose_coding_task_release_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/coding-tasks/{task_id}/deploy",
+    "name": "deploy_coding_task_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "deploy_coding_task_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/coding-tasks/{task_id}/requeue",
+    "name": "requeue_coding_task_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "requeue_coding_task_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/operations-notifications",
+    "name": "get_operations_notifications",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_operations_notifications",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/operations-notifications/read-all",
+    "name": "read_all_operations_notifications",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "read_all_operations_notifications",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/operations-notifications/{notification_id}/read",
+    "name": "read_operations_notification",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "read_operations_notification",
     "dependencies": [
       "get_db"
     ],
@@ -2137,23 +2416,93 @@
   },
   {
     "path": "/api/employee/app-config",
-    "name": "get_employee_app_config",
+    "name": "get_user_app_config",
     "route_type": "APIRoute",
     "methods": [
       "GET"
     ],
-    "endpoint": "get_employee_app_config",
-    "dependencies": [],
+    "endpoint": "get_user_app_config",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/app-config",
+    "name": "get_user_app_config",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_app_config",
+    "dependencies": [
+      "get_db"
+    ],
     "response_model": null
   },
   {
     "path": "/api/employee/events",
-    "name": "get_employee_events_stream",
+    "name": "get_user_events_stream",
     "route_type": "APIRoute",
     "methods": [
       "GET"
     ],
-    "endpoint": "get_employee_events_stream",
+    "endpoint": "get_user_events_stream",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/events",
+    "name": "get_user_events_stream",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_events_stream",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/employee/voice-trigger-settings",
+    "name": "get_user_voice_trigger_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_voice_trigger_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/voice-trigger-settings",
+    "name": "get_user_voice_trigger_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_user_voice_trigger_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/employee/voice-trigger-settings",
+    "name": "update_user_voice_trigger_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "update_user_voice_trigger_settings",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/voice-trigger-settings",
+    "name": "update_user_voice_trigger_settings",
+    "route_type": "APIRoute",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "update_user_voice_trigger_settings",
     "dependencies": [],
     "response_model": null
   },
@@ -2225,6 +2574,17 @@
     "dependencies": [
       "get_db"
     ],
+    "response_model": null
+  },
+  {
+    "path": "/b",
+    "name": "redirect_booking_short_link",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "redirect_booking_short_link",
+    "dependencies": [],
     "response_model": null
   },
   {
@@ -2698,23 +3058,45 @@
   },
   {
     "path": "/static/employee.apk",
-    "name": "download_employee_apk",
+    "name": "download_user_apk",
     "route_type": "APIRoute",
     "methods": [
       "GET"
     ],
-    "endpoint": "download_employee_apk",
+    "endpoint": "download_user_apk",
     "dependencies": [],
     "response_model": null
   },
   {
     "path": "/employee.apk",
-    "name": "download_employee_apk",
+    "name": "download_user_apk",
     "route_type": "APIRoute",
     "methods": [
       "GET"
     ],
-    "endpoint": "download_employee_apk",
+    "endpoint": "download_user_apk",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/static/user.apk",
+    "name": "download_user_apk",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "download_user_apk",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/user.apk",
+    "name": "download_user_apk",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "download_user_apk",
     "dependencies": [],
     "response_model": null
   },
