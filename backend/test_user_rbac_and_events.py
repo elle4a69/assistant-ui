@@ -628,3 +628,133 @@ def test_legacy_employee_hmac_cookie_and_employee_route_aliases(isolated_env):
 
     # Admin-only routes remain 403 even with legacy employee cookie
     assert legacy_client.get("/api/settings/employee-app").status_code == 403
+
+
+def test_user_app_config_android_update_metadata_and_caching(isolated_env, monkeypatch):
+    import requests as requests_lib
+    import backend.services.user_service as user_svc
+
+    user_svc.clear_android_update_manifest_cache()
+    monkeypatch.delenv("ANDROID_LATEST_VERSION_CODE", raising=False)
+    monkeypatch.delenv("ANDROID_LATEST_VERSION_NAME", raising=False)
+    monkeypatch.delenv("ANDROID_APK_URL", raising=False)
+    monkeypatch.delenv("ANDROID_APK_SHA256", raising=False)
+    monkeypatch.setenv(
+        "ANDROID_UPDATE_MANIFEST_URL",
+        "https://github.com/elle4a69/assistant-ui/releases/download/android-latest/version.json",
+    )
+
+    admin_client = TestClient(main.app)
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).status_code == 200
+
+    valid_sha = "A" * 64
+    fetch_calls = []
+    now_clock = [1000.0]
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    def _fake_get_ok(url, timeout=0):
+        fetch_calls.append((url, timeout))
+        return _FakeResp(
+            {
+                "versionCode": 107,
+                "versionName": "1.0.7",
+                "apkUrl": "https://github.com/elle4a69/assistant-ui/releases/download/android-latest/assistant-ui-user.apk",
+                "sha256": valid_sha,
+            }
+        )
+
+    monkeypatch.setattr(user_svc.time, "monotonic", lambda: now_clock[0])
+    monkeypatch.setattr(user_svc.requests, "get", _fake_get_ok)
+
+    res1 = admin_client.get("/api/user/app-config")
+    assert res1.status_code == 200
+    body1 = res1.json()
+    assert body1["androidLatestVersionCode"] == 107
+    assert body1["androidLatestVersionName"] == "1.0.7"
+    assert body1["androidApkUrl"] == "https://github.com/elle4a69/assistant-ui/releases/download/android-latest/assistant-ui-user.apk"
+    assert body1["androidApkSha256"] == valid_sha.lower()
+    assert len(fetch_calls) == 1
+    assert fetch_calls[0][1] == 3.0
+
+    # Within 5-minute positive TTL: served from cache without hitting requests.get
+    now_clock[0] += 120.0
+    res2 = admin_client.get("/api/user/app-config")
+    assert res2.status_code == 200
+    assert res2.json()["androidLatestVersionCode"] == 107
+    assert len(fetch_calls) == 1
+
+    # After 5-minute TTL expires and upstream fails: returns None gracefully & negative-caches for 60s
+    now_clock[0] += 200.0
+
+    def _fake_get_fail(url, timeout=0):
+        fetch_calls.append((url, timeout))
+        raise requests_lib.Timeout("timed out")
+
+    monkeypatch.setattr(user_svc.requests, "get", _fake_get_fail)
+    res3 = admin_client.get("/api/user/app-config")
+    assert res3.status_code == 200
+    body3 = res3.json()
+    assert body3["androidLatestVersionCode"] is None
+    assert body3["androidLatestVersionName"] is None
+    assert body3["androidApkUrl"] is None
+    assert body3["androidApkSha256"] is None
+    assert len(fetch_calls) == 2
+
+    # Within 60s negative TTL cooldown: does not re-fetch
+    now_clock[0] += 30.0
+    res4 = admin_client.get("/api/user/app-config")
+    assert res4.status_code == 200
+    assert res4.json()["androidLatestVersionCode"] is None
+    assert len(fetch_calls) == 2
+
+    # After 60s negative TTL expires, invalid manifest (http:// apkUrl, bad sha256, non-int versionCode) returns None
+    now_clock[0] += 40.0
+
+    def _fake_get_invalid(url, timeout=0):
+        fetch_calls.append((url, timeout))
+        return _FakeResp(
+            {
+                "versionCode": -5,
+                "versionName": "1.0.8",
+                "apkUrl": "http://insecure.example.com/app.apk",
+                "sha256": "not-a-sha256",
+            }
+        )
+
+    monkeypatch.setattr(user_svc.requests, "get", _fake_get_invalid)
+    res5 = admin_client.get("/api/user/app-config")
+    assert res5.status_code == 200
+    body5 = res5.json()
+    assert body5["androidLatestVersionCode"] is None
+    assert body5["androidLatestVersionName"] is None
+    assert body5["androidApkUrl"] is None
+    assert body5["androidApkSha256"] is None
+    assert len(fetch_calls) == 3
+
+    # Full env overrides bypass network fetch
+    monkeypatch.setenv("ANDROID_LATEST_VERSION_CODE", "202")
+    monkeypatch.setenv("ANDROID_LATEST_VERSION_NAME", "1.0.102")
+    monkeypatch.setenv("ANDROID_APK_URL", "https://cdn.example.com/assistant-ui-user.apk")
+    monkeypatch.setenv("ANDROID_APK_SHA256", "b" * 64)
+    res6 = admin_client.get("/api/user/app-config")
+    assert res6.status_code == 200
+    body6 = res6.json()
+    assert body6["androidLatestVersionCode"] == 202
+    assert body6["androidLatestVersionName"] == "1.0.102"
+    assert body6["androidApkUrl"] == "https://cdn.example.com/assistant-ui-user.apk"
+    assert body6["androidApkSha256"] == "b" * 64
+    assert len(fetch_calls) == 3
+
+    user_svc.clear_android_update_manifest_cache()

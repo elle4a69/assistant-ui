@@ -19,6 +19,7 @@ try:
     from backend.services.settings_service import build_business_context, get_business_variable_values
     from backend.services.booking_service import build_read_only_calendar_context
     from backend.services.sms_service import build_model_instructions
+    from backend.services.learning_service import _parse_json_object
     from backend.bootcamp import clarification_for_handoff
 except ImportError:
     from core.config import BOOTCAMP_STORE, BOOTCAMP_OPENINGS_FILE, PROMPTS_DIR
@@ -29,6 +30,7 @@ except ImportError:
     from services.settings_service import build_business_context, get_business_variable_values
     from services.booking_service import build_read_only_calendar_context
     from services.sms_service import build_model_instructions
+    from services.learning_service import _parse_json_object
     try:
         from bootcamp import clarification_for_handoff
     except ImportError:

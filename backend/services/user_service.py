@@ -10,17 +10,24 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+import requests
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 try:
     from backend.core.config import (
+        ANDROID_APK_SHA256,
+        ANDROID_APK_URL,
+        ANDROID_LATEST_VERSION_CODE,
+        ANDROID_LATEST_VERSION_NAME,
+        ANDROID_UPDATE_MANIFEST_URL,
         AUTH_PASSWORD,
         AUTH_USERNAME,
         BASE_DIR,
@@ -43,6 +50,11 @@ try:
     from backend.services.media_asset_service import get_quick_reply_image_state
 except ImportError:
     from core.config import (
+        ANDROID_APK_SHA256,
+        ANDROID_APK_URL,
+        ANDROID_LATEST_VERSION_CODE,
+        ANDROID_LATEST_VERSION_NAME,
+        ANDROID_UPDATE_MANIFEST_URL,
         AUTH_PASSWORD,
         AUTH_USERNAME,
         BASE_DIR,
@@ -71,6 +83,18 @@ SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
 CALL_RING_TIMEOUT_SECONDS = 45
 BOOKING_END_ALARM_GRACE_MINUTES = 15
+
+ANDROID_MANIFEST_POSITIVE_TTL_SECONDS = 300.0
+ANDROID_MANIFEST_NEGATIVE_TTL_SECONDS = 60.0
+ANDROID_MANIFEST_FETCH_TIMEOUT_SECONDS = 3.0
+_ANDROID_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+_android_manifest_lock = threading.Lock()
+_android_manifest_cache: Dict[str, Any] = {
+    "url": None,
+    "expires_at": 0.0,
+    "data": None,
+}
 
 DEFAULT_STUN_URLS: List[str] = [
     "stun:stun.l.google.com:19302",
@@ -799,10 +823,153 @@ def get_active_voice_guard_state(
     }
 
 
+def _empty_android_update_metadata() -> Dict[str, Any]:
+    return {
+        "androidLatestVersionCode": None,
+        "androidLatestVersionName": None,
+        "androidApkUrl": None,
+        "androidApkSha256": None,
+    }
+
+
+def clear_android_update_manifest_cache() -> None:
+    """Reset the in-memory Android release manifest cache."""
+    with _android_manifest_lock:
+        _android_manifest_cache["url"] = None
+        _android_manifest_cache["expires_at"] = 0.0
+        _android_manifest_cache["data"] = None
+
+
+def _validate_android_update_metadata(
+    version_code: Any,
+    version_name: Any,
+    apk_url: Any,
+    sha256: Any,
+) -> Optional[Dict[str, Any]]:
+    if isinstance(version_code, bool) or not isinstance(version_code, int) or version_code <= 0:
+        return None
+    if not isinstance(version_name, str) or not version_name.strip():
+        return None
+    if not isinstance(apk_url, str):
+        return None
+    cleaned_url = apk_url.strip()
+    if not cleaned_url.startswith("https://") or any(ch.isspace() for ch in cleaned_url):
+        return None
+    parsed_url = urlparse(cleaned_url)
+    if not parsed_url.netloc:
+        return None
+    if not isinstance(sha256, str) or not _ANDROID_SHA256_RE.fullmatch(sha256.strip()):
+        return None
+    return {
+        "androidLatestVersionCode": version_code,
+        "androidLatestVersionName": version_name.strip(),
+        "androidApkUrl": cleaned_url,
+        "androidApkSha256": sha256.strip().lower(),
+    }
+
+
+def _read_android_env_override(name: str, default_val: str) -> str:
+    raw = os.getenv(name)
+    if raw is not None:
+        return raw.strip()
+    return str(default_val or "").strip()
+
+
+def get_android_update_metadata() -> Dict[str, Any]:
+    """Fetch, validate, and cache Android APK update metadata with env overrides."""
+    env_vc_raw = _read_android_env_override("ANDROID_LATEST_VERSION_CODE", ANDROID_LATEST_VERSION_CODE)
+    env_vn = _read_android_env_override("ANDROID_LATEST_VERSION_NAME", ANDROID_LATEST_VERSION_NAME)
+    env_url = _read_android_env_override("ANDROID_APK_URL", ANDROID_APK_URL)
+    env_sha = _read_android_env_override("ANDROID_APK_SHA256", ANDROID_APK_SHA256)
+
+    has_any_override = any([env_vc_raw, env_vn, env_url, env_sha])
+    has_all_overrides = all([env_vc_raw, env_vn, env_url, env_sha])
+
+    if has_all_overrides:
+        try:
+            parsed_vc = int(env_vc_raw)
+        except ValueError:
+            logger.warning("Invalid ANDROID_LATEST_VERSION_CODE override: %r", env_vc_raw)
+            return _empty_android_update_metadata()
+        validated = _validate_android_update_metadata(parsed_vc, env_vn, env_url, env_sha)
+        if validated is None:
+            logger.warning("Invalid Android update env override values; returning None metadata.")
+            return _empty_android_update_metadata()
+        return validated
+
+    manifest_url = _read_android_env_override("ANDROID_UPDATE_MANIFEST_URL", ANDROID_UPDATE_MANIFEST_URL)
+    if not manifest_url or not manifest_url.startswith(("https://", "http://")):
+        if manifest_url:
+            logger.warning("Invalid ANDROID_UPDATE_MANIFEST_URL: %s", manifest_url)
+        return _empty_android_update_metadata()
+
+    with _android_manifest_lock:
+        now = time.monotonic()
+        if (
+            _android_manifest_cache["url"] == manifest_url
+            and now < float(_android_manifest_cache["expires_at"])
+        ):
+            cached = _android_manifest_cache["data"]
+            base = dict(cached) if cached is not None else _empty_android_update_metadata()
+        else:
+            try:
+                resp = requests.get(manifest_url, timeout=ANDROID_MANIFEST_FETCH_TIMEOUT_SECONDS)
+                resp.raise_for_status()
+                payload = resp.json()
+                if not isinstance(payload, dict):
+                    raise ValueError("manifest JSON root is not an object")
+                validated = _validate_android_update_metadata(
+                    payload.get("versionCode"),
+                    payload.get("versionName"),
+                    payload.get("apkUrl"),
+                    payload.get("sha256"),
+                )
+                if validated is None:
+                    raise ValueError("manifest JSON failed schema/field validation")
+                _android_manifest_cache["url"] = manifest_url
+                _android_manifest_cache["expires_at"] = (
+                    time.monotonic() + ANDROID_MANIFEST_POSITIVE_TTL_SECONDS
+                )
+                _android_manifest_cache["data"] = validated
+                base = dict(validated)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch/validate Android update manifest from %s: %s",
+                    manifest_url,
+                    exc,
+                )
+                _android_manifest_cache["url"] = manifest_url
+                _android_manifest_cache["expires_at"] = (
+                    time.monotonic() + ANDROID_MANIFEST_NEGATIVE_TTL_SECONDS
+                )
+                _android_manifest_cache["data"] = None
+                base = _empty_android_update_metadata()
+
+    if has_any_override:
+        merged_vc: Any = base["androidLatestVersionCode"]
+        if env_vc_raw:
+            try:
+                merged_vc = int(env_vc_raw)
+            except ValueError:
+                logger.warning("Invalid ANDROID_LATEST_VERSION_CODE override: %r", env_vc_raw)
+                return _empty_android_update_metadata()
+        merged_vn = env_vn or base["androidLatestVersionName"]
+        merged_url = env_url or base["androidApkUrl"]
+        merged_sha = env_sha or base["androidApkSha256"]
+        validated = _validate_android_update_metadata(merged_vc, merged_vn, merged_url, merged_sha)
+        if validated is None:
+            logger.warning("Invalid merged Android update metadata; returning None.")
+            return _empty_android_update_metadata()
+        return validated
+
+    return base
+
+
 def build_user_app_config_response(db: Optional[Session] = None) -> Dict[str, Any]:
     """Return runtime bootstrap configuration for the install-once Android shell and WebView."""
     cfg = load_user_app_config()
     voice_guard = get_active_voice_guard_state(db=db)
+    android_update = get_android_update_metadata()
     return {
         "configVersion": cfg["configVersion"],
         "frontendBuildId": compute_frontend_build_id(),
@@ -825,6 +992,10 @@ def build_user_app_config_response(db: Optional[Session] = None) -> Dict[str, An
         "voiceGuardActive": voice_guard["voiceGuardActive"],
         "voiceGuardUntil": voice_guard["voiceGuardUntil"],
         "defaultStartPath": "/bookings",
+        "androidLatestVersionCode": android_update["androidLatestVersionCode"],
+        "androidLatestVersionName": android_update["androidLatestVersionName"],
+        "androidApkUrl": android_update["androidApkUrl"],
+        "androidApkSha256": android_update["androidApkSha256"],
     }
 
 
@@ -1173,6 +1344,8 @@ __all__ = [
     "save_voice_trigger_settings",
     "build_webrtc_ice_servers",
     "compute_frontend_build_id",
+    "clear_android_update_manifest_cache",
+    "get_android_update_metadata",
     "build_user_app_config_response",
     "publish_user_event",
     "prune_old_user_events",

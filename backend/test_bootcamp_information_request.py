@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import main
 from bootcamp import BootcampStore, DEFAULT_STYLE_PROFILE
 from main import BootcampInformationRequestInput, respond_to_bootcamp_information_request
@@ -65,3 +67,34 @@ def test_bootcamp_information_request_cannot_be_submitted_twice(monkeypatch, tmp
         assert exc.status_code == 409
     else:
         raise AssertionError("Expected a resolved request to be rejected")
+
+
+def test_generate_bootcamp_information_resolution_parses_json_response(monkeypatch):
+    captured = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            output_text=(
+                '```json\n'
+                '{"customer_reply": "Yes, couples are welcome.", '
+                '"knowledge_summary": "Couples are welcome for the couples service."}\n'
+                '```'
+            )
+        )
+
+    fake_client = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
+    monkeypatch.setattr(main.bootcamp_service, "openai_client", fake_client)
+
+    result = main.bootcamp_service.generate_bootcamp_information_resolution(
+        history=[{"role": "persona", "text": "Do you offer a couples service?"}],
+        style_profile=DEFAULT_STYLE_PROFILE,
+        supplied_information="Yes, couples are welcome.",
+    )
+
+    assert result == {
+        "customer_reply": "Yes, couples are welcome.",
+        "knowledge_summary": "Couples are welcome for the couples service.",
+    }
+    assert captured["store"] is False
+    assert "Do you offer a couples service?" in captured["input"][-1]["content"]

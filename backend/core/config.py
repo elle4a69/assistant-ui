@@ -165,5 +165,14 @@ AGENT_CONSOLE_CODING_SUBMISSION_RESERVED_SECONDS = 7
 
 BOOKING_REMINDER_LOCK = threading.Lock()
 
+ANDROID_UPDATE_MANIFEST_URL = os.getenv(
+    "ANDROID_UPDATE_MANIFEST_URL",
+    "https://github.com/elle4a69/assistant-ui/releases/download/android-latest/version.json",
+).strip()
+ANDROID_LATEST_VERSION_CODE = os.getenv("ANDROID_LATEST_VERSION_CODE", "").strip()
+ANDROID_LATEST_VERSION_NAME = os.getenv("ANDROID_LATEST_VERSION_NAME", "").strip()
+ANDROID_APK_URL = os.getenv("ANDROID_APK_URL", "").strip()
+ANDROID_APK_SHA256 = os.getenv("ANDROID_APK_SHA256", "").strip()
+
 PORT = int(os.getenv("PORT", 8025))
 port = PORT

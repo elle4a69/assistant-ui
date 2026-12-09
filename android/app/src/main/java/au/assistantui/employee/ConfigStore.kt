@@ -183,6 +183,55 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
             prefs.edit().putBoolean(KEY_FIRST_READINESS_SHOWN, value).apply()
         }
 
+    var androidLatestVersionCode: Int
+        get() = prefs.getInt(KEY_ANDROID_LATEST_VERSION_CODE, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_ANDROID_LATEST_VERSION_CODE, value.coerceAtLeast(0)).apply()
+        }
+
+    var androidLatestVersionName: String
+        get() = prefs.getString(KEY_ANDROID_LATEST_VERSION_NAME, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_ANDROID_LATEST_VERSION_NAME, value.trim()).apply()
+        }
+
+    var androidApkUrl: String
+        get() = prefs.getString(KEY_ANDROID_APK_URL, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_ANDROID_APK_URL, value.trim()).apply()
+        }
+
+    var androidApkSha256: String
+        get() = prefs.getString(KEY_ANDROID_APK_SHA256, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_ANDROID_APK_SHA256, value.trim().lowercase()).apply()
+        }
+
+    var lastNotifiedUpdateVersionCode: Int
+        get() = prefs.getInt(KEY_LAST_NOTIFIED_UPDATE_VERSION_CODE, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_LAST_NOTIFIED_UPDATE_VERSION_CODE, value.coerceAtLeast(0)).apply()
+        }
+
+    fun getAvailableAppUpdate(installedVersionCode: Long): AppUpdateInfo? {
+        val code = androidLatestVersionCode
+        val name = androidLatestVersionName
+        val url = androidApkUrl
+        val sha = androidApkSha256
+        if (code <= 0 || name.isBlank() || url.isBlank() || sha.isBlank()) return null
+        val candidate = AppUpdateInfo(
+            versionCode = code,
+            versionName = name,
+            apkUrl = url,
+            sha256 = sha
+        )
+        return if (AppUpdatePolicy.isUpdateAvailable(installedVersionCode, candidate)) {
+            candidate
+        } else {
+            null
+        }
+    }
+
     var activeAlertEnvelope: DeclarativeAlertEnvelope?
         get() {
             val raw = prefs.getString(KEY_ACTIVE_ALERT_JSON, null) ?: return null
@@ -282,53 +331,61 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
      */
     fun syncFromAppConfigJson(json: JSONObject): AppConfigSyncResult {
         val previousBuild = frontendBuildId
-        val nextBuild = json.optString("frontendBuildId").trim()
+        val nextBuild = if (json.has("frontendBuildId") && !json.isNull("frontendBuildId")) {
+            json.optString("frontendBuildId").trim()
+        } else {
+            ""
+        }
 
-        if (json.has("arrivalTriggerSmsNumbers")) {
+        if (json.has("arrivalTriggerSmsNumbers") && !json.isNull("arrivalTriggerSmsNumbers")) {
             val numsArr = json.optJSONArray("arrivalTriggerSmsNumbers")
             val nextNumbers = mutableSetOf<String>()
             if (numsArr != null) {
                 for (i in 0 until numsArr.length()) {
-                    val v = numsArr.optString(i).trim()
-                    if (v.isNotEmpty()) nextNumbers.add(v)
+                    if (!numsArr.isNull(i)) {
+                        val v = numsArr.optString(i).trim()
+                        if (v.isNotEmpty()) nextNumbers.add(v)
+                    }
                 }
             }
             arrivalTriggerSmsNumbers = nextNumbers
         }
 
-        if (json.has("arrivalTriggerSmsKeywords")) {
+        if (json.has("arrivalTriggerSmsKeywords") && !json.isNull("arrivalTriggerSmsKeywords")) {
             val kwArr = json.optJSONArray("arrivalTriggerSmsKeywords")
             val nextKeywords = mutableListOf<String>()
             if (kwArr != null) {
                 for (i in 0 until kwArr.length()) {
-                    val v = kwArr.optString(i).trim()
-                    if (v.isNotEmpty()) nextKeywords.add(v)
+                    if (!kwArr.isNull(i)) {
+                        val v = kwArr.optString(i).trim()
+                        if (v.isNotEmpty()) nextKeywords.add(v)
+                    }
                 }
             }
             arrivalTriggerSmsKeywords = nextKeywords
         }
 
-        if (json.has("newBookingChimeCount")) {
+        if (json.has("newBookingChimeCount") && !json.isNull("newBookingChimeCount")) {
             newBookingChimeCount = json.optInt("newBookingChimeCount", 2).coerceIn(1, 10)
         }
 
-        if (json.has("voiceCallEnabled")) {
+        if (json.has("voiceCallEnabled") && !json.isNull("voiceCallEnabled")) {
             voiceCallEnabled = json.optBoolean("voiceCallEnabled", true)
         }
 
-        if (json.has("voiceTriggerEnabled")) {
+        if (json.has("voiceTriggerEnabled") && !json.isNull("voiceTriggerEnabled")) {
             voiceTriggerEnabled = json.optBoolean("voiceTriggerEnabled", false)
         }
 
-        if (json.has("voiceTriggerPhrase")) {
+        if (json.has("voiceTriggerPhrase") && !json.isNull("voiceTriggerPhrase")) {
             voiceTriggerPhrase = json.optString("voiceTriggerPhrase")
         }
 
-        if (json.has("voiceTriggerMessage1")) {
+        if (json.has("voiceTriggerMessage1") && !json.isNull("voiceTriggerMessage1")) {
             voiceTriggerMessage1 = json.optString("voiceTriggerMessage1")
         }
 
-        if (json.has("voiceTriggerMessage2")) {
+        if (json.has("voiceTriggerMessage2") && !json.isNull("voiceTriggerMessage2")) {
             voiceTriggerMessage2 = json.optString("voiceTriggerMessage2")
         }
 
@@ -336,6 +393,38 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
             setVoiceGuardUntilIso(json.optString("voiceGuardUntil"))
         } else {
             voiceGuardUntilMs = 0L
+        }
+
+        if (json.has("androidLatestVersionCode")) {
+            androidLatestVersionCode = if (!json.isNull("androidLatestVersionCode")) {
+                json.optInt("androidLatestVersionCode", 0).coerceAtLeast(0)
+            } else {
+                0
+            }
+        }
+
+        if (json.has("androidLatestVersionName")) {
+            androidLatestVersionName = if (!json.isNull("androidLatestVersionName")) {
+                json.optString("androidLatestVersionName").trim()
+            } else {
+                ""
+            }
+        }
+
+        if (json.has("androidApkUrl")) {
+            androidApkUrl = if (!json.isNull("androidApkUrl")) {
+                json.optString("androidApkUrl").trim()
+            } else {
+                ""
+            }
+        }
+
+        if (json.has("androidApkSha256")) {
+            androidApkSha256 = if (!json.isNull("androidApkSha256")) {
+                json.optString("androidApkSha256").trim().lowercase()
+            } else {
+                ""
+            }
         }
 
         if (nextBuild.isNotEmpty()) {
@@ -377,6 +466,11 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
         private const val KEY_ACTIVE_ALERT_JSON = "active_alert_json"
         private const val KEY_PRE_OVERRIDE_ALARM_VOLUME = "pre_override_alarm_volume"
         private const val KEY_PENDING_ACKS_JSON = "pending_acks_json"
+        private const val KEY_ANDROID_LATEST_VERSION_CODE = "android_latest_version_code"
+        private const val KEY_ANDROID_LATEST_VERSION_NAME = "android_latest_version_name"
+        private const val KEY_ANDROID_APK_URL = "android_apk_url"
+        private const val KEY_ANDROID_APK_SHA256 = "android_apk_sha256"
+        private const val KEY_LAST_NOTIFIED_UPDATE_VERSION_CODE = "last_notified_update_version_code"
 
         const val DEFAULT_VOICE_TRIGGER_PHRASE = "emergency"
         const val DEFAULT_VOICE_TRIGGER_MESSAGE_1 =

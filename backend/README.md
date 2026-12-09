@@ -26,6 +26,7 @@ The `backend/` package implements the FastAPI composition root, SQLite persisten
   - `ANDROID_GATEWAY_TOKEN` (optional Bearer authorization token for relay doorbell wake-up and heartbeat pings to `sms-gateway-hub`).
   - `MOBILEMESSAGE_USERNAME`, `MOBILEMESSAGE_PASSWORD`, `MOBILEMESSAGE_SENDER` (optional MobileMessage Australia credentials).
   - `WEBRTC_TURN_URLS` (or `WEBRTC_TURN_URL`), `WEBRTC_TURN_USERNAME`, `WEBRTC_TURN_PASSWORD`, `WEBRTC_FORCE_RELAY` (optional TURN relay configuration for carrier CGNAT traversal).
+  - `ANDROID_UPDATE_MANIFEST_URL` (default `https://github.com/elle4a69/assistant-ui/releases/download/android-latest/version.json`) and optional overrides `ANDROID_LATEST_VERSION_CODE`, `ANDROID_LATEST_VERSION_NAME`, `ANDROID_APK_URL`, `ANDROID_APK_SHA256` for Android self-update metadata returned by `GET /api/user/app-config`.
   - `OPENAI_API_KEY`, `CALENDAR_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON`.
 - **Persisted Configuration Files & Static Artifacts** (`DATA_DIR` on `/data/data` Fly volume or local `backend/data/`): `mobilemessage.json`, `user_app_config.json` (auto-migrated from `employee_app_config.json`), `arrival_link_secret.key`, `working_hours.json`, `availability_config.json`, `booking_reminders_sent.json`, `provider_avatar.json` + `static/provider_avatar.{jpg,png,webp}`, `parking_image.json` + `static/parking_image.{jpg,png,webp}`, and optional `static/assistant-ui-user.apk` served by `GET /user.apk` and `GET /static/user.apk` (with temporary `/employee.apk` and `/static/employee.apk` aliases).
 

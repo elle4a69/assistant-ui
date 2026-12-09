@@ -22,6 +22,7 @@ import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -519,6 +520,7 @@ class UserEventForegroundService : Service() {
                 if (rawBody.isBlank()) return false
                 val json = JSONObject(rawBody)
                 val syncResult = configStore.syncFromAppConfigJson(json)
+                maybeNotifyAppUpdate()
                 mainHandler.post {
                     if (running.get()) {
                         applyVoiceGuardStateOnMainThread()
@@ -618,6 +620,73 @@ class UserEventForegroundService : Service() {
             .build()
     }
 
+    private fun maybeNotifyAppUpdate() {
+        val installedVersionCode = try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            PackageInfoCompat.getLongVersionCode(pkgInfo)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to read installed package versionCode", t)
+            return
+        }
+
+        val info = configStore.getAvailableAppUpdate(installedVersionCode) ?: return
+        if (info.versionCode <= configStore.lastNotifiedUpdateVersionCode) {
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        ensureUpdateNotificationChannel()
+
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_TRIGGER_APP_UPDATE, true)
+        }
+        val pendingLaunch = PendingIntent.getActivity(
+            this,
+            UPDATE_PENDING_INTENT_REQUEST_CODE,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("App Update Available (v${info.versionName})")
+            .setContentText("Tap to download and install the Assistant User update.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingLaunch)
+            .build()
+
+        notificationManager.notify(UPDATE_NOTIFICATION_ID, notification)
+        configStore.lastNotifiedUpdateVersionCode = info.versionCode
+    }
+
+    private fun ensureUpdateNotificationChannel() {
+        val channel = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "App Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Notifies when a new Assistant User APK update is available"
+            setSound(null, null)
+            enableVibration(false)
+        }
+        notificationManager.createNotificationChannel(channel)
+    }
+
     private fun ensureMonitorNotificationChannel() {
         val channel = NotificationChannel(
             FGS_CHANNEL_ID,
@@ -637,6 +706,9 @@ class UserEventForegroundService : Service() {
 
         const val FGS_CHANNEL_ID = "employee_live_monitor_v1"
         const val FGS_NOTIFICATION_ID = 4100
+        const val UPDATE_CHANNEL_ID = "app_updates_v1"
+        const val UPDATE_NOTIFICATION_ID = 4300
+        private const val UPDATE_PENDING_INTENT_REQUEST_CODE = 6102
         private const val VOICE_ALERT_ARMED_TEXT = "Voice Alert ARMED"
         private const val VOICE_ALERT_PAUSED_TEXT = "Voice Alert PAUSED — tap to open app & arm"
 

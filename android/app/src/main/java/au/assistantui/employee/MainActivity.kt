@@ -12,9 +12,11 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
@@ -42,13 +44,17 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,6 +67,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var offlineBanner: LinearLayout
     private lateinit var offlineBannerText: TextView
+    private lateinit var updateBanner: LinearLayout
+    private lateinit var updateBannerText: TextView
+    private lateinit var updateBannerErrorText: TextView
+    private lateinit var updateBannerButton: Button
 
     private lateinit var serverUrlInput: EditText
     private lateinit var usernameInput: EditText
@@ -71,6 +81,8 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val updateInProgress = AtomicBoolean(false)
 
     private val authHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -79,14 +91,36 @@ class MainActivity : AppCompatActivity() {
         .followRedirects(false)
         .build()
 
+    private val updateDownloadClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     private var pendingWebRtcMicRequest: PermissionRequest? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDeepLinkPath: String? = null
+    private var pendingUpdateAfterInstallPermission: AppUpdateInfo? = null
 
     private val generalPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         readinessSheet.refreshIfShowing()
+    }
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = pendingUpdateAfterInstallPermission
+        pendingUpdateAfterInstallPermission = null
+        if (pending != null) {
+            if (packageManager.canRequestPackageInstalls()) {
+                downloadAndInstallUpdate(pending)
+            } else {
+                showUpdateError(pending, "Allow 'Install unknown apps' to install this update.")
+            }
+        }
     }
 
     private val webRtcMicPermissionLauncher = registerForActivityResult(
@@ -165,6 +199,7 @@ class MainActivity : AppCompatActivity() {
                     val eventType = intent.getStringExtra(UserEventForegroundService.EXTRA_EVENT_TYPE)
                         .orEmpty()
                     readinessSheet.refreshIfShowing()
+                    refreshUpdateBanner()
                     if (eventType.isNotEmpty() && webContainer.visibility == View.VISIBLE) {
                         val safeEvent = JSONObject.quote(eventType)
                         webView.evaluateJavascript(
@@ -186,7 +221,8 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             configStore = configStore,
             onRequestPermission = { perm -> generalPermissionLauncher.launch(perm) },
-            onSwitchServerOrLogout = { executeLogoutAndShowSetup("Signed out.") }
+            onSwitchServerOrLogout = { executeLogoutAndShowSetup("Signed out.") },
+            onTriggerAppUpdate = { startAppUpdateFlow() }
         )
 
         buildUiHierarchy()
@@ -205,6 +241,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         readinessSheet.refreshIfShowing()
+        refreshUpdateBanner()
         try {
             CookieManager.getInstance().flush()
         } catch (_: Exception) {
@@ -251,12 +288,20 @@ class MainActivity : AppCompatActivity() {
         val deepLink = incoming?.getStringExtra(EXTRA_DEEP_LINK_PATH)
             ?.trim()
             ?.takeIf { it.startsWith("/") }
+        val triggerAppUpdate = incoming?.getBooleanExtra(EXTRA_TRIGGER_APP_UPDATE, false) == true
+        if (triggerAppUpdate) {
+            incoming?.removeExtra(EXTRA_TRIGGER_APP_UPDATE)
+        }
 
         if (configStore.hasAuthenticatedSession()) {
             syncConfigStoreCookieIntoWebView(configStore.serverOrigin, configStore.sessionCookieValue)
             showWebWorkspace()
             startMonitorSafely()
             loadUserPath(deepLink ?: if (isInitialCreate) "/bookings" else null)
+            refreshUpdateBanner()
+            if (triggerAppUpdate) {
+                startAppUpdateFlow()
+            }
         } else {
             pendingDeepLinkPath = deepLink
             showSetupView(null)
@@ -608,8 +653,76 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        frame.addView(
+        val contentColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        updateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(Color.parseColor("#0F766E"))
+        }
+
+        val updateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        updateBannerText = TextView(this).apply {
+            text = "Update available"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { rightMargin = dp(10) }
+        }
+        updateRow.addView(updateBannerText)
+
+        updateBannerButton = Button(this).apply {
+            text = "Update"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.WHITE)
+            }
+            setOnClickListener { startAppUpdateFlow() }
+        }
+        updateRow.addView(updateBannerButton)
+        updateBanner.addView(updateRow)
+
+        updateBannerErrorText = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#FECACA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(4), 0, 0)
+        }
+        updateBanner.addView(updateBannerErrorText)
+
+        contentColumn.addView(
+            updateBanner,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        contentColumn.addView(
             webView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        frame.addView(
+            contentColumn,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -891,8 +1004,9 @@ class MainActivity : AppCompatActivity() {
                     val raw = resp.body?.string().orEmpty()
                     if (raw.isBlank()) return@execute
                     val sync = configStore.syncFromAppConfigJson(JSONObject(raw))
-                    if (sync.frontendBuildChanged) {
-                        mainHandler.post {
+                    mainHandler.post {
+                        refreshUpdateBanner()
+                        if (sync.frontendBuildChanged) {
                             webView.clearCache(true)
                             webView.reload()
                         }
@@ -1030,6 +1144,212 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun getInstalledVersionCode(): Long {
+        return try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            PackageInfoCompat.getLongVersionCode(pkgInfo)
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun refreshUpdateBanner() {
+        if (!::updateBanner.isInitialized) return
+        if (updateInProgress.get()) return
+        val installedCode = getInstalledVersionCode()
+        val info = if (installedCode > 0L) {
+            configStore.getAvailableAppUpdate(installedCode)
+        } else {
+            null
+        }
+        if (info == null) {
+            updateBanner.visibility = View.GONE
+            updateBannerErrorText.visibility = View.GONE
+            return
+        }
+        updateBannerText.text = "Update v${info.versionName} available"
+        updateBannerButton.text = "Update"
+        updateBannerButton.isEnabled = true
+        updateBannerErrorText.visibility = View.GONE
+        updateBanner.visibility = View.VISIBLE
+    }
+
+    private fun startAppUpdateFlow() {
+        val installedCode = getInstalledVersionCode()
+        val info = if (installedCode > 0L) {
+            configStore.getAvailableAppUpdate(installedCode)
+        } else {
+            null
+        }
+        if (info == null) {
+            refreshUpdateBanner()
+            return
+        }
+        if (updateInProgress.get()) {
+            return
+        }
+
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingUpdateAfterInstallPermission = info
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                unknownSourcesLauncher.launch(intent)
+            } catch (_: ActivityNotFoundException) {
+                pendingUpdateAfterInstallPermission = null
+                showUpdateError(info, "Unable to open 'Install unknown apps' settings.")
+            }
+            return
+        }
+
+        downloadAndInstallUpdate(info)
+    }
+
+    private fun downloadAndInstallUpdate(info: AppUpdateInfo) {
+        if (!updateInProgress.compareAndSet(false, true)) return
+
+        mainHandler.post {
+            updateBanner.visibility = View.VISIBLE
+            updateBannerText.text = "Downloading... 0%"
+            updateBannerButton.text = "Downloading..."
+            updateBannerButton.isEnabled = false
+            updateBannerErrorText.visibility = View.GONE
+        }
+
+        updateExecutor.execute {
+            val updatesDir = File(cacheDir, "updates")
+            val tmpFile = File(updatesDir, "assistant-ui-user.apk.tmp")
+            val apkFile = File(updatesDir, "assistant-ui-user.apk")
+
+            try {
+                if (!AppUpdatePolicy.isValidApkUrl(info.apkUrl) || !AppUpdatePolicy.isValidSha256(info.sha256)) {
+                    throw SecurityException("Invalid update URL or SHA-256 metadata.")
+                }
+
+                updatesDir.mkdirs()
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+
+                val req = Request.Builder()
+                    .url(info.apkUrl)
+                    .get()
+                    .build()
+
+                updateDownloadClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                    val finalUrl = resp.request.url.toString()
+                    if (!AppUpdatePolicy.isValidApkUrl(finalUrl)) {
+                        throw SecurityException("Redirected to untrusted host.")
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty response body.")
+                    val totalBytes = body.contentLength()
+                    var downloadedBytes = 0L
+                    var lastReportedPct = -1
+                    var lastProgressPostMs = 0L
+
+                    body.byteStream().use { input ->
+                        tmpFile.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+
+                                val nowMs = System.currentTimeMillis()
+                                if (totalBytes > 0L) {
+                                    val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    if (pct != lastReportedPct && (pct == 100 || nowMs - lastProgressPostMs >= 200L)) {
+                                        lastReportedPct = pct
+                                        lastProgressPostMs = nowMs
+                                        mainHandler.post {
+                                            updateBannerText.text = "Downloading... $pct%"
+                                        }
+                                    }
+                                } else if (nowMs - lastProgressPostMs >= 250L) {
+                                    lastProgressPostMs = nowMs
+                                    val kb = downloadedBytes / 1024L
+                                    mainHandler.post {
+                                        updateBannerText.text = "Downloading... ${kb} KB"
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                }
+
+                val actualSha256 = AppUpdatePolicy.sha256Hex(tmpFile)
+                if (!actualSha256.equals(info.sha256, ignoreCase = true)) {
+                    tmpFile.delete()
+                    throw SecurityException("APK SHA-256 verification failed.")
+                }
+
+                if (apkFile.exists()) {
+                    apkFile.delete()
+                }
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    tmpFile.delete()
+                }
+
+                mainHandler.post {
+                    updateInProgress.set(false)
+                    refreshUpdateBanner()
+                    launchApkInstaller(apkFile)
+                }
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                Log.e(TAG, "App update download/verify failed", t)
+                mainHandler.post {
+                    updateInProgress.set(false)
+                    showUpdateError(info, t.message ?: "Download failed.")
+                }
+            }
+        }
+    }
+
+    private fun showUpdateError(info: AppUpdateInfo, message: String) {
+        updateBanner.visibility = View.VISIBLE
+        updateBannerText.text = "Update v${info.versionName} available"
+        updateBannerButton.text = "Retry"
+        updateBannerButton.isEnabled = true
+        updateBannerErrorText.text = "Update failed: $message"
+        updateBannerErrorText.visibility = View.VISIBLE
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to launch APK installer", t)
+            val installedCode = getInstalledVersionCode()
+            val info = if (installedCode > 0L) configStore.getAvailableAppUpdate(installedCode) else null
+            if (info != null) {
+                showUpdateError(info, "Unable to open package installer.")
+            }
+        }
+    }
+
     private fun parseErrorDetail(rawBody: String): String? {
         if (rawBody.isBlank()) return null
         return try {
@@ -1052,6 +1372,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MainActivity"
         const val EXTRA_DEEP_LINK_PATH = "extra_deep_link_path"
         const val EXTRA_ACK_ENVELOPE_JSON = "extra_ack_envelope_json"
+        const val EXTRA_TRIGGER_APP_UPDATE = "extra_trigger_app_update"
 
         fun extractSessionCookieValueFromSetCookieHeaders(headers: List<String>): String {
             val prefix = "${ConfigStore.AUTH_COOKIE_NAME}="

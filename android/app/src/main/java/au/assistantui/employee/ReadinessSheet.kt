@@ -23,13 +23,15 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import com.google.android.material.bottomsheet.BottomSheetDialog
 
 class ReadinessSheet(
     private val activity: AppCompatActivity,
     private val configStore: ConfigStore,
     private val onRequestPermission: (String) -> Unit,
-    private val onSwitchServerOrLogout: () -> Unit
+    private val onSwitchServerOrLogout: () -> Unit,
+    private val onTriggerAppUpdate: () -> Unit = {}
 ) {
     private var dialog: BottomSheetDialog? = null
     private var contentContainer: LinearLayout? = null
@@ -84,6 +86,40 @@ class ReadinessSheet(
             setPadding(0, dp(4), 0, dp(16))
         }
         root.addView(sub)
+
+        val installedVersionCode = try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                activity.packageManager.getPackageInfo(
+                    activity.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                activity.packageManager.getPackageInfo(activity.packageName, 0)
+            }
+            PackageInfoCompat.getLongVersionCode(pkgInfo)
+        } catch (_: Throwable) {
+            0L
+        }
+        val availableUpdate = if (installedVersionCode > 0L) {
+            configStore.getAvailableAppUpdate(installedVersionCode)
+        } else {
+            null
+        }
+        if (availableUpdate != null) {
+            root.addView(
+                buildGateCard(
+                    title = "App Update Available (v${availableUpdate.versionName})",
+                    ready = false,
+                    detail = "A new Assistant User APK (v${availableUpdate.versionName}) is available. Tap below to download and install.",
+                    buttonLabel = "Update Now",
+                    onAction = {
+                        dismiss()
+                        onTriggerAppUpdate()
+                    }
+                )
+            )
+        }
 
         val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val pm = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
