@@ -699,3 +699,38 @@ def test_operations_console_rate_limit_error_surfaces_specific_message(monkeypat
     assert "RateLimitError" in captured["message"]
     assert "rate limit" in captured["message"].lower()
     assert "quota" in captured["message"].lower()
+
+
+def test_agent_model_step_uses_8000_max_completion_tokens(monkeypatch):
+    parse_calls = []
+    expected_step = ops.AgentStep(
+        thought="Task is complete.",
+        status_note="Done",
+        action="complete",
+        arguments_json=json.dumps({"summary": "Completed"}),
+    )
+
+    class FakeCompletions:
+        def parse(self, **kwargs):
+            parse_calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(parsed=expected_step))]
+            )
+
+    class FakeClient:
+        def __init__(self):
+            self.beta = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
+        def with_options(self, **_kwargs):
+            return self
+
+    monkeypatch.setattr(ops, "_ai_client", lambda: FakeClient())
+    messages = [{"role": "user", "content": "Inspect status"}]
+    result = ops._agent_model_step(messages, timeout_seconds=15)
+
+    assert result is expected_step
+    assert len(parse_calls) == 1
+    assert parse_calls[0]["max_completion_tokens"] == 8000
+    assert parse_calls[0]["messages"] == messages
+    assert parse_calls[0]["response_format"] is ops.AgentStep
+
