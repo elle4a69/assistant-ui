@@ -1725,6 +1725,19 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/bulk-sms/audience-preview",
+    "name": "preview_bulk_sms_audience",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "preview_bulk_sms_audience",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/bulk-sms/opt-outs",
     "name": "get_bulk_sms_opt_outs",
     "route_type": "APIRoute",

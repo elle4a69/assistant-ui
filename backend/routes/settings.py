@@ -69,6 +69,7 @@ try:
         load_first_contact_autoresponders,
         save_first_contact_autoresponders,
         render_message_export_csv,
+        extract_filtered_bulk_recipients,
         load_public_webpage_enabled,
         save_public_webpage_enabled,
     )
@@ -150,6 +151,7 @@ except ImportError:
         load_first_contact_autoresponders,
         save_first_contact_autoresponders,
         render_message_export_csv,
+        extract_filtered_bulk_recipients,
         load_public_webpage_enabled,
         save_public_webpage_enabled,
     )
@@ -315,6 +317,35 @@ def cancel_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_d
 @router.post("/api/settings/bulk-sms/campaigns/{campaign_id}/retry-failed")
 def retry_failed_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_db)):
     return retry_failed_bulk_sms_campaign(db, campaign_id)
+
+
+@router.get("/api/settings/bulk-sms/audience-preview")
+def preview_bulk_sms_audience(
+    startDate: Optional[str] = Query(default=None),
+    endDate: Optional[str] = Query(default=None),
+    includeKeywords: Optional[str] = Query(default=None),
+    excludeKeywords: Optional[str] = Query(default=None),
+    sortOrder: Literal["asc", "desc"] = Query(default="desc"),
+    smsAccountKey: Literal["primary", "secondary"] = Query(default="primary"),
+    db: Session = Depends(get_db),
+):
+    try:
+        return extract_filtered_bulk_recipients(
+            db,
+            start_date=startDate,
+            end_date=endDate,
+            include_keywords=includeKeywords,
+            exclude_keywords=excludeKeywords,
+            sort_order=sortOrder,
+            sms_account_key=smsAccountKey,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Bulk SMS audience preview failed")
+        raise HTTPException(
+            status_code=500, detail="Bulk SMS audience preview could not be generated."
+        ) from exc
 
 
 @router.get("/api/settings/bulk-sms/opt-outs")
@@ -668,9 +699,25 @@ def save_first_contact_autoresponder(
 
 
 @router.get("/api/settings/messages/export.csv")
-def export_messages_csv(db: Session = Depends(get_db)):
+def export_messages_csv(
+    startDate: Optional[str] = Query(default=None),
+    endDate: Optional[str] = Query(default=None),
+    includeKeywords: Optional[str] = Query(default=None),
+    excludeKeywords: Optional[str] = Query(default=None),
+    sortOrder: Literal["asc", "desc"] = Query(default="asc"),
+    db: Session = Depends(get_db),
+):
     try:
-        content = render_message_export_csv(db)
+        content = render_message_export_csv(
+            db,
+            start_date=startDate,
+            end_date=endDate,
+            include_keywords=includeKeywords,
+            exclude_keywords=excludeKeywords,
+            sort_order=sortOrder,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Message CSV export failed")
         raise HTTPException(status_code=500, detail="Message export could not be generated.") from exc
@@ -1162,6 +1209,7 @@ __all__ = [
     "cancel_bulk_sms_campaign_route",
     "retry_failed_bulk_sms_campaign_route",
     "get_bulk_sms_opt_outs",
+    "preview_bulk_sms_audience",
     "add_bulk_sms_opt_out",
     "delete_bulk_sms_opt_out",
     "get_business_variables",

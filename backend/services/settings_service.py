@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timedelta, timezone
 import inspect
 import io
 import json
@@ -11,6 +12,13 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover - Python <3.9 fallback
+    from backports.zoneinfo import ZoneInfo  # type: ignore
+
+HOBART_TZ = ZoneInfo("Australia/Hobart")
 
 try:
     from backend.core.config import (
@@ -26,10 +34,10 @@ try:
     from backend.core.state import _quick_replies_lock
     from backend.core.utils import _safe_csv_cell, format_dt
     from backend.core.service_addons import service_addons_variable_value
-    from backend.models.domain import Thread, Message, BlockedContact
+    from backend.models.domain import Thread, Message, BlockedContact, BulkSmsOptOut
     from backend.core.clients import (
         load_line_profiles, canonical_phone_number, get_line_profile,
-        resolve_provider_context,
+        resolve_provider_context, mobilemessage_service,
     )
     from backend.curator.authority import _knowledge_reason
 except ImportError:
@@ -46,10 +54,10 @@ except ImportError:
     from core.state import _quick_replies_lock
     from core.utils import _safe_csv_cell, format_dt
     from core.service_addons import service_addons_variable_value
-    from models.domain import Thread, Message, BlockedContact
+    from models.domain import Thread, Message, BlockedContact, BulkSmsOptOut
     from core.clients import (
         load_line_profiles, canonical_phone_number, get_line_profile,
-        resolve_provider_context,
+        resolve_provider_context, mobilemessage_service,
     )
     from curator.authority import _knowledge_reason
 
@@ -593,12 +601,116 @@ def save_public_webpage_enabled(enabled: bool) -> None:
         print(f"Failed to save public webpage setting: {e}")
 
 
-def render_message_export_csv(db: Session) -> str:
-    rows = (
-        db.query(Message, Thread)
-        .join(Thread, Thread.id == Message.thread_id)
-        .order_by(Message.at.asc(), Message.id.asc())
-        .all()
+def _parse_keyword_filter(raw: Optional[str]) -> list[str]:
+    """Split comma/newline-delimited keywords into stripped, lowercased non-empty terms."""
+    if not raw:
+        return []
+    return [part.strip().lower() for part in re.split(r"[,\r\n]+", raw) if part.strip()]
+
+
+def _parse_hobart_date_bounds(
+    start_date: Optional[str],
+    end_date: Optional[str],
+) -> tuple[Optional[datetime], Optional[datetime]]:
+    """Parse YYYY-MM-DD bounds in Australia/Hobart into naive UTC [start, end_exclusive)."""
+    def _parse_day(raw_value: Optional[str], label: str):
+        if raw_value is None:
+            return None
+        cleaned = raw_value.strip()
+        if not cleaned:
+            return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+            raise ValueError(f"Invalid {label} '{raw_value}'; expected YYYY-MM-DD.")
+        try:
+            return datetime.strptime(cleaned, "%Y-%m-%d").date()
+        except ValueError as exc:
+            raise ValueError(f"Invalid {label} '{raw_value}'; expected YYYY-MM-DD.") from exc
+
+    parsed_start = _parse_day(start_date, "startDate")
+    parsed_end = _parse_day(end_date, "endDate")
+    if parsed_start is not None and parsed_end is not None and parsed_start > parsed_end:
+        raise ValueError("startDate must be on or before endDate.")
+
+    start_utc = (
+        datetime(parsed_start.year, parsed_start.month, parsed_start.day, 0, 0, 0, tzinfo=HOBART_TZ)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+        if parsed_start is not None
+        else None
+    )
+    end_utc_exclusive = None
+    if parsed_end is not None:
+        next_day = parsed_end + timedelta(days=1)
+        end_utc_exclusive = (
+            datetime(next_day.year, next_day.month, next_day.day, 0, 0, 0, tzinfo=HOBART_TZ)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+        )
+    return start_utc, end_utc_exclusive
+
+
+def query_filtered_messages(
+    db: Session,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    include_keywords: Optional[str] = None,
+    exclude_keywords: Optional[str] = None,
+    sort_order: str = "asc",
+    sms_account_key: Optional[str] = None,
+) -> list[tuple[Message, Thread]]:
+    """Query (Message, Thread) rows filtered by Hobart date bounds, keywords, account, and sort order."""
+    if sort_order not in ("asc", "desc"):
+        raise ValueError(f"Invalid sortOrder '{sort_order}'; expected 'asc' or 'desc'.")
+
+    start_utc, end_utc_exclusive = _parse_hobart_date_bounds(start_date, end_date)
+    include_terms = _parse_keyword_filter(include_keywords)
+    exclude_terms = _parse_keyword_filter(exclude_keywords)
+
+    query = db.query(Message, Thread).join(Thread, Thread.id == Message.thread_id)
+    if start_utc is not None:
+        query = query.filter(Message.at >= start_utc)
+    if end_utc_exclusive is not None:
+        query = query.filter(Message.at < end_utc_exclusive)
+    if sms_account_key is not None:
+        query = query.filter(Thread.sms_account_key == sms_account_key)
+
+    if sort_order == "asc":
+        query = query.order_by(Message.at.asc(), Message.id.asc())
+    else:
+        query = query.order_by(Message.at.desc(), Message.id.desc())
+
+    rows = query.all()
+    if not include_terms and not exclude_terms:
+        return rows
+
+    filtered: list[tuple[Message, Thread]] = []
+    for message, thread in rows:
+        text_lower = (message.text or "").lower()
+        if include_terms and not any(term in text_lower for term in include_terms):
+            continue
+        if exclude_terms and any(term in text_lower for term in exclude_terms):
+            continue
+        filtered.append((message, thread))
+    return filtered
+
+
+def render_message_export_csv(
+    db: Session,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    include_keywords: Optional[str] = None,
+    exclude_keywords: Optional[str] = None,
+    sort_order: str = "asc",
+) -> str:
+    rows = query_filtered_messages(
+        db,
+        start_date=start_date,
+        end_date=end_date,
+        include_keywords=include_keywords,
+        exclude_keywords=exclude_keywords,
+        sort_order=sort_order,
     )
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
@@ -622,6 +734,116 @@ def render_message_export_csv(db: Session) -> str:
             )
         )
     return output.getvalue()
+
+
+def extract_filtered_bulk_recipients(
+    db: Session,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    include_keywords: Optional[str] = None,
+    exclude_keywords: Optional[str] = None,
+    sort_order: str = "desc",
+    sms_account_key: str = "primary",
+) -> Dict[str, Any]:
+    """Extract cleaned, deduplicated AU mobile bulk SMS recipients from filtered thread history."""
+    if sort_order not in ("asc", "desc"):
+        raise ValueError(f"Invalid sortOrder '{sort_order}'; expected 'asc' or 'desc'.")
+
+    start_utc, end_utc_exclusive = _parse_hobart_date_bounds(start_date, end_date)
+    include_terms = _parse_keyword_filter(include_keywords)
+    exclude_terms = _parse_keyword_filter(exclude_keywords)
+
+    query = (
+        db.query(Message, Thread)
+        .join(Thread, Thread.id == Message.thread_id)
+        .filter(Thread.sms_account_key == sms_account_key)
+    )
+    if start_utc is not None:
+        query = query.filter(Message.at >= start_utc)
+    if end_utc_exclusive is not None:
+        query = query.filter(Message.at < end_utc_exclusive)
+    rows = query.order_by(Message.at.asc(), Message.id.asc()).all()
+
+    mm = _dyn("mobilemessage_service", mobilemessage_service)
+    grouped: Dict[str, list[Message]] = {}
+    invalid_contacts: set[str] = set()
+
+    for message, thread in rows:
+        raw_phone = thread.customer_phone or ""
+        normalized = mm.normalize_sms_destination(raw_phone) if mm is not None else None
+        if not normalized:
+            invalid_contacts.add(raw_phone.strip() or f"thread:{thread.id}")
+            continue
+        canonical_phone = canonical_phone_number(normalized)
+        grouped.setdefault(canonical_phone, []).append(message)
+
+    opted_out_phones = {
+        canonical_phone_number(row[0])
+        for row in db.query(BulkSmsOptOut.customer_phone)
+        .filter(BulkSmsOptOut.sms_account_key == sms_account_key)
+        .all()
+        if row[0]
+    }
+    blocked_phones = {
+        canonical_phone_number(row[0])
+        for row in db.query(BlockedContact.customer_phone)
+        .filter(BlockedContact.sms_account_key == sms_account_key)
+        .all()
+        if row[0]
+    }
+
+    excluded_opted_out = 0
+    excluded_blocked = 0
+    total_matched_messages = 0
+    matched_entries: list[tuple[datetime, str, Dict[str, Any]]] = []
+
+    for phone, messages in grouped.items():
+        texts_lower = [(m.text or "").lower() for m in messages]
+        if include_terms and not any(
+            any(term in text_lower for term in include_terms)
+            for text_lower in texts_lower
+        ):
+            continue
+        if exclude_terms and any(
+            any(term in text_lower for term in exclude_terms)
+            for text_lower in texts_lower
+        ):
+            continue
+
+        if phone in opted_out_phones:
+            excluded_opted_out += 1
+            continue
+        if phone in blocked_phones:
+            excluded_blocked += 1
+            continue
+
+        latest_msg = messages[-1]
+        total_matched_messages += len(messages)
+        matched_entries.append(
+            (
+                latest_msg.at,
+                phone,
+                {
+                    "phone": phone,
+                    "lastMessageAt": format_dt(latest_msg.at),
+                    "messageCount": len(messages),
+                    "sampleText": latest_msg.text or "",
+                },
+            )
+        )
+
+    matched_entries.sort(key=lambda item: (item[0], item[1]), reverse=(sort_order == "desc"))
+    recipients = [entry for _, _, entry in matched_entries]
+
+    return {
+        "totalMatchedMessages": total_matched_messages,
+        "totalCleanRecipients": len(recipients),
+        "excludedOptedOut": excluded_opted_out,
+        "excludedBlocked": excluded_blocked,
+        "excludedInvalid": len(invalid_contacts),
+        "recipients": recipients,
+    }
 
 
 __all__ = [
@@ -651,7 +873,9 @@ __all__ = [
     "default_quick_replies",
     "load_quick_replies",
     "save_quick_replies",
+    "query_filtered_messages",
     "render_message_export_csv",
+    "extract_filtered_bulk_recipients",
     "load_public_webpage_enabled",
     "save_public_webpage_enabled",
 ]

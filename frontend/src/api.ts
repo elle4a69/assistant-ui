@@ -1215,6 +1215,63 @@ export function retryFailedBulkSmsCampaign(campaignId: string): Promise<BulkSmsC
   return postBulkSmsCampaignAction(campaignId, 'retry-failed', 'Failed to retry failed recipients.');
 }
 
+export interface BulkSmsAudienceFilters {
+  startDate?: string;
+  endDate?: string;
+  includeKeywords?: string;
+  excludeKeywords?: string;
+  sortOrder?: 'asc' | 'desc';
+  smsAccountKey?: 'primary' | 'secondary';
+}
+
+export interface BulkSmsAudienceRecipient {
+  phone: string;
+  lastMessageAt: string;
+  messageCount: number;
+  sampleText: string;
+}
+
+export interface BulkSmsAudiencePreview {
+  totalMatchedMessages: number;
+  totalCleanRecipients: number;
+  excludedOptedOut: number;
+  excludedBlocked: number;
+  excludedInvalid: number;
+  recipients: BulkSmsAudienceRecipient[];
+}
+
+function buildBulkSmsAudienceParams(
+  filters?: BulkSmsAudienceFilters,
+  includeAccountKey = false,
+): URLSearchParams {
+  const params = new URLSearchParams();
+  if (!filters) return params;
+  if (filters.startDate?.trim()) params.set('startDate', filters.startDate.trim());
+  if (filters.endDate?.trim()) params.set('endDate', filters.endDate.trim());
+  if (filters.includeKeywords?.trim()) params.set('includeKeywords', filters.includeKeywords.trim());
+  if (filters.excludeKeywords?.trim()) params.set('excludeKeywords', filters.excludeKeywords.trim());
+  if (filters.sortOrder) params.set('sortOrder', filters.sortOrder);
+  if (includeAccountKey && filters.smsAccountKey) {
+    params.set('smsAccountKey', filters.smsAccountKey);
+  }
+  return params;
+}
+
+export async function previewBulkSmsAudience(
+  filters?: BulkSmsAudienceFilters,
+): Promise<BulkSmsAudiencePreview> {
+  const params = buildBulkSmsAudienceParams(filters, true);
+  const qs = params.toString();
+  const response = await apiFetch(
+    `${API_BASE}/api/settings/bulk-sms/audience-preview${qs ? `?${qs}` : ''}`,
+    { credentials: 'same-origin' },
+  );
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to preview bulk SMS audience.'));
+  }
+  return response.json();
+}
+
 export async function fetchBulkSmsOptOuts(
   smsAccountKey?: 'primary' | 'secondary',
   limit = 100,
@@ -2955,28 +3012,24 @@ export async function getSettings(): Promise<SystemSettings> {
 
 
 
-export async function downloadMessagesCsv(): Promise<{ blob: Blob; filename: string }> {
-
-  const response = await apiFetch(`${API_BASE}/api/settings/messages/export.csv`, {
-
-    credentials: 'same-origin',
-
-  });
-
+export async function downloadMessagesCsv(
+  filters?: BulkSmsAudienceFilters,
+): Promise<{ blob: Blob; filename: string }> {
+  const params = buildBulkSmsAudienceParams(filters, false);
+  const qs = params.toString();
+  const response = await apiFetch(
+    `${API_BASE}/api/settings/messages/export.csv${qs ? `?${qs}` : ''}`,
+    {
+      credentials: 'same-origin',
+    },
+  );
   if (!response.ok) {
-
     const payload = await response.json().catch(() => null);
-
     throw new Error(payload?.detail || `Message export failed: ${response.statusText}`);
-
   }
-
   const disposition = response.headers.get('content-disposition') || '';
-
   const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || 'messages-export.csv';
-
   return { blob: await response.blob(), filename };
-
 }
 
 
