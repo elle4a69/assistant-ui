@@ -32,7 +32,7 @@ self.addEventListener('push', (event) => {
   if (payload.type === 'customer-arrival' && self.__acknowledgedArrivalSessions.has(payload.sessionId)) {
     return;
   }
-  const title = payload.title || 'Tori Operations';
+  const title = payload.title || 'Tori';
   const options = {
     body: payload.body || 'There is a new operational alert.',
     icon: '/tori_avatar.jpg',

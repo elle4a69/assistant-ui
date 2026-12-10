@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Tori Operations",
-  "short_name": "Tori Ops",
+  "name": "Tori",
+  "short_name": "Tori",
   "description": "Customer messages, bookings and live arrival alerts.",
   "start_url": "/arrivals",
   "scope": "/",

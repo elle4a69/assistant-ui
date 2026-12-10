@@ -143,7 +143,7 @@ export default function PwaControls({ onError }: { onError: (message: string) =>
       <div className="w-full max-w-md rounded-3xl bg-white p-5 text-left shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id="install-app-title" className="text-lg font-black text-slate-900">Install Tori Operations</h2>
+            <h2 id="install-app-title" className="text-lg font-black text-slate-900">Install Tori</h2>
             <p className="mt-1 text-sm text-slate-600">Your browser controls the final installation step.</p>
           </div>
           <button onClick={() => setShowInstallHelp(false)} aria-label="Close install instructions" className="rounded-full p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
@@ -154,7 +154,7 @@ export default function PwaControls({ onError }: { onError: (message: string) =>
           <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-black text-indigo-700">3</span><span>Choose <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</span></li>
         </ol> : <ol className="mt-5 space-y-4 text-sm text-slate-700">
           <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-black text-indigo-700">1</span><span className="flex items-center gap-1.5">Open the browser menu <MoreVertical className="h-4 w-4" />.</span></li>
-          <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-black text-indigo-700">2</span><span>Choose <strong>{isAndroid ? 'Install app' : 'Install Tori Operations'}</strong> or <strong>Add to Home screen</strong>.</span></li>
+          <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-black text-indigo-700">2</span><span>Choose <strong>{isAndroid ? 'Install app' : 'Install Tori'}</strong> or <strong>Add to Home screen</strong>.</span></li>
           <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-black text-indigo-700">3</span><span>Confirm the installation when your browser asks.</span></li>
         </ol>}
         <button onClick={() => setShowInstallHelp(false)} className="mt-6 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-black text-white">Got it</button>
