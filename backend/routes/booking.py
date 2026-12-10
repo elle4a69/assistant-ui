@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone, timedelta
 import json
+import logging
 import os
 from typing import Any, Dict, List, Optional
 import uuid
@@ -91,6 +92,7 @@ except ImportError:
     from knowledge import render_template_variables
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _resolve_booking_addons(
@@ -813,7 +815,7 @@ def create_manual_booking(
                     "title": "New Booking Confirmed",
                     "bodyLines": [
                         redact_phone_numbers(f"{payload.name} · {service_label}"),
-                        formatted_time,
+                        start_dt.strftime("%a %d %b, %I:%M %p"),
                     ],
                     "ackEndpoint": None,
                     "deepLinkPath": "/bookings",
@@ -821,7 +823,7 @@ def create_manual_booking(
                 },
             )
         except Exception:
-            pass
+            logger.exception("Failed to publish new_booking user event for booking %s", booking_id)
         
         return {
             "status": "partial" if delivery_failure else "success",
