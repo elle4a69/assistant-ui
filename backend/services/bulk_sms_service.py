@@ -60,6 +60,7 @@ _OPT_OUT_RE = re.compile(
     re.IGNORECASE,
 )
 _OPT_OUT_FOOTER = "\n\nReply STOP to opt out"
+_OPT_OUT_FOOTER_STRIP_RE = re.compile(r"\s*reply\s+stop\s+to\s+opt\s+out\.?\s*$", re.IGNORECASE)
 _BULK_INSERT_CHUNK_SIZE = 500
 _ACTIVE_CAMPAIGN_STATUSES = ("scheduled", "waiting_window", "running")
 _PAUSABLE_CAMPAIGN_STATUSES = ("scheduled", "waiting_window", "running")
@@ -980,6 +981,117 @@ def retry_failed_bulk_sms_campaign(db: Session, campaign_id: str) -> Dict[str, A
     return _serialize_campaign_summary(campaign)
 
 
+def _format_hobart_campaign_timestamp(dt: Optional[datetime]) -> str:
+    if dt is None:
+        return "recently"
+    aware_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return aware_utc.astimezone(HOBART_TZ).strftime("%a %d %b at %I:%M %p")
+
+
+def _strip_opt_out_footer_for_context(text: Optional[str]) -> str:
+    cleaned = _OPT_OUT_FOOTER_STRIP_RE.sub("", str(text or "")).strip()
+    return cleaned
+
+
+def has_recent_bulk_sms_sent_to_phone(
+    db: Session,
+    sms_account_key: str,
+    customer_phone: str,
+    *,
+    lookback_days: int = 14,
+) -> bool:
+    """Return True if a bulk SMS campaign was recently sent to customer_phone on sms_account_key."""
+    canonical_phone = canonical_phone_number(customer_phone)
+    if not canonical_phone or not sms_account_key:
+        return False
+    cutoff = _now_utc() - timedelta(days=lookback_days)
+    return (
+        db.query(BulkSmsRecipient.id)
+        .join(BulkSmsCampaign, BulkSmsRecipient.campaign_id == BulkSmsCampaign.id)
+        .filter(
+            BulkSmsCampaign.sms_account_key == sms_account_key,
+            BulkSmsRecipient.customer_phone == canonical_phone,
+            BulkSmsRecipient.status == "sent",
+            BulkSmsRecipient.sent_at >= cutoff,
+        )
+        .first()
+        is not None
+    )
+
+
+def build_recent_bulk_campaign_context(
+    db: Session,
+    sms_account_key: str,
+    customer_phone: str,
+    *,
+    recipient_lookback_days: int = 14,
+    general_lookback_days: int = 7,
+) -> str:
+    """Build prompt context describing recent outbound bulk SMS campaigns for this customer or line."""
+    if not sms_account_key:
+        return ""
+    now_utc = _now_utc()
+    canonical_phone = canonical_phone_number(customer_phone)
+
+    if canonical_phone:
+        recipient_cutoff = now_utc - timedelta(days=recipient_lookback_days)
+        direct_rows = (
+            db.query(BulkSmsCampaign.rendered_message, BulkSmsCampaign.message, BulkSmsRecipient.sent_at)
+            .join(BulkSmsRecipient, BulkSmsRecipient.campaign_id == BulkSmsCampaign.id)
+            .filter(
+                BulkSmsCampaign.sms_account_key == sms_account_key,
+                BulkSmsRecipient.customer_phone == canonical_phone,
+                BulkSmsRecipient.status == "sent",
+                BulkSmsRecipient.sent_at >= recipient_cutoff,
+            )
+            .order_by(BulkSmsRecipient.sent_at.desc(), BulkSmsCampaign.created_at.desc())
+            .limit(3)
+            .all()
+        )
+        if direct_rows:
+            lines = [
+                "[Recent Outbound Bulk SMS Campaign Context]",
+                (
+                    "You recently sent this customer the following message (hidden from the inbox thread "
+                    "if hide-from-thread was enabled). Treat their reply as a natural response to it; "
+                    "never refer to it as a 'bulk SMS', 'campaign', or 'blast'."
+                ),
+            ]
+            for rendered_message, raw_message, sent_at in direct_rows:
+                preview = _strip_opt_out_footer_for_context(rendered_message or raw_message)
+                if preview:
+                    lines.append(f'- Sent {_format_hobart_campaign_timestamp(sent_at)}: "{preview}"')
+            return "\n".join(lines) if len(lines) > 2 else ""
+
+    general_cutoff = now_utc - timedelta(days=general_lookback_days)
+    general_rows = (
+        db.query(BulkSmsCampaign.rendered_message, BulkSmsCampaign.message, BulkSmsCampaign.last_sent_at)
+        .filter(
+            BulkSmsCampaign.sms_account_key == sms_account_key,
+            BulkSmsCampaign.sent_count > 0,
+            BulkSmsCampaign.last_sent_at >= general_cutoff,
+        )
+        .order_by(BulkSmsCampaign.last_sent_at.desc(), BulkSmsCampaign.created_at.desc())
+        .limit(2)
+        .all()
+    )
+    if not general_rows:
+        return ""
+
+    lines = [
+        "[Recent Outbound Bulk SMS Campaign Context]",
+        (
+            "A recent announcement/promo message was sent to clients on this line (this specific number "
+            "was not matched as a direct recipient, so only reference it if the customer brings it up)."
+        ),
+    ]
+    for rendered_message, raw_message, last_sent_at in general_rows:
+        preview = _strip_opt_out_footer_for_context(rendered_message or raw_message)
+        if preview:
+            lines.append(f'- Sent {_format_hobart_campaign_timestamp(last_sent_at)}: "{preview}"')
+    return "\n".join(lines) if len(lines) > 2 else ""
+
+
 __all__ = [
     "HOBART_TZ",
     "is_bulk_sms_opt_out_message",
@@ -987,6 +1099,8 @@ __all__ = [
     "record_bulk_sms_opt_out",
     "remove_bulk_sms_opt_out",
     "list_bulk_sms_opt_outs",
+    "has_recent_bulk_sms_sent_to_phone",
+    "build_recent_bulk_campaign_context",
     "create_bulk_sms_campaign",
     "process_bulk_sms_tick",
     "recover_interrupted_bulk_sms_recipients",

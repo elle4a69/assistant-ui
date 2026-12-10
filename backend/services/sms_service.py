@@ -84,6 +84,8 @@ try:
         ThreadEvent,
     )
     from backend.services.bulk_sms_service import (
+        build_recent_bulk_campaign_context,
+        has_recent_bulk_sms_sent_to_phone,
         is_bulk_sms_opt_out_message,
         record_bulk_sms_opt_out,
     )
@@ -147,6 +149,8 @@ except ImportError:
         ThreadEvent,
     )
     from services.bulk_sms_service import (
+        build_recent_bulk_campaign_context,
+        has_recent_bulk_sms_sent_to_phone,
         is_bulk_sms_opt_out_message,
         record_bulk_sms_opt_out,
     )
@@ -1343,6 +1347,8 @@ def process_inbound_sms(
             Message.at >= cutoff,
         ).first()
         first_contact_eligible = recent_customer_message is None
+        if first_contact_eligible and has_recent_bulk_sms_sent_to_phone(db, sms_account_key, from_phone):
+            first_contact_eligible = False
 
     if not thread:
         thread = Thread(
@@ -1365,6 +1371,8 @@ def process_inbound_sms(
             and thread.auto_reply_enabled
             and thread.state != "taken-over"
         )
+        if first_contact_eligible and has_recent_bulk_sms_sent_to_phone(db, sms_account_key, from_phone):
+            first_contact_eligible = False
 
     customer_message = Message(
         id=str(uuid.uuid4()),
@@ -2197,6 +2205,13 @@ def run_sms_reply_logic(
         use_line_user_prompt=True,
         message_text=timestamped_current_turn,
     )
+    campaign_context = build_recent_bulk_campaign_context(
+        db,
+        thread.sms_account_key,
+        thread.customer_phone,
+    )
+    if campaign_context:
+        instructions = f"{instructions}\n\n{campaign_context}"
     outbound_instruction_reference = instructions
 
     assistant_reply: Optional[str] = precomputed_reply

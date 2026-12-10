@@ -558,3 +558,151 @@ def test_bulk_sms_admin_only_rbac(monkeypatch, tmp_path):
         assert user_client.post("/api/settings/bulk-sms/opt-outs", json={"phone": "0412345678"}).status_code == 403
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_build_recent_bulk_campaign_context_direct_general_and_empty(monkeypatch):
+    testing_session, _sent = _setup_test_env(monkeypatch)
+    try:
+        with testing_session() as db:
+            # No campaigns -> empty string
+            assert bulk_sms_service.build_recent_bulk_campaign_context(db, "primary", "0412345678") == ""
+
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            sent_at_utc = now_utc - timedelta(hours=2)
+            expected_ts = (
+                sent_at_utc.replace(tzinfo=timezone.utc)
+                .astimezone(ZoneInfo("Australia/Hobart"))
+                .strftime("%a %d %b at %I:%M %p")
+            )
+
+            campaign = main.BulkSmsCampaign(
+                id="camp-ctx-1",
+                client_request_id="req-ctx-1",
+                sms_account_key="primary",
+                message="Spring promo: 20% off facials this week!",
+                rendered_message="Spring promo: 20% off facials this week!\n\nReply STOP to opt out",
+                include_opt_out_footer=True,
+                hide_from_thread=True,
+                rate_per_minute=6,
+                status="completed",
+                total_recipients=1,
+                sent_count=1,
+                last_sent_at=sent_at_utc,
+                created_at=sent_at_utc,
+                updated_at=sent_at_utc,
+            )
+            recipient = main.BulkSmsRecipient(
+                id="rec-ctx-1",
+                campaign_id="camp-ctx-1",
+                customer_phone="+61412345678",
+                position=0,
+                status="sent",
+                sent_at=sent_at_utc,
+            )
+            db.add_all([campaign, recipient])
+            db.commit()
+
+            # Direct recipient match
+            direct_ctx = bulk_sms_service.build_recent_bulk_campaign_context(db, "primary", "0412345678")
+            assert "[Recent Outbound Bulk SMS Campaign Context]" in direct_ctx
+            assert "You recently sent this customer the following message" in direct_ctx
+            assert "Spring promo: 20% off facials this week!" in direct_ctx
+            assert "Reply STOP to opt out" not in direct_ctx
+            assert expected_ts in direct_ctx
+
+            # Another phone on the same line -> general awareness note
+            general_ctx = bulk_sms_service.build_recent_bulk_campaign_context(db, "primary", "0499888777")
+            assert "[Recent Outbound Bulk SMS Campaign Context]" in general_ctx
+            assert "this specific number was not matched as a direct recipient" in general_ctx
+            assert "Spring promo: 20% off facials this week!" in general_ctx
+            assert "Reply STOP to opt out" not in general_ctx
+            assert expected_ts in general_ctx
+
+            # Different account key -> empty string
+            assert bulk_sms_service.build_recent_bulk_campaign_context(db, "secondary", "0412345678") == ""
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_inbound_reply_to_hidden_bulk_campaign_skips_first_contact_and_injects_context(monkeypatch):
+    from types import SimpleNamespace
+
+    testing_session, sent = _setup_test_env(monkeypatch)
+    captured_instructions = []
+
+    class _StubResponses:
+        def create(self, **kwargs):
+            captured_instructions.append(kwargs.get("instructions", ""))
+            return SimpleNamespace(output=[], output_text="Thanks for reaching out! We'd love to help with that.")
+
+    class _StubOpenAI:
+        responses = _StubResponses()
+
+    monkeypatch.setattr(main, "AUTO_REPLY_GLOBAL_ENABLED", True)
+    monkeypatch.setattr(main, "account_allows_conversational_ai", lambda _key: True)
+    monkeypatch.setattr(
+        main,
+        "load_first_contact_autoresponder",
+        lambda _key: {
+            "enabled": True,
+            "cooldownDays": 30,
+            "delaySeconds": 0,
+            "message": "Cold first-contact greeting",
+        },
+    )
+    monkeypatch.setattr(main, "openai_client", _StubOpenAI())
+
+    try:
+        with testing_session() as db:
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            sent_at_utc = now_utc - timedelta(minutes=20)
+            db.add_all([
+                main.BulkSmsCampaign(
+                    id="camp-reply-1",
+                    client_request_id="req-reply-1",
+                    sms_account_key="primary",
+                    message="Hi! We have last-minute Friday slots open.",
+                    rendered_message="Hi! We have last-minute Friday slots open.\n\nReply STOP to opt out",
+                    include_opt_out_footer=True,
+                    hide_from_thread=True,
+                    rate_per_minute=6,
+                    status="completed",
+                    total_recipients=1,
+                    sent_count=1,
+                    last_sent_at=sent_at_utc,
+                    created_at=sent_at_utc,
+                    updated_at=sent_at_utc,
+                ),
+                main.BulkSmsRecipient(
+                    id="rec-reply-1",
+                    campaign_id="camp-reply-1",
+                    customer_phone="+61412345678",
+                    position=0,
+                    status="sent",
+                    sent_at=sent_at_utc,
+                ),
+            ])
+            db.commit()
+
+        client = TestClient(main.app)
+        resp = client.post(
+            "/webhooks/sms",
+            json={
+                "from": "0412345678",
+                "to": "61400000000",
+                "body": "Ooh yes please, tell me more about it!",
+                "message_id": "inbound-campaign-reply-1",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body.get("first_contact_auto_reply") is not True
+        assert len(captured_instructions) == 1
+        assert "[Recent Outbound Bulk SMS Campaign Context]" in captured_instructions[0]
+        assert "Hi! We have last-minute Friday slots open." in captured_instructions[0]
+        assert "Reply STOP to opt out" not in captured_instructions[0]
+        with testing_session() as db:
+            sys_msgs = db.query(main.Message).filter(main.Message.role == "system").all()
+            assert any("Thanks for reaching out! We'd love to help with that." in m.text for m in sys_msgs)
+    finally:
+        main.app.dependency_overrides.clear()
