@@ -118,6 +118,8 @@ BOOKING_PROVIDERS = {
     "anonymous": {"name": "Anonymous", "sms_account_key": "secondary"},
 }
 
+MIN_BOOKING_REMINDER_LEAD_TIME = timedelta(hours=2)
+
 
 def _dyn(name: str, fallback: Any = None) -> Any:
     """Resolve a symbol dynamically from sys.modules to support test monkeypatching."""
@@ -1686,12 +1688,30 @@ def _write_sent_booking_reminders(sent: set[str]) -> None:
     os.replace(temporary_path, sent_path)
 
 
+def _booking_reminder_lead_time_sufficient(booking: CalendarEvent, business_tz: Any) -> bool:
+    """Return True unless the booking was created less than MIN_BOOKING_REMINDER_LEAD_TIME before start."""
+    if booking.created_at is None or booking.start_time is None:
+        return True
+    start_aware = (
+        booking.start_time.replace(tzinfo=business_tz)
+        if booking.start_time.tzinfo is None
+        else booking.start_time.astimezone(business_tz)
+    )
+    created_aware = (
+        booking.created_at.replace(tzinfo=timezone.utc).astimezone(business_tz)
+        if booking.created_at.tzinfo is None
+        else booking.created_at.astimezone(business_tz)
+    )
+    return (start_aware - created_aware) >= MIN_BOOKING_REMINDER_LEAD_TIME
+
+
 def process_due_booking_reminders() -> None:
     config_loader = _dyn("load_booking_reminder_config", load_booking_reminder_config)
     config = config_loader()
     if not config["enabled"]:
         return
     now_business = _dyn("current_business_time", current_business_time)()
+    business_tz = now_business.tzinfo or ZoneInfo("Australia/Hobart")
     now = now_business.replace(tzinfo=None)
     due_limit = now + timedelta(minutes=config["minutesBefore"])
     session_factory = _dyn("SessionLocal", SessionLocal)
@@ -1708,6 +1728,8 @@ def process_due_booking_reminders() -> None:
             sent = _read_sent_booking_reminders()
             for booking in due_bookings:
                 if booking.id in sent:
+                    continue
+                if not _booking_reminder_lead_time_sufficient(booking, business_tz):
                     continue
                 name, service, provider_name, account_key = _booking_reminder_parts(
                     booking.summary,
