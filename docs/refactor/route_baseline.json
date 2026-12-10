@@ -2796,6 +2796,19 @@
     "response_model": null
   },
   {
+    "path": "/c/{invite_token}",
+    "name": "follow_arrival_call_short_link",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "follow_arrival_call_short_link",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/qa-rules",
     "name": "get_qa_rules",
     "route_type": "APIRoute",

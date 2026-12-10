@@ -5,7 +5,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from services.arrival_service import _arrival_public_link
+from services.arrival_service import _arrival_call_link, _arrival_public_link, _hash_arrival_token
+from services.auth_service import is_public_request
+from starlette.requests import Request
 from main import (
     Base,
     Message,
@@ -209,3 +211,85 @@ def test_arrival_public_link_prefers_public_app_url_and_falls_back(monkeypatch):
     monkeypatch.delenv("FLY_APP_NAME", raising=False)
     assert _arrival_public_link("tok-4") == "http://localhost:5190/a/tok-4"
     assert _arrival_public_link("tok-4", include_scheme=False) == "localhost:5190/a/tok-4"
+
+
+def test_arrival_call_link_prefers_public_app_url_and_falls_back(monkeypatch):
+    monkeypatch.setenv("PUBLIC_APP_URL", "https://tori.passistant.biz/")
+    monkeypatch.setenv("FLY_APP_NAME", "assistant-ui-hub")
+    assert _arrival_call_link("tok-1", base_url="https://internal.example/") == (
+        "https://tori.passistant.biz/c/tok-1"
+    )
+    assert _arrival_call_link("tok-1", base_url="https://internal.example/", include_scheme=False) == (
+        "tori.passistant.biz/c/tok-1"
+    )
+
+    monkeypatch.delenv("PUBLIC_APP_URL", raising=False)
+    assert _arrival_call_link("tok-2", base_url="https://internal.example/") == (
+        "https://internal.example/c/tok-2"
+    )
+    assert _arrival_call_link("tok-2", base_url="https://internal.example/", include_scheme=False) == (
+        "internal.example/c/tok-2"
+    )
+    assert _arrival_call_link("tok-3") == "https://assistant-ui-hub.fly.dev/c/tok-3"
+    assert _arrival_call_link("tok-3", include_scheme=False) == "assistant-ui-hub.fly.dev/c/tok-3"
+
+    monkeypatch.delenv("FLY_APP_NAME", raising=False)
+    assert _arrival_call_link("tok-4") == "http://localhost:5190/c/tok-4"
+    assert _arrival_call_link("tok-4", include_scheme=False) == "localhost:5190/c/tok-4"
+
+
+def test_call_short_link_redirect_and_public_routes():
+    from fastapi.testclient import TestClient
+    import backend.main as main
+    import backend.core.database as core_db
+    from backend.models.domain import ArrivalSession
+    from sqlalchemy.pool import StaticPool
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    token = "CallTok12"
+    with TestingSession() as db:
+        db.add(
+            ArrivalSession(
+                id="sess-call-short-1",
+                booking_id="bk-call-short-1",
+                invite_token_hash=_hash_arrival_token(token),
+                status="pending",
+                expires_at=datetime.utcnow() + timedelta(hours=2),
+            )
+        )
+        db.commit()
+
+    main.app.dependency_overrides[core_db.get_db] = override_get_db
+    try:
+        client = TestClient(main.app)
+        res = client.get(f"/c/{token}", follow_redirects=False)
+        assert res.status_code == 302
+        assert res.headers["location"] == f"/call#invite={token}"
+        assert res.headers["cache-control"] == "no-store"
+        assert res.headers["referrer-policy"] == "no-referrer"
+
+        not_found = client.get("/c/bad-tok!", follow_redirects=False)
+        assert not_found.status_code == 404
+
+        call_res = client.get("/call", follow_redirects=False)
+        assert call_res.status_code != 401
+    finally:
+        main.app.dependency_overrides.pop(core_db.get_db, None)
+
+    for path in ("/call", f"/c/{token}"):
+        req = Request({"type": "http", "method": "GET", "path": path, "headers": []})
+        assert is_public_request(req) is True

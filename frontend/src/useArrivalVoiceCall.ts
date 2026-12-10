@@ -8,7 +8,6 @@ import {
   hangupProviderArrivalCall,
   sendClientArrivalCallIce,
   sendProviderArrivalCallIce,
-  startClientArrivalCallOffer,
   startProviderArrivalCallOffer,
   type ArrivalVoiceCallState,
 } from './api';
@@ -445,11 +444,11 @@ export function useArrivalVoiceCall({
   }, []);
 
   const startCall = useCallback(async () => {
-    if (!sessionId) return;
-    if (role === 'client' && !clientToken) {
-      setError('Check-in token is missing. Reload your arrival link and try again.');
+    if (role === 'client') {
+      setError('Only the provider can initiate a voice call.');
       return;
     }
+    if (!sessionId) return;
     if (
       phaseRef.current === 'starting'
       || phaseRef.current === 'ringing'
@@ -485,9 +484,7 @@ export function useArrivalVoiceCall({
         throw new Error('Could not generate WebRTC audio offer.');
       }
 
-      const created = role === 'provider'
-        ? await startProviderArrivalCallOffer(sessionId, localSdp)
-        : await startClientArrivalCallOffer(sessionId, clientToken || '', localSdp);
+      const created = await startProviderArrivalCallOffer(sessionId, localSdp);
 
       if (!created.call) {
         throw new Error('Server did not return an active voice call session.');
@@ -506,7 +503,6 @@ export function useArrivalVoiceCall({
     }
   }, [
     acquireAudioStream,
-    clientToken,
     createConfiguredPeerConnection,
     enterNativeAudio,
     flushOutboundCandidates,
@@ -683,6 +679,21 @@ export function useArrivalVoiceCall({
             setPhase('ended');
           }
         }
+        return;
+      }
+
+      // Multi-tab answer support: stop ringing if another tab/view answered the incoming call
+      if (
+        remote.status === 'connected'
+        && !pcRef.current
+        && phaseRef.current === 'incoming'
+      ) {
+        activeCallIdRef.current = null;
+        releaseMediaAndPeer();
+        setActiveCall(null);
+        setIsMuted(false);
+        setDurationSeconds(0);
+        setPhase('idle');
         return;
       }
 

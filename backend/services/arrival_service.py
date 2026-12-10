@@ -836,20 +836,34 @@ def strip_url_scheme_for_message(url: str) -> str:
     return stripped
 
 
+def _arrival_link_origin(base_url: Optional[str] = None) -> str:
+    configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    if base_url:
+        return base_url.rstrip("/")
+    fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
+    return f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190"
+
+
 def _arrival_public_link(
     invite_token: str,
     base_url: Optional[str] = None,
     include_scheme: bool = True,
 ) -> str:
-    configured = os.getenv("PUBLIC_APP_URL", "").strip().rstrip("/")
-    if configured:
-        origin = configured
-    elif base_url:
-        origin = base_url.rstrip("/")
-    else:
-        fly_app_name = os.getenv("FLY_APP_NAME", "").strip()
-        origin = f"https://{fly_app_name}.fly.dev" if fly_app_name else "http://localhost:5190"
+    origin = _arrival_link_origin(base_url)
     full_url = f"{origin}/a/{invite_token}"
+    return full_url if include_scheme else strip_url_scheme_for_message(full_url)
+
+
+def _arrival_call_link(
+    invite_token: str,
+    base_url: Optional[str] = None,
+    *,
+    include_scheme: bool = True,
+) -> str:
+    origin = _arrival_link_origin(base_url)
+    full_url = f"{origin}/c/{invite_token}"
     return full_url if include_scheme else strip_url_scheme_for_message(full_url)
 
 
@@ -2667,6 +2681,7 @@ __all__ = [
     "_arrival_messages",
     "_arrival_payload",
     "_arrival_public_link",
+    "_arrival_call_link",
     "_base62_encode",
     "_derive_arrival_short_code",
     "_new_arrival_short_code",

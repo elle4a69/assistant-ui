@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 import backend.core.database as core_db
 import backend.main as main
 from backend.core.database import Base, get_db
+from backend.services.user_service import CALL_RING_TIMEOUT_SECONDS
 from backend.models.domain import (
     ArrivalCallSession,
     ArrivalChatMessage,
@@ -469,13 +470,19 @@ def test_webrtc_signaling_glare_idor_wake_sms_and_timeout(phase2_env, monkeypatc
     call_id = offer_res.json()["call"]["id"]
     assert offer_res.json()["call"]["smsWakeSent"] is True
     assert len(wake_sent) == 1
-    assert f"/a/{tok1}" in wake_sent[0][1]
+    assert f"/c/{tok1}" in wake_sent[0][1]
 
-    # 3. Glare guard: conflicting offer while ringing returns 409!
-    glare_res = public_client.post(
+    # 3. Provider-only calling: client call offer returns 403; provider glare while ringing returns 409!
+    client_offer_res = public_client.post(
         f"/api/arrival/client/{sid1}/call/offer",
         headers={"Authorization": f"Arrival {tok1}"},
         json={"sdp": "v=0\r\no=client 1 1 IN IP4 127.0.0.1\r\n", "type": "offer"},
+    )
+    assert client_offer_res.status_code == 403
+
+    glare_res = emp_client.post(
+        f"/api/arrival/admin/sessions/{sid1}/call/offer",
+        json={"sdp": "v=0\r\no=provider 2 2 IN IP4 127.0.0.1\r\n", "type": "offer"},
     )
     assert glare_res.status_code == 409
 
@@ -506,18 +513,25 @@ def test_webrtc_signaling_glare_idor_wake_sms_and_timeout(phase2_env, monkeypatc
     assert end_res.status_code == 200
     assert end_res.json()["call"]["status"] == "ended"
 
-    # 6. Client is now online (client_last_seen_at updated <15s ago) -> Client initiates call and 45s ring timeout expires to "missed"
-    c_offer = public_client.post(
-        f"/api/arrival/client/{sid1}/call/offer",
-        headers={"Authorization": f"Arrival {tok1}"},
-        json={"sdp": "v=0\r\no=client 3 3 IN IP4 127.0.0.1\r\n", "type": "offer"},
+    # 6. Client is now online (client_last_seen_at updated <15s ago) -> SMS alert is STILL sent when provider calls, and 60s ring timeout expires to "missed"
+    with TestingSession() as db:
+        s1_row = db.query(ArrivalSession).filter(ArrivalSession.id == sid1).one()
+        s1_row.client_last_seen_at = datetime.utcnow()
+        db.commit()
+
+    offer_res_2 = emp_client.post(
+        f"/api/arrival/admin/sessions/{sid1}/call/offer",
+        json={"sdp": "v=0\r\no=provider 3 3 IN IP4 127.0.0.1\r\n", "type": "offer"},
     )
-    assert c_offer.status_code == 200
-    c_call_id = c_offer.json()["call"]["id"]
+    assert offer_res_2.status_code == 200
+    assert offer_res_2.json()["call"]["smsWakeSent"] is True
+    assert len(wake_sent) == 2
+    assert f"/c/{tok1}" in wake_sent[1][1]
+    p_call_id = offer_res_2.json()["call"]["id"]
 
     with TestingSession() as db:
-        row = db.query(ArrivalCallSession).filter(ArrivalCallSession.id == c_call_id).one()
-        row.created_at = datetime.utcnow() - timedelta(seconds=46)
+        row = db.query(ArrivalCallSession).filter(ArrivalCallSession.id == p_call_id).one()
+        row.created_at = datetime.utcnow() - timedelta(seconds=CALL_RING_TIMEOUT_SECONDS + 1)
         db.commit()
 
     poll_after_timeout = emp_client.get(f"/api/arrival/admin/sessions/{sid1}/call")
@@ -526,7 +540,7 @@ def test_webrtc_signaling_glare_idor_wake_sms_and_timeout(phase2_env, monkeypatc
 
 
 def test_call_gating_strictly_requires_checkin_and_blocks_pre_checkin_offer(phase2_env):
-    _, _, admin_client, _, public_client = phase2_env
+    _, _, admin_client, emp_client, public_client = phase2_env
     tz_hobart = ZoneInfo("Australia/Hobart")
     start_soon = datetime.now(tz_hobart) + timedelta(minutes=10)
 
@@ -551,13 +565,19 @@ def test_call_gating_strictly_requires_checkin_and_blocks_pre_checkin_offer(phas
     assert st_before.json()["canCheckIn"] is True
     assert st_before.json()["canVoiceCall"] is False
 
-    # Client call offer before check-in is rejected with 409
-    pre_offer = public_client.post(
+    # Client call offer is always rejected with 403; provider call offer before check-in is rejected with 409
+    pre_client_offer = public_client.post(
         f"/api/arrival/client/{sid}/call/offer",
         headers={"Authorization": f"Arrival {tok}"},
         json={"sdp": "v=0\r\no=client 1 1 IN IP4 127.0.0.1\r\n", "type": "offer"},
     )
-    assert pre_offer.status_code == 409
+    assert pre_client_offer.status_code == 403
+
+    pre_provider_offer = emp_client.post(
+        f"/api/arrival/admin/sessions/{sid}/call/offer",
+        json={"sdp": "v=0\r\no=provider 1 1 IN IP4 127.0.0.1\r\n", "type": "offer"},
+    )
+    assert pre_provider_offer.status_code == 409
 
     # After check-in -> canVoiceCall becomes True
     act_res = public_client.post("/api/arrival/activate", json={"inviteToken": tok})

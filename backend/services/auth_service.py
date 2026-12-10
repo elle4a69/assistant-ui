@@ -384,7 +384,7 @@ def is_public_request(request: Request) -> bool:
         return True
     if path.startswith("/images/") or path.startswith("/assets/"):
         return True
-    if path.startswith("/a/"):
+    if path.startswith("/a/") or path.startswith("/c/"):
         return True
     if (
         path in {

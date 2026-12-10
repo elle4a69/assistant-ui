@@ -182,8 +182,7 @@ def redirect_booking_short_link():
     )
 
 
-@router.get("/a/{invite_token}", include_in_schema=False)
-def follow_arrival_short_link(invite_token: str, db: Session = Depends(get_db)):
+def _build_arrival_short_link_redirect(invite_token: str, target_path: str, db: Session) -> RedirectResponse:
     if not re.fullmatch(r"[0-9A-Za-z]{6,17}", invite_token):
         raise HTTPException(status_code=404, detail="Arrival link not found.")
     token_hash = _hash_arrival_token(invite_token)
@@ -195,10 +194,20 @@ def follow_arrival_short_link(invite_token: str, db: Session = Depends(get_db)):
     ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Arrival link not found.")
-    response = RedirectResponse(url=f"/arrival#invite={invite_token}", status_code=302)
+    response = RedirectResponse(url=f"{target_path}#invite={invite_token}", status_code=302)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+@router.get("/a/{invite_token}", include_in_schema=False)
+def follow_arrival_short_link(invite_token: str, db: Session = Depends(get_db)):
+    return _build_arrival_short_link_redirect(invite_token, "/arrival", db)
+
+
+@router.get("/c/{invite_token}", include_in_schema=False)
+def follow_arrival_call_short_link(invite_token: str, db: Session = Depends(get_db)):
+    return _build_arrival_short_link_redirect(invite_token, "/call", db)
 
 
 @router.get("/api/qa-rules")
@@ -1160,6 +1169,7 @@ __all__ = [
     "save_push_subscription",
     "delete_push_subscription",
     "follow_arrival_short_link",
+    "follow_arrival_call_short_link",
     "get_qa_rules",
     "save_qa_rules",
     "approve_draft_message",

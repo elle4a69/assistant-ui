@@ -309,6 +309,7 @@ PUBLIC_EXACT_PATHS = {
     "/api/health",
     "/booking",
     "/b",
+    "/call",
     "/booking-inline.js",
     "/landing.html",
     "/widget.js",

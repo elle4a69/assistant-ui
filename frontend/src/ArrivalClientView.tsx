@@ -1037,8 +1037,8 @@ export default function ArrivalClientView() {
           </div>
         )}
 
-        {/* Stage 2: Built-In Anonymized WebRTC Voice Call Bar (top of post-check-in chat view) */}
-        {!loadingInitial && !isBookingCancelled && ((isCheckedIn && canVoiceCall) || voiceCall.phase !== 'idle') && (
+        {/* Stage 2: Built-In Anonymized WebRTC Voice Call Bar (visible while incoming/active/ended) */}
+        {!loadingInitial && !isBookingCancelled && voiceCall.phase !== 'idle' && (
           <div
             data-testid="arrival-voice-call-bar"
             className={`rounded-3xl border p-4 shadow-sm ${
@@ -1061,31 +1061,12 @@ export default function ArrivalClientView() {
                       : voiceCall.statusLabel}
                   </p>
                   <p className="text-xs text-zinc-300">
-                    {!canVoiceCall
-                      ? "Tap 'I've arrived' above to enable calling"
-                      : 'Private browser audio call — no phone number shared'}
+                    Private browser audio call — no phone number shared
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {(voiceCall.phase === 'idle' || voiceCall.phase === 'ended' || voiceCall.phase === 'failed') && (
-                  <button
-                    type="button"
-                    disabled={!canVoiceCall}
-                    onClick={() => {
-                      unlockVoiceRingtoneAudio();
-                      void voiceCall.startCall();
-                    }}
-                    data-testid="arrival-call-start"
-                    className={`inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-black text-white ${
-                      canVoiceCall ? 'hover:bg-teal-700' : 'cursor-not-allowed opacity-50'
-                    }`}
-                  >
-                    <PhoneCall className="h-4 w-4" /> Call
-                  </button>
-                )}
-
                 {voiceCall.phase === 'incoming' && (
                   <>
                     <button

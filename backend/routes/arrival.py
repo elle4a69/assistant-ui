@@ -53,8 +53,8 @@ try:
         WebRtcSignalOfferInput,
     )
     from backend.services.arrival_service import (
-        CLIENT_ONLINE_THRESHOLD_SECONDS,
         _arrival_booking,
+        _arrival_call_link,
         _arrival_messages,
         _arrival_payload,
         _arrival_public_link,
@@ -158,8 +158,8 @@ except ImportError:
         WebRtcSignalOfferInput,
     )
     from services.arrival_service import (
-        CLIENT_ONLINE_THRESHOLD_SECONDS,
         _arrival_booking,
+        _arrival_call_link,
         _arrival_messages,
         _arrival_payload,
         _arrival_public_link,
@@ -1725,73 +1725,8 @@ def create_client_call_offer(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    session = _require_arrival_client(request, db, session_id)
-    now = datetime.utcnow()
-    cfg = load_user_app_config()
-    booking = _arrival_booking(db, session.booking_id)
-    win = compute_arrival_window_info(booking, session, now_utc=now, cfg=cfg)
-    if not win["canVoiceCall"]:
-        raise HTTPException(status_code=409, detail="Voice calling is not available for this appointment right now.")
-
-    with WEBRTC_SIGNAL_LOCK:
-        expire_stale_arrival_calls(db, session_id=session.id)
-        existing_open = (
-            db.query(ArrivalCallSession)
-            .filter(
-                ArrivalCallSession.arrival_session_id == session.id,
-                ArrivalCallSession.status.in_(["ringing", "connected"]),
-            )
-            .first()
-        )
-        if existing_open:
-            raise HTTPException(status_code=409, detail="A voice call is already in progress for this arrival session.")
-
-        call = ArrivalCallSession(
-            id=str(uuid.uuid4()),
-            arrival_session_id=session.id,
-            caller="client",
-            status="ringing",
-            offer_sdp=payload.sdp,
-            client_candidates_json="[]",
-            provider_candidates_json="[]",
-            sms_wake_sent=False,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(call)
-        session.client_last_seen_at = now
-        session.last_activity_at = now
-        db.commit()
-        db.refresh(call)
-
-    raw_summary = booking.summary if booking else "Appointment"
-    raw_name, raw_service, _, _ = _booking_reminder_parts(raw_summary, session.sms_account_key)
-    client_label = "Client" if raw_name == "there" else raw_name
-    publish_user_event(
-        event_type="incoming_call",
-        alert_id=f"call:{call.id}",
-        payload={
-            "category": "incoming_call",
-            "behavior": "continuous_until_ack",
-            "burstCount": 0,
-            "forceMaxAlarmVolume": True,
-            "title": "Incoming Customer Call",
-            "bodyLines": [
-                redact_phone_numbers(f"{client_label} · {raw_service}"),
-                "Tap to answer voice call in app",
-            ],
-            "ackEndpoint": None,
-            "deepLinkPath": f"/arrivals?session={session.id}&call={call.id}",
-            "sessionId": session.id,
-            "callId": call.id,
-            "callStatus": "ringing",
-        },
-    )
-    return {
-        "call": serialize_arrival_call(call),
-        "webrtcIceServers": build_webrtc_ice_servers(cfg),
-        "webrtcForceRelay": bool(cfg.get("webrtcForceRelay", False)),
-    }
+    _require_arrival_client(request, db, session_id)
+    raise HTTPException(status_code=403, detail="Only the provider can initiate a voice call.")
 
 
 @router.post("/api/arrival/client/{session_id}/call/{call_id}/answer")
@@ -1976,37 +1911,31 @@ def create_admin_call_offer(
             raise HTTPException(status_code=409, detail="A voice call is already in progress for this arrival session.")
 
         call_id = str(uuid.uuid4())
-        client_online = bool(
-            session.client_last_seen_at
-            and (now - session.client_last_seen_at).total_seconds() <= CLIENT_ONLINE_THRESHOLD_SECONDS
-        )
-        sms_wake_sent = False
-        if not client_online:
-            customer_phone = _resolve_session_customer_phone(db, session)
-            if not customer_phone:
-                db.rollback()
-                raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for wake-up link.")
-            invite_token = ensure_arrival_invite_token(db, session)
-            public_link = _arrival_public_link(invite_token, str(request.base_url), include_scheme=False)
-            account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
-            profile = get_line_profile(account_key)
-            provider_name = str(profile.get("providerName") or "Tori").strip() or "Tori"
-            wake_text = f"{provider_name} is calling you about your appointment. Tap to answer: {public_link}"
+        customer_phone = _resolve_session_customer_phone(db, session)
+        if not customer_phone:
+            db.rollback()
+            raise HTTPException(status_code=502, detail="Customer SMS destination is unavailable for wake-up link.")
+        invite_token = ensure_arrival_invite_token(db, session)
+        call_link = _arrival_call_link(invite_token, str(request.base_url), include_scheme=False)
+        account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
+        profile = get_line_profile(account_key)
+        provider_name = str(profile.get("providerName") or "Tori").strip() or "Tori"
+        wake_text = f"{provider_name} is calling you about your appointment. Tap to answer: {call_link}"
 
-            ms = _dyn("mobilemessage_service", mobilemessage_service)
-            with OUTBOUND_SMS_SEND_LOCK:
-                dispatch_result = ms.send_sms(
-                    customer_phone,
-                    wake_text,
-                    idempotency_key=f"call-wake:{call_id}",
-                    account_key=account_key,
-                )
-            failure = ms.delivery_error(dispatch_result)
-            if failure:
-                db.rollback()
-                safe_detail = redact_phone_numbers(failure)[:400]
-                raise HTTPException(status_code=502, detail=f"Wake-up SMS delivery failed: {safe_detail}")
-            sms_wake_sent = True
+        ms = _dyn("mobilemessage_service", mobilemessage_service)
+        with OUTBOUND_SMS_SEND_LOCK:
+            dispatch_result = ms.send_sms(
+                customer_phone,
+                wake_text,
+                idempotency_key=f"call-wake:{call_id}",
+                account_key=account_key,
+            )
+        failure = ms.delivery_error(dispatch_result)
+        if failure:
+            db.rollback()
+            safe_detail = redact_phone_numbers(failure)[:400]
+            raise HTTPException(status_code=502, detail=f"Wake-up SMS delivery failed: {safe_detail}")
+        sms_wake_sent = True
 
         call = ArrivalCallSession(
             id=call_id,

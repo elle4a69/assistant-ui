@@ -225,7 +225,7 @@ app.add_middleware(
 async def disable_api_response_caching(request: Request, call_next):
     """Keep shared API state and stable live booking entry points fresh."""
     response = await call_next(request)
-    stable_live_paths = {"/", "/landing.html", "/booking", "/booking-inline.js", "/arrival"} | PORTAL_SPA_PATHS
+    stable_live_paths = {"/", "/landing.html", "/booking", "/booking-inline.js", "/arrival", "/call"} | PORTAL_SPA_PATHS
     if request.url.path.startswith("/api/") or request.url.path in stable_live_paths:
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"

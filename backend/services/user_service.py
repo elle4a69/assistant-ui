@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 USER_EVENT_RETENTION_DAYS = 7
 SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
-CALL_RING_TIMEOUT_SECONDS = 45
+CALL_RING_TIMEOUT_SECONDS = 60
 BOOKING_END_ALARM_GRACE_MINUTES = 15
 
 ANDROID_MANIFEST_POSITIVE_TTL_SECONDS = 300.0
@@ -119,7 +119,7 @@ _PRESERVE_TOKEN_RE = re.compile(
     r"(?:"
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
     r"|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
-    r"|/a/[0-9A-Za-z]{6,17}\b"
+    r"|/[ac]/[0-9A-Za-z]{6,17}\b"
     r")"
 )
 

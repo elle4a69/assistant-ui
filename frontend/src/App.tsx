@@ -7,6 +7,7 @@ import BookingsView from './BookingsView'
 import MobileInboxView from './MobileInboxView'
 import BootcampView from './BootcampView'
 import ArrivalClientView from './ArrivalClientView'
+import ArrivalCallView from './ArrivalCallView'
 import ArrivalProviderView from './ArrivalProviderView'
 import AppointmentAssistantView from './AppointmentAssistantView'
 import {
@@ -102,6 +103,7 @@ type PortalView =
   | 'chat'
   | 'bootcamp'
   | 'arrival'
+  | 'call'
   | 'arrivals'
   | 'assistant';
 
@@ -114,6 +116,7 @@ function resolveUserBookingsTab(): 'bookings' | 'availability' {
 
 function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   if (path === '/arrival') return 'arrival';
+  if (path === '/call') return 'call';
   if (isUser) {
     if (path === '/arrivals') return 'arrivals';
     if (path === '/assistant') return 'assistant';
@@ -137,7 +140,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const isBookingRoute = typeof window !== 'undefined' && window.location.pathname === '/booking';
   const [bookingAdminAuthenticated, setBookingAdminAuthenticated] = useState(false);
   const isStandaloneBooking = isEmbeddedBooking || (isBookingRoute && !bookingAdminAuthenticated);
-  const isStandaloneArrival = typeof window !== 'undefined' && window.location.pathname === '/arrival';
+  const isStandaloneArrival = typeof window !== 'undefined' && (window.location.pathname === '/arrival' || window.location.pathname === '/call');
   const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/';
 
   const getThreadIdFromUrl = () => {
@@ -253,7 +256,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const handlePopState = () => {
       const path = window.location.pathname;
       const params = new URLSearchParams(window.location.search);
-      if (isUser && path !== '/arrival' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
+      if (isUser && path !== '/arrival' && path !== '/call' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
         window.history.replaceState(null, '', '/bookings');
         setSelectedThreadId(null);
         setUserBookingsTab('bookings');
@@ -435,7 +438,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     return () => document.documentElement.classList.remove('booking-embed');
   }, [isEmbeddedBooking]);
 
-  const navigateTo = (nextView: Exclude<PortalView, 'arrival'>, urlPath: string) => {
+  const navigateTo = (nextView: Exclude<PortalView, 'arrival' | 'call'>, urlPath: string) => {
     setSelectedThreadId(null);
     if (isUser) {
       if (nextView === 'arrivals') {
@@ -956,6 +959,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         {!isUser && view === 'chat' && <MobileInboxView selectedId={selectedThreadId} setSelectedId={selectThread} />}
         {!isUser && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
         {view === 'arrival' && <ArrivalClientView />}
+        {view === 'call' && <ArrivalCallView />}
         {view === 'arrivals' && <ArrivalProviderView role={isUser ? 'user' : 'admin'} />}
         {view === 'assistant' && <AppointmentAssistantView role={isUser ? 'user' : 'admin'} />}
       </main>
@@ -1503,7 +1507,8 @@ function AdminLogin({ onAuthenticated }: { onAuthenticated: (role: AuthRole) => 
 function App() {
   const isPublicView = window.location.pathname === '/booking'
     || window.location.pathname.startsWith('/v2')
-    || window.location.pathname === '/arrival';
+    || window.location.pathname === '/arrival'
+    || window.location.pathname === '/call';
   const [authenticated, setAuthenticated] = useState<boolean | null>(isPublicView ? true : null);
   const [authRole, setAuthRole] = useState<AuthRole>(isPublicView ? null : null);
 
