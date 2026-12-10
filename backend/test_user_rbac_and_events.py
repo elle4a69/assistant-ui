@@ -758,3 +758,114 @@ def test_user_app_config_android_update_metadata_and_caching(isolated_env, monke
     assert len(fetch_calls) == 3
 
     user_svc.clear_android_update_manifest_cache()
+
+
+def test_user_login_tracking_notification_and_live_online_status(isolated_env, monkeypatch):
+    import backend.routes.auth as auth_routes
+    import backend.core.state as core_state
+
+    sent_notifications = []
+
+    def _fake_send_notification(**kwargs):
+        sent_notifications.append(kwargs)
+        return True
+
+    monkeypatch.setattr(auth_routes, "send_notification", _fake_send_notification)
+
+    admin_client = TestClient(main.app)
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).status_code == 200
+
+    # Enable user account
+    save_res = admin_client.post(
+        "/api/settings/user-app",
+        json={
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-123",
+        },
+    )
+    assert save_res.status_code == 200
+    initial_settings = admin_client.get("/api/settings/user-app").json()
+    assert initial_settings["lastUserLoginAt"] is None
+    assert initial_settings["lastUserLoginDevice"] is None
+    assert initial_settings["userLoginHistory"] == []
+    assert initial_settings["userOnline"] is False
+    assert initial_settings["activeUserConnections"] == 0
+
+    # 1. User login persists lastUserLoginAt, lastUserLoginDevice, userLoginHistory, and queues user_login notification
+    user_client = TestClient(main.app)
+    login_res = user_client.post(
+        "/api/auth/login",
+        json={"username": "staff", "password": "staff-password-123"},
+        headers={"User-Agent": "okhttp/4.12.0"},
+    )
+    assert login_res.status_code == 200
+    assert login_res.json() == {"authenticated": True, "role": "user"}
+
+    settings_after_login = admin_client.get("/api/settings/user-app").json()
+    first_login_at = settings_after_login["lastUserLoginAt"]
+    assert isinstance(first_login_at, str) and first_login_at
+    assert settings_after_login["lastUserLoginDevice"] == "Android App"
+    assert len(settings_after_login["userLoginHistory"]) == 1
+    assert settings_after_login["userLoginHistory"][0] == {
+        "at": first_login_at,
+        "username": "staff",
+        "device": "Android App",
+    }
+
+    assert len(sent_notifications) == 1
+    notif = sent_notifications[0]
+    assert notif["notification_type"] == "user_login"
+    assert notif["title"] == "User App Login"
+    assert notif["message"] == "staff logged in (Android App)"
+    assert notif["click_url"] == "/settings"
+    assert notif["priority"] == 2
+    assert notif["dedupe_key"] == f"user-login:{first_login_at}"
+
+    # 2. Admin login does NOT overwrite lastUserLoginAt or userLoginHistory
+    admin_relogin = admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    assert admin_relogin.status_code == 200
+    assert len(sent_notifications) == 1
+    settings_after_admin = admin_client.get("/api/settings/user-app").json()
+    assert settings_after_admin["lastUserLoginAt"] == first_login_at
+    assert settings_after_admin["lastUserLoginDevice"] == "Android App"
+    assert settings_after_admin["userLoginHistory"] == [
+        {"at": first_login_at, "username": "staff", "device": "Android App"}
+    ]
+
+    # 3. Saving settings via POST /api/settings/user-app preserves lastUserLoginAt and userLoginHistory
+    update_res = admin_client.post(
+        "/api/settings/user-app",
+        json={"newBookingChimeCount": 4},
+    )
+    assert update_res.status_code == 200
+    updated_body = update_res.json()
+    assert updated_body["newBookingChimeCount"] == 4
+    assert updated_body["lastUserLoginAt"] == first_login_at
+    assert updated_body["lastUserLoginDevice"] == "Android App"
+    assert updated_body["userLoginHistory"] == [
+        {"at": first_login_at, "username": "staff", "device": "Android App"}
+    ]
+
+    # 4. userOnline / activeUserConnections reflects active _user_sse_waiters
+    fake_waiter = (object(), object())
+    with core_state._user_sse_lock:
+        core_state._user_sse_waiters.add(fake_waiter)
+    try:
+        online_settings = admin_client.get("/api/settings/user-app").json()
+        assert online_settings["userOnline"] is True
+        assert online_settings["activeUserConnections"] == 1
+    finally:
+        with core_state._user_sse_lock:
+            core_state._user_sse_waiters.discard(fake_waiter)
+
+    offline_settings = admin_client.get("/api/settings/user-app").json()
+    assert offline_settings["userOnline"] is False
+    assert offline_settings["activeUserConnections"] == 0

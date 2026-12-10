@@ -292,6 +292,9 @@ def _default_user_config() -> Dict[str, Any]:
         "appointmentIgnoreBufferOnLateReschedule": True,
         "appointmentAutoRescheduleEnabled": True,
         "appointmentEscalateOnConflict": True,
+        "lastUserLoginAt": None,
+        "lastUserLoginDevice": None,
+        "userLoginHistory": [],
         "configVersion": 1,
     }
 
@@ -485,6 +488,27 @@ def load_user_app_config() -> Dict[str, Any]:
         if cfg.get("appointmentEscalateOnConflict") is None
         else cfg.get("appointmentEscalateOnConflict")
     )
+    raw_last_at = cfg.get("lastUserLoginAt")
+    cfg["lastUserLoginAt"] = str(raw_last_at).strip()[:100] if raw_last_at else None
+    raw_last_dev = cfg.get("lastUserLoginDevice")
+    cfg["lastUserLoginDevice"] = str(raw_last_dev).strip()[:120] if raw_last_dev else None
+    raw_history = cfg.get("userLoginHistory")
+    normalized_history: List[Dict[str, str]] = []
+    if isinstance(raw_history, list):
+        for entry in raw_history:
+            if not isinstance(entry, dict):
+                continue
+            at_val = str(entry.get("at") or "").strip()[:100]
+            if not at_val:
+                continue
+            normalized_history.append({
+                "at": at_val,
+                "username": str(entry.get("username") or "").strip()[:100],
+                "device": str(entry.get("device") or "Unknown device").strip()[:120] or "Unknown device",
+            })
+            if len(normalized_history) >= 10:
+                break
+    cfg["userLoginHistory"] = normalized_history
     cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
     if migrating_from_legacy and not os.path.exists(path):
         try:
@@ -500,9 +524,69 @@ def load_user_app_config() -> Dict[str, Any]:
     return cfg
 
 
+def get_user_connection_count() -> int:
+    """Return the number of currently active User App SSE connections."""
+    with _user_sse_lock:
+        return len(_user_sse_waiters)
+
+
+def _summarize_user_agent(user_agent: Optional[str]) -> str:
+    """Summarize a raw User-Agent header into a concise device label."""
+    raw = str(user_agent or "").strip()
+    if not raw:
+        return "Unknown device"
+    ua_lower = raw.lower()
+    if "okhttp" in ua_lower or (
+        "android" in ua_lower
+        and (
+            "; wv)" in ua_lower
+            or " wv)" in ua_lower
+            or "assistant-ui" in ua_lower
+            or "capacitor" in ua_lower
+            or "cordova" in ua_lower
+        )
+    ):
+        return "Android App"
+    if "android" in ua_lower:
+        return "Android Browser"
+    if any(token in ua_lower for token in ("iphone", "ipad", "ios", "cfnetwork", "darwin")):
+        return "iPhone / iOS"
+    return raw[:120]
+
+
+def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[str, Any]:
+    """Record a User App login timestamp, device summary, and capped history entry."""
+    now_iso = datetime.now(ZoneInfo("Australia/Hobart")).isoformat()
+    device = _summarize_user_agent(user_agent)
+    entry: Dict[str, Any] = {
+        "at": now_iso,
+        "username": str(username),
+        "device": device,
+    }
+    with _user_config_lock:
+        current = load_user_app_config()
+        history = [dict(item) for item in (current.get("userLoginHistory") or []) if isinstance(item, dict)]
+        history = [entry, *history][:10]
+        saved_payload = dict(current)
+        saved_payload["lastUserLoginAt"] = now_iso
+        saved_payload["lastUserLoginDevice"] = device
+        saved_payload["userLoginHistory"] = history
+
+        path = _resolve_user_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = f"{path}.{secrets.token_hex(6)}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(saved_payload, handle, indent=2)
+        os.replace(tmp_path, path)
+
+    logger.info("User login recorded: username=%s device=%s", username, device)
+    return dict(entry)
+
+
 def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Admin-safe view of user app settings (never exposes password or hash)."""
     resolved = cfg if cfg is not None else load_user_app_config()
+    active_count = get_user_connection_count()
     return {
         "userEnabled": bool(resolved["userEnabled"] and resolved["userPasswordHash"]),
         "userUsername": resolved["userUsername"],
@@ -539,6 +623,11 @@ def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
         "appointmentIgnoreBufferOnLateReschedule": bool(resolved["appointmentIgnoreBufferOnLateReschedule"]),
         "appointmentAutoRescheduleEnabled": bool(resolved["appointmentAutoRescheduleEnabled"]),
         "appointmentEscalateOnConflict": bool(resolved["appointmentEscalateOnConflict"]),
+        "userOnline": active_count > 0,
+        "activeUserConnections": active_count,
+        "lastUserLoginAt": resolved.get("lastUserLoginAt"),
+        "lastUserLoginDevice": resolved.get("lastUserLoginDevice"),
+        "userLoginHistory": [dict(item) for item in (resolved.get("userLoginHistory") or [])],
         "configVersion": resolved["configVersion"],
     }
 
@@ -726,6 +815,9 @@ def save_user_app_config(
                 if updates.get("appointmentEscalateOnConflict") is None
                 else bool(updates.get("appointmentEscalateOnConflict"))
             ),
+            "lastUserLoginAt": current.get("lastUserLoginAt"),
+            "lastUserLoginDevice": current.get("lastUserLoginDevice"),
+            "userLoginHistory": [dict(item) for item in (current.get("userLoginHistory") or [])],
             "configVersion": next_version,
         }
 
@@ -1438,6 +1530,8 @@ __all__ = [
     "hash_user_password",
     "verify_user_password",
     "load_user_app_config",
+    "get_user_connection_count",
+    "record_user_login",
     "public_user_settings_view",
     "save_user_app_config",
     "save_arrival_quick_replies",

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 try:
     from backend.core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
@@ -16,6 +19,8 @@ try:
         _valid_user_credentials,
         resolve_request_role,
     )
+    from backend.services.notification_service import build_notification_url, send_notification
+    from backend.services.user_service import record_user_login
 except ImportError:
     from core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
     from schemas.domain import AdminLoginInput
@@ -26,6 +31,10 @@ except ImportError:
         _valid_user_credentials,
         resolve_request_role,
     )
+    from services.notification_service import build_notification_url, send_notification
+    from services.user_service import record_user_login
+
+logger = logging.getLogger(__name__)
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -58,12 +67,33 @@ def admin_auth_status(request: Request):
 
 
 @router.post("/api/auth/login")
-def admin_auth_login(payload: AdminLoginInput, request: Request, response: Response):
+def admin_auth_login(
+    payload: AdminLoginInput,
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+):
     if _valid_admin_credentials(payload.username, payload.password):
         _set_admin_session_cookie(response, request)
         return {"authenticated": True, "role": "admin"}
     if _valid_user_credentials(payload.username, payload.password):
         _set_user_session_cookie(response, request)
+        login_entry = None
+        try:
+            login_entry = record_user_login(payload.username, request.headers.get("user-agent"))
+        except Exception:
+            logger.exception("Failed to record user login")
+        device_label = (login_entry or {}).get("device") or "Unknown device"
+        now_at = (login_entry or {}).get("at") or datetime.now(ZoneInfo("Australia/Hobart")).isoformat()
+        background_tasks.add_task(
+            send_notification,
+            notification_type="user_login",
+            title="User App Login",
+            message=f"{payload.username} logged in ({device_label})",
+            click_url=build_notification_url("/settings"),
+            priority=2,
+            dedupe_key=f"user-login:{now_at}",
+        )
         return {"authenticated": True, "role": "user"}
     raise HTTPException(status_code=401, detail="Incorrect username or password.")
 

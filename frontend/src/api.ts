@@ -4196,6 +4196,12 @@ export async function saveMobileMessageConfig(config: MobileMessageConfig): Prom
   return response.json();
 }
 
+export interface UserLoginHistoryItem {
+  at: string;
+  username: string;
+  device: string;
+}
+
 export interface UserAppSettings {
   userEnabled: boolean;
   userUsername: string;
@@ -4237,6 +4243,11 @@ export interface UserAppSettings {
   appointmentIgnoreBufferOnLateReschedule?: boolean;
   appointmentAutoRescheduleEnabled?: boolean;
   appointmentEscalateOnConflict?: boolean;
+  userOnline: boolean;
+  activeUserConnections: number;
+  lastUserLoginAt: string | null;
+  lastUserLoginDevice: string | null;
+  userLoginHistory: UserLoginHistoryItem[];
   configVersion?: number;
 }
 
@@ -4314,6 +4325,20 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
     appointmentIgnoreBufferOnLateReschedule: raw.appointmentIgnoreBufferOnLateReschedule !== false,
     appointmentAutoRescheduleEnabled: raw.appointmentAutoRescheduleEnabled !== false,
     appointmentEscalateOnConflict: raw.appointmentEscalateOnConflict !== false,
+    userOnline: Boolean(raw.userOnline),
+    activeUserConnections: Number(raw.activeUserConnections ?? 0),
+    lastUserLoginAt: raw.lastUserLoginAt ? String(raw.lastUserLoginAt) : null,
+    lastUserLoginDevice: raw.lastUserLoginDevice ? String(raw.lastUserLoginDevice) : null,
+    userLoginHistory: Array.isArray(raw.userLoginHistory)
+      ? raw.userLoginHistory
+          .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && item.at))
+          .slice(0, 10)
+          .map((item) => ({
+            at: String(item.at),
+            username: String(item.username || ''),
+            device: String(item.device || 'Unknown device'),
+          }))
+      : [],
     configVersion: Number(raw.configVersion ?? 1),
   };
 }
