@@ -82,24 +82,49 @@ class AdminSmsSimulationInput(BaseModel):
 
 
 class BulkSmsSendInput(BaseModel):
-    """A single, owner-confirmed generic SMS delivered to several mobile numbers."""
+    """A single, owner-confirmed generic SMS delivered to an unlimited list of mobile numbers."""
 
-    recipients: List[str] = Field(min_length=1, max_length=100)
+    recipients: List[str] = Field(min_length=1)
     message: str = Field(min_length=1, max_length=1600)
     smsAccountKey: Literal["primary", "secondary"] = "primary"
     clientRequestId: str = Field(min_length=1, max_length=100)
+    ratePerMinute: int = Field(default=6, ge=1, le=30)
+    scheduledStartAt: Optional[str] = None
+    windowStartTime: Optional[str] = None
+    windowEndTime: Optional[str] = None
+    includeOptOutFooter: bool = True
+    hideFromThread: bool = True
 
     @model_validator(mode="after")
     def clean_bulk_sms(self):
         self.recipients = [recipient.strip() for recipient in self.recipients if recipient.strip()]
         self.message = self.message.strip()
         self.clientRequestId = self.clientRequestId.strip()
+        self.scheduledStartAt = (self.scheduledStartAt or "").strip() or None
+        self.windowStartTime = (self.windowStartTime or "").strip() or None
+        self.windowEndTime = (self.windowEndTime or "").strip() or None
         if not self.recipients:
             raise ValueError("Add at least one mobile number.")
         if not self.message:
             raise ValueError("Message is required.")
         if not self.clientRequestId:
             raise ValueError("A send request ID is required.")
+        return self
+
+
+class BulkSmsOptOutInput(BaseModel):
+    """Manual admin opt-out entry for bulk SMS campaigns."""
+
+    phone: str = Field(min_length=1, max_length=50)
+    smsAccountKey: Literal["primary", "secondary"] = "primary"
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def clean_opt_out(self):
+        self.phone = self.phone.strip()
+        self.reason = (self.reason or "").strip() or None
+        if not self.phone:
+            raise ValueError("Phone number is required.")
         return self
 
 
@@ -798,6 +823,7 @@ __all__ = [
     "SmsLearningCandidateInput",
     "SmsLearningImportInput",
     "BulkSmsSendInput",
+    "BulkSmsOptOutInput",
     "ArrivalInviteInput",
     "ArrivalActivateInput",
     "ArrivalTokenInput",

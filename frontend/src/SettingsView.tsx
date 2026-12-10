@@ -87,6 +87,18 @@ import {
   BlockedContact,
   sendBulkSms,
   BulkSmsResult,
+  BulkSmsCampaign,
+  BulkSmsCampaignRecipient,
+  BulkSmsOptOutItem,
+  fetchBulkSmsCampaigns,
+  fetchBulkSmsCampaignDetail,
+  pauseBulkSmsCampaign,
+  resumeBulkSmsCampaign,
+  cancelBulkSmsCampaign,
+  retryFailedBulkSmsCampaign,
+  fetchBulkSmsOptOuts,
+  addBulkSmsOptOut,
+  removeBulkSmsOptOut,
 } from './api';
 import {
   Key,
@@ -122,6 +134,13 @@ import {
   PhoneCall,
   Smartphone,
   Image,
+  Pause,
+  Play,
+  XCircle,
+  RotateCcw,
+  Clock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   getIncomingAlarmSettings,
@@ -360,9 +379,27 @@ export default function SettingsView() {
   const [unblockingContactId, setUnblockingContactId] = useState<string | null>(null);
   const [bulkSmsRecipients, setBulkSmsRecipients] = useState('');
   const [bulkSmsMessage, setBulkSmsMessage] = useState('');
+  const [bulkSmsRatePerMinute, setBulkSmsRatePerMinute] = useState(6);
+  const [bulkSmsScheduledStartAt, setBulkSmsScheduledStartAt] = useState('');
+  const [bulkSmsWindowStart, setBulkSmsWindowStart] = useState('');
+  const [bulkSmsWindowEnd, setBulkSmsWindowEnd] = useState('');
+  const [bulkSmsIncludeOptOutFooter, setBulkSmsIncludeOptOutFooter] = useState(true);
+  const [bulkSmsHideFromThread, setBulkSmsHideFromThread] = useState(true);
   const [sendingBulkSms, setSendingBulkSms] = useState(false);
   const [bulkSmsResult, setBulkSmsResult] = useState<BulkSmsResult | null>(null);
   const [bulkSmsRequestId, setBulkSmsRequestId] = useState<string | null>(null);
+  const [bulkSmsCampaigns, setBulkSmsCampaigns] = useState<BulkSmsCampaign[]>([]);
+  const [loadingBulkSmsCampaigns, setLoadingBulkSmsCampaigns] = useState(false);
+  const [campaignActionId, setCampaignActionId] = useState<string | null>(null);
+  const [expandedFailedCampaignIds, setExpandedFailedCampaignIds] = useState<Record<string, boolean>>({});
+  const [failedRecipientsByCampaign, setFailedRecipientsByCampaign] = useState<Record<string, BulkSmsCampaignRecipient[]>>({});
+  const [loadingFailedCampaignIds, setLoadingFailedCampaignIds] = useState<Record<string, boolean>>({});
+  const [bulkSmsOptOuts, setBulkSmsOptOuts] = useState<BulkSmsOptOutItem[]>([]);
+  const [loadingBulkSmsOptOuts, setLoadingBulkSmsOptOuts] = useState(false);
+  const [newOptOutPhone, setNewOptOutPhone] = useState('');
+  const [newOptOutReason, setNewOptOutReason] = useState('');
+  const [addingOptOut, setAddingOptOut] = useState(false);
+  const [removingOptOutPhone, setRemovingOptOutPhone] = useState<string | null>(null);
 
   // Provider avatar state
   const [providerAvatarUrl, setProviderAvatarUrl] = useState<string>('/api/public/provider-avatar');
@@ -655,10 +692,53 @@ export default function SettingsView() {
     }
   }, []);
 
+  const loadBulkSmsCampaigns = useCallback(async (silent = false) => {
+    if (!silent) setLoadingBulkSmsCampaigns(true);
+    try {
+      const data = await fetchBulkSmsCampaigns(50, 0);
+      setBulkSmsCampaigns(data.campaigns);
+    } catch (err) {
+      console.error('Failed to load bulk SMS campaigns:', err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to load bulk SMS campaigns.');
+    } finally {
+      if (!silent) setLoadingBulkSmsCampaigns(false);
+    }
+  }, []);
+
+  const loadBulkSmsOptOuts = useCallback(async () => {
+    setLoadingBulkSmsOptOuts(true);
+    try {
+      const data = await fetchBulkSmsOptOuts('primary', 100, 0);
+      setBulkSmsOptOuts(data.optOuts);
+    } catch (err) {
+      console.error('Failed to load bulk SMS opt-outs:', err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to load opted-out numbers.');
+    } finally {
+      setLoadingBulkSmsOptOuts(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadAllSettings();
     fetchKnowledgeFilesList();
-  }, [loadAllSettings, fetchKnowledgeFilesList]);
+    void loadBulkSmsCampaigns();
+    void loadBulkSmsOptOuts();
+  }, [loadAllSettings, fetchKnowledgeFilesList, loadBulkSmsCampaigns, loadBulkSmsOptOuts]);
+
+  const hasActiveBulkSmsCampaigns = bulkSmsCampaigns.some(
+    (campaign) =>
+      campaign.status === 'scheduled' ||
+      campaign.status === 'running' ||
+      campaign.status === 'waiting_window'
+  );
+
+  useEffect(() => {
+    if (!hasActiveBulkSmsCampaigns) return;
+    const timer = window.setInterval(() => {
+      void loadBulkSmsCampaigns(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveBulkSmsCampaigns, loadBulkSmsCampaigns]);
 
   // Handle updates
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -894,9 +974,34 @@ export default function SettingsView() {
       triggerBanner('error', 'Enter the generic message to send.');
       return;
     }
+    const clampedRate = Math.max(1, Math.min(30, Math.round(Number(bulkSmsRatePerMinute) || 6)));
+    const winStart = bulkSmsWindowStart.trim();
+    const winEnd = bulkSmsWindowEnd.trim();
+    if ((winStart && !winEnd) || (!winStart && winEnd)) {
+      triggerBanner('error', 'Provide both From and Until times for the daily sending window, or leave both blank.');
+      return;
+    }
+    if (winStart && winEnd && winStart >= winEnd) {
+      triggerBanner('error', 'Daily sending window From time must be earlier than Until time.');
+      return;
+    }
+    const needsFooter = bulkSmsIncludeOptOutFooter && !message.toLowerCase().includes('reply stop');
+    const renderedLength = message.length + (needsFooter ? 23 : 0);
+    if (renderedLength > 1600) {
+      triggerBanner('error', `Rendered message is ${renderedLength}/1600 characters. Shorten the message or disable the opt-out footer.`);
+      return;
+    }
+
     const lineName = 'SMS';
+    const scheduleParts: string[] = [`Rate: ${clampedRate}/min`];
+    if (bulkSmsScheduledStartAt.trim()) {
+      scheduleParts.push(`Start (Hobart): ${bulkSmsScheduledStartAt.trim().replace('T', ' ')}`);
+    }
+    if (winStart && winEnd) {
+      scheduleParts.push(`Daily window: ${winStart}–${winEnd} Hobart`);
+    }
     const confirmed = window.confirm(
-      `Send this message to ${recipients.length} number${recipients.length === 1 ? '' : 's'} from ${lineName}?\n\n${message.slice(0, 500)}${message.length > 500 ? '…' : ''}`
+      `Queue this campaign for ${recipients.length} number${recipients.length === 1 ? '' : 's'} from ${lineName}?\n${scheduleParts.join(' | ')}\n\n${message.slice(0, 500)}${message.length > 500 ? '…' : ''}`
     );
     if (!confirmed) return;
 
@@ -907,21 +1012,132 @@ export default function SettingsView() {
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
       setBulkSmsRequestId(requestId);
-      const result = await sendBulkSms(recipients, message, 'primary', requestId);
-      setBulkSmsResult(result);
-      if (result.failed > 0) {
-        triggerBanner('error', `${result.sent} of ${result.requested} SMS messages were sent. Review failed recipients below.`);
+      const campaign = await sendBulkSms({
+        recipients,
+        message,
+        smsAccountKey: 'primary',
+        clientRequestId: requestId,
+        ratePerMinute: clampedRate,
+        scheduledStartAt: bulkSmsScheduledStartAt.trim() || null,
+        windowStartTime: winStart || null,
+        windowEndTime: winEnd || null,
+        includeOptOutFooter: bulkSmsIncludeOptOutFooter,
+        hideFromThread: bulkSmsHideFromThread,
+      });
+      setBulkSmsResult(campaign);
+      setBulkSmsCampaigns((current) => [
+        campaign,
+        ...current.filter((item) => item.id !== campaign.id),
+      ]);
+      if (campaign.duplicate) {
+        triggerBanner('success', 'This campaign request was already queued.');
       } else {
-        triggerBanner('success', `${result.sent} SMS message${result.sent === 1 ? '' : 's'} sent from ${lineName}.`);
-        setBulkSmsRecipients('');
-        setBulkSmsMessage('');
-        setBulkSmsRequestId(null);
+        triggerBanner(
+          'success',
+          `Campaign queued for ${campaign.totalRecipients} recipient${campaign.totalRecipients === 1 ? '' : 's'} (${campaign.status.replace('_', ' ')}).`
+        );
       }
+      setBulkSmsRecipients('');
+      setBulkSmsMessage('');
+      setBulkSmsRequestId(null);
     } catch (err) {
       console.error(err);
       triggerBanner('error', err instanceof Error ? err.message : 'Bulk SMS could not be sent.');
     } finally {
       setSendingBulkSms(false);
+    }
+  };
+
+  const handleCampaignAction = async (
+    campaignId: string,
+    action: 'pause' | 'resume' | 'cancel' | 'retry-failed',
+  ) => {
+    setCampaignActionId(campaignId);
+    try {
+      let updated: BulkSmsCampaign;
+      if (action === 'pause') {
+        updated = await pauseBulkSmsCampaign(campaignId);
+      } else if (action === 'resume') {
+        updated = await resumeBulkSmsCampaign(campaignId);
+      } else if (action === 'cancel') {
+        updated = await cancelBulkSmsCampaign(campaignId);
+      } else {
+        updated = await retryFailedBulkSmsCampaign(campaignId);
+      }
+      setBulkSmsCampaigns((current) =>
+        current.map((item) => (item.id === campaignId ? updated : item))
+      );
+      if (action === 'retry-failed') {
+        setFailedRecipientsByCampaign((current) => {
+          const next = { ...current };
+          delete next[campaignId];
+          return next;
+        });
+        setExpandedFailedCampaignIds((current) => ({ ...current, [campaignId]: false }));
+      }
+      triggerBanner('success', `Campaign ${action.replace('-', ' ')} succeeded (${updated.status.replace('_', ' ')}).`);
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : `Failed to ${action.replace('-', ' ')} campaign.`);
+    } finally {
+      setCampaignActionId(null);
+    }
+  };
+
+  const handleToggleFailedRecipients = async (campaignId: string) => {
+    const isExpanded = Boolean(expandedFailedCampaignIds[campaignId]);
+    if (isExpanded) {
+      setExpandedFailedCampaignIds((current) => ({ ...current, [campaignId]: false }));
+      return;
+    }
+    setExpandedFailedCampaignIds((current) => ({ ...current, [campaignId]: true }));
+    setLoadingFailedCampaignIds((current) => ({ ...current, [campaignId]: true }));
+    try {
+      const detail = await fetchBulkSmsCampaignDetail(campaignId, { status: 'failed', limit: 100 });
+      setFailedRecipientsByCampaign((current) => ({ ...current, [campaignId]: detail.recipients }));
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to load failed recipients.');
+    } finally {
+      setLoadingFailedCampaignIds((current) => ({ ...current, [campaignId]: false }));
+    }
+  };
+
+  const handleAddOptOut = async () => {
+    const phone = newOptOutPhone.trim();
+    if (!phone) {
+      triggerBanner('error', 'Enter a mobile number to opt out.');
+      return;
+    }
+    setAddingOptOut(true);
+    try {
+      const created = await addBulkSmsOptOut(phone, newOptOutReason.trim() || undefined, 'primary');
+      setBulkSmsOptOuts((current) => [
+        created,
+        ...current.filter((item) => item.customerPhone !== created.customerPhone),
+      ]);
+      setNewOptOutPhone('');
+      setNewOptOutReason('');
+      triggerBanner('success', `${created.customerPhone} added to opt-out list.`);
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to add opt-out number.');
+    } finally {
+      setAddingOptOut(false);
+    }
+  };
+
+  const handleRemoveOptOut = async (phone: string, smsAccountKey: 'primary' | 'secondary' = 'primary') => {
+    setRemovingOptOutPhone(phone);
+    try {
+      await removeBulkSmsOptOut(phone, smsAccountKey);
+      setBulkSmsOptOuts((current) => current.filter((item) => item.customerPhone !== phone));
+      triggerBanner('success', `${phone} removed from opt-out list.`);
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to remove opt-out number.');
+    } finally {
+      setRemovingOptOutPhone(null);
     }
   };
 
@@ -1857,6 +2073,40 @@ export default function SettingsView() {
     .map((value) => value.trim())
     .filter(Boolean).length;
 
+  const bulkSmsNeedsFooter =
+    bulkSmsIncludeOptOutFooter && !bulkSmsMessage.toLowerCase().includes('reply stop');
+  const bulkSmsRenderedCharCount = bulkSmsMessage.length + (bulkSmsNeedsFooter ? 23 : 0);
+
+  const formatHobartDateTime = (iso: string | null | undefined): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('en-AU', {
+      timeZone: 'Australia/Hobart',
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+  };
+
+  const getBulkSmsStatusBadge = (status: BulkSmsCampaign['status']): { label: string; className: string } => {
+    switch (status) {
+      case 'running':
+        return { label: 'Running', className: 'bg-indigo-100 text-indigo-800 border-indigo-200' };
+      case 'scheduled':
+        return { label: 'Scheduled', className: 'bg-sky-100 text-sky-800 border-sky-200' };
+      case 'waiting_window':
+        return { label: 'Waiting window', className: 'bg-amber-100 text-amber-800 border-amber-200' };
+      case 'paused':
+        return { label: 'Paused', className: 'bg-slate-200 text-slate-700 border-slate-300' };
+      case 'completed':
+        return { label: 'Completed', className: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+      case 'completed_with_failures':
+        return { label: 'Completed (failures)', className: 'bg-amber-100 text-amber-900 border-amber-300' };
+      case 'cancelled':
+        return { label: 'Cancelled', className: 'bg-rose-100 text-rose-800 border-rose-200' };
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 p-1 sm:p-3 md:p-6 font-sans">
       <div className="w-full max-w-none mx-auto flex flex-col gap-2 sm:gap-3 md:gap-6">
@@ -2487,17 +2737,27 @@ export default function SettingsView() {
             </details>
 
             {/* Bulk SMS */}
-            <details id="bulk-sms" name="settings-sections" className="settings-section scroll-mt-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+            <details
+              id="bulk-sms"
+              name="settings-sections"
+              onToggle={(event) => {
+                if (event.currentTarget.open) {
+                  void loadBulkSmsCampaigns(true);
+                  void loadBulkSmsOptOuts();
+                }
+              }}
+              className="settings-section scroll-mt-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden"
+            >
               <summary className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/50 flex items-center gap-2">
                 <Send className="w-5 h-5 text-indigo-600" />
                 <div>
                   <h2 className="font-bold text-slate-800 text-sm">Bulk SMS</h2>
-                  <p className="text-[10px] text-slate-500">Send the same generic message to a list of mobile numbers from SMS.</p>
+                  <p className="text-[10px] text-slate-500">Queue rate-limited, scheduled, opt-out-aware bulk SMS campaigns from SMS.</p>
                 </div>
               </summary>
-              <div className="p-3 sm:p-5 flex flex-col gap-4">
+              <div className="p-3 sm:p-5 flex flex-col gap-5">
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[10px] leading-relaxed text-amber-800">
-                  Messages are sent from SMS. Only send to people who have consented to receive SMS. Numbers are checked before sending, duplicates are sent once, and each accepted SMS appears in its conversation history.
+                  Messages are sent from SMS. Only send to people who have consented to receive SMS. Duplicates and opted-out or blocked numbers are skipped automatically.
                 </div>
 
                 <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
@@ -2509,12 +2769,12 @@ export default function SettingsView() {
                       setBulkSmsRequestId(null);
                     }}
                     disabled={sendingBulkSms}
-                    rows={7}
+                    rows={6}
                     placeholder={'0412 345 678\n0412 345 679\n+61 412 345 680'}
                     className="rounded border border-slate-300 bg-slate-50 p-2 text-xs font-mono font-normal disabled:opacity-50"
                   />
-                  <span className={`font-normal ${bulkSmsRecipientCount > 100 ? 'text-rose-600' : 'text-slate-500'}`}>
-                    {bulkSmsRecipientCount} recipient{bulkSmsRecipientCount === 1 ? '' : 's'} detected (up to 100). Use one number per line, or separate numbers with commas.
+                  <span className="font-normal text-slate-500">
+                    {bulkSmsRecipientCount} recipient{bulkSmsRecipientCount === 1 ? '' : 's'} detected. Use one number per line, or separate numbers with commas.
                   </span>
                 </label>
 
@@ -2532,34 +2792,394 @@ export default function SettingsView() {
                     placeholder="Write the message every recipient should receive."
                     className="rounded border border-slate-300 bg-slate-50 p-2 text-xs font-normal disabled:opacity-50"
                   />
-                  <span className="text-right font-normal text-slate-500">{bulkSmsMessage.length}/1600</span>
+                  <div className="flex items-center justify-between text-[10px] font-normal">
+                    <span className="text-slate-500">
+                      {bulkSmsNeedsFooter ? 'Includes +23 chars for "Reply STOP to opt out" footer.' : ''}
+                    </span>
+                    <span className={bulkSmsRenderedCharCount > 1600 ? 'font-semibold text-rose-600' : 'text-slate-500'}>
+                      {bulkSmsRenderedCharCount}/1600
+                    </span>
+                  </div>
                 </label>
 
+                {/* Campaign Options */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex flex-col gap-3">
+                  <div className="text-[11px] font-bold text-slate-700">Campaign delivery &amp; compliance options</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
+                      Messages per minute (1–30)
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={bulkSmsRatePerMinute}
+                        onChange={(event) => {
+                          setBulkSmsRatePerMinute(Number(event.target.value));
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-normal disabled:opacity-50"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
+                      Scheduled start (Hobart local time)
+                      <input
+                        type="datetime-local"
+                        value={bulkSmsScheduledStartAt}
+                        onChange={(event) => {
+                          setBulkSmsScheduledStartAt(event.target.value);
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-normal disabled:opacity-50"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
+                      Daily sending window From
+                      <input
+                        type="time"
+                        value={bulkSmsWindowStart}
+                        onChange={(event) => {
+                          setBulkSmsWindowStart(event.target.value);
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-normal disabled:opacity-50"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
+                      Daily sending window Until
+                      <input
+                        type="time"
+                        value={bulkSmsWindowEnd}
+                        onChange={(event) => {
+                          setBulkSmsWindowEnd(event.target.value);
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-normal disabled:opacity-50"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Optional daily window (e.g. 09:00 to 16:00 Hobart time): sending pauses automatically outside this daily window and resumes when the window opens next.
+                  </p>
+
+                  <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkSmsIncludeOptOutFooter}
+                        onChange={(event) => {
+                          setBulkSmsIncludeOptOutFooter(event.target.checked);
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Append &quot;Reply STOP to opt out&quot; footer</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkSmsHideFromThread}
+                        onChange={(event) => {
+                          setBulkSmsHideFromThread(event.target.checked);
+                          setBulkSmsRequestId(null);
+                        }}
+                        disabled={sendingBulkSms}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Keep bulk messages out of inbox threads</span>
+                    </label>
+                  </div>
+                </div>
+
                 <div className="flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-[10px] text-slate-500">You will be asked to confirm the line, recipient count, and message before delivery.</p>
+                  <p className="text-[10px] text-slate-500">You will be asked to confirm the line, recipient count, rate, and message before queueing.</p>
                   <button
                     type="button"
                     onClick={() => void handleBulkSms()}
-                    disabled={sendingBulkSms || bulkSmsRecipientCount === 0 || bulkSmsRecipientCount > 100 || !bulkSmsMessage.trim()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={sendingBulkSms || bulkSmsRecipientCount === 0 || !bulkSmsMessage.trim() || bulkSmsRenderedCharCount > 1600}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                   >
                     {sendingBulkSms ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                    {sendingBulkSms ? 'Sending…' : `Send to ${bulkSmsRecipientCount || 0}`}
+                    {sendingBulkSms ? 'Queueing…' : `Queue campaign (${bulkSmsRecipientCount || 0})`}
                   </button>
                 </div>
 
                 {bulkSmsResult && (
-                  <div className={`rounded-lg border p-3 text-xs ${bulkSmsResult.failed ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
-                    <p className="font-bold">{bulkSmsResult.sent} sent{bulkSmsResult.duplicates ? `, ${bulkSmsResult.duplicates} already processed` : ''}{bulkSmsResult.failed ? `, ${bulkSmsResult.failed} failed` : ''}.</p>
-                    {bulkSmsResult.failed > 0 && (
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-[10px]">
-                        {bulkSmsResult.results.filter((result) => result.status === 'failed').slice(0, 5).map((result) => (
-                          <li key={result.phone}>{result.phone}: {result.error || 'Delivery failed.'}</li>
-                        ))}
-                      </ul>
-                    )}
+                  <div className={`rounded-lg border p-3 text-xs ${bulkSmsResult.failedCount > 0 ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
+                    <p className="font-bold">
+                      Campaign {bulkSmsResult.status.replace('_', ' ')}: {bulkSmsResult.sentCount} sent / {bulkSmsResult.totalRecipients} total
+                      {bulkSmsResult.skippedCount > 0 ? `, ${bulkSmsResult.skippedCount} skipped` : ''}
+                      {bulkSmsResult.failedCount > 0 ? `, ${bulkSmsResult.failedCount} failed` : ''}.
+                    </p>
                   </div>
                 )}
+
+                {/* Campaigns Section */}
+                <div className="border-t border-slate-200 pt-4 flex flex-col gap-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                        Campaigns
+                        {hasActiveBulkSmsCampaigns && (
+                          <span className="text-[10px] font-normal text-indigo-600">(auto-refreshing every 4s)</span>
+                        )}
+                      </h3>
+                      <p className="text-[10px] text-slate-500">Monitor progress, pause/resume, cancel, or retry failed recipients.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadBulkSmsCampaigns()}
+                      disabled={loadingBulkSmsCampaigns}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingBulkSmsCampaigns ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+
+                  {loadingBulkSmsCampaigns && bulkSmsCampaigns.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-3">Loading campaigns…</div>
+                  ) : bulkSmsCampaigns.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                      No bulk SMS campaigns yet.
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {bulkSmsCampaigns.map((campaign) => {
+                        const badge = getBulkSmsStatusBadge(campaign.status);
+                        const isActionBusy = campaignActionId === campaign.id;
+                        const canPause =
+                          campaign.status === 'scheduled' ||
+                          campaign.status === 'running' ||
+                          campaign.status === 'waiting_window';
+                        const canResume = campaign.status === 'paused';
+                        const canCancel =
+                          campaign.status === 'scheduled' ||
+                          campaign.status === 'running' ||
+                          campaign.status === 'waiting_window' ||
+                          campaign.status === 'paused';
+                        const canRetryFailed =
+                          campaign.failedCount > 0 &&
+                          campaign.status !== 'scheduled' &&
+                          campaign.status !== 'running' &&
+                          campaign.status !== 'waiting_window';
+                        const isFailedExpanded = Boolean(expandedFailedCampaignIds[campaign.id]);
+                        const failedRecipients = failedRecipientsByCampaign[campaign.id] || [];
+                        const isLoadingFailed = Boolean(loadingFailedCampaignIds[campaign.id]);
+
+                        return (
+                          <div key={campaign.id} className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 flex flex-col gap-2">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.className}`}>
+                                  {badge.label}
+                                </span>
+                                <span className="text-[11px] font-semibold text-slate-700">
+                                  {campaign.sentCount} / {campaign.totalRecipients} sent
+                                </span>
+                                {campaign.failedCount > 0 && (
+                                  <span className="text-[11px] font-semibold text-rose-600">
+                                    {campaign.failedCount} failed
+                                  </span>
+                                )}
+                                {campaign.skippedCount > 0 && (
+                                  <span className="text-[11px] text-slate-500">
+                                    {campaign.skippedCount} skipped
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-slate-500">
+                                  • {campaign.ratePerMinute}/min
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {canPause && (
+                                  <button
+                                    type="button"
+                                    disabled={isActionBusy}
+                                    onClick={() => void handleCampaignAction(campaign.id, 'pause')}
+                                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Pause className="w-3 h-3" /> Pause
+                                  </button>
+                                )}
+                                {canResume && (
+                                  <button
+                                    type="button"
+                                    disabled={isActionBusy}
+                                    onClick={() => void handleCampaignAction(campaign.id, 'resume')}
+                                    className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Play className="w-3 h-3" /> Resume
+                                  </button>
+                                )}
+                                {canCancel && (
+                                  <button
+                                    type="button"
+                                    disabled={isActionBusy}
+                                    onClick={() => void handleCampaignAction(campaign.id, 'cancel')}
+                                    className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <XCircle className="w-3 h-3" /> Cancel
+                                  </button>
+                                )}
+                                {canRetryFailed && (
+                                  <button
+                                    type="button"
+                                    disabled={isActionBusy}
+                                    onClick={() => void handleCampaignAction(campaign.id, 'retry-failed')}
+                                    className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" /> Retry failed
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <p className="text-xs text-slate-700 bg-white rounded border border-slate-200 px-2.5 py-1.5 whitespace-pre-wrap break-words">
+                              {campaign.message.length > 180 ? `${campaign.message.slice(0, 180)}…` : campaign.message}
+                            </p>
+
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
+                              <span>Created: {formatHobartDateTime(campaign.createdAt)}</span>
+                              {campaign.scheduledStartAt && (
+                                <span>Scheduled start: {formatHobartDateTime(campaign.scheduledStartAt)}</span>
+                              )}
+                              {campaign.windowStartTime && campaign.windowEndTime && (
+                                <span>Window: {campaign.windowStartTime}–{campaign.windowEndTime} Hobart</span>
+                              )}
+                              {campaign.nextSendAt && (
+                                <span>Next send: {formatHobartDateTime(campaign.nextSendAt)}</span>
+                              )}
+                              <span>{campaign.hideFromThread ? 'Hidden from inbox' : 'Shown in inbox'}</span>
+                            </div>
+
+                            {campaign.failedCount > 0 && (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleFailedRecipients(campaign.id)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:text-rose-800 cursor-pointer"
+                                >
+                                  {isFailedExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                  {isFailedExpanded ? 'Hide failed recipients' : `View ${campaign.failedCount} failed recipient${campaign.failedCount === 1 ? '' : 's'}`}
+                                </button>
+                                {isFailedExpanded && (
+                                  <div className="mt-2 rounded border border-rose-200 bg-rose-50/70 p-2">
+                                    {isLoadingFailed ? (
+                                      <p className="text-[11px] text-rose-700">Loading failed recipients…</p>
+                                    ) : failedRecipients.length === 0 ? (
+                                      <p className="text-[11px] text-slate-600">No failed recipients found.</p>
+                                    ) : (
+                                      <ul className="space-y-1 text-[11px] text-rose-900">
+                                        {failedRecipients.map((recipient) => (
+                                          <li key={recipient.id} className="font-mono text-[10px]">
+                                            <span className="font-bold">{recipient.customerPhone}</span>: {recipient.error || 'Delivery failed.'}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Opted-Out Numbers Panel */}
+                <div className="border-t border-slate-200 pt-4 flex flex-col gap-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <Ban className="w-3.5 h-3.5 text-rose-600" />
+                        Opted-Out Numbers ({bulkSmsOptOuts.length})
+                      </h3>
+                      <p className="text-[10px] text-slate-500">Numbers opted out via STOP reply or added manually are automatically skipped in bulk campaigns.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadBulkSmsOptOuts()}
+                      disabled={loadingBulkSmsOptOuts}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingBulkSmsOptOuts ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={newOptOutPhone}
+                      onChange={(event) => setNewOptOutPhone(event.target.value)}
+                      placeholder="Mobile number (e.g. 0412 345 678)"
+                      disabled={addingOptOut}
+                      className="flex-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-mono disabled:opacity-50"
+                    />
+                    <input
+                      type="text"
+                      value={newOptOutReason}
+                      onChange={(event) => setNewOptOutReason(event.target.value)}
+                      placeholder="Optional reason"
+                      disabled={addingOptOut}
+                      className="flex-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleAddOptOut()}
+                      disabled={addingOptOut || !newOptOutPhone.trim()}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-900 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {addingOptOut ? 'Adding…' : 'Add opt-out'}
+                    </button>
+                  </div>
+
+                  {loadingBulkSmsOptOuts && bulkSmsOptOuts.length === 0 ? (
+                    <div className="text-xs text-slate-500">Loading opted-out numbers…</div>
+                  ) : bulkSmsOptOuts.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                      No opted-out numbers recorded.
+                    </div>
+                  ) : (
+                    <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                      {bulkSmsOptOuts.map((item) => (
+                        <div key={item.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs bg-white">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span className="font-mono font-bold text-slate-800">{item.customerPhone}</span>
+                            <span className="text-[10px] rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">{item.source}</span>
+                            <span className="text-[10px] text-slate-500">{formatHobartDateTime(item.optedOutAt)}</span>
+                            {item.triggerText && (
+                              <span className="text-[10px] text-slate-500 italic">&ldquo;{item.triggerText}&rdquo;</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveOptOut(item.customerPhone, item.smsAccountKey)}
+                            disabled={removingOptOutPhone === item.customerPhone}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[10px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </details>
 

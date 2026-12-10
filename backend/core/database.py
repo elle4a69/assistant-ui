@@ -212,6 +212,10 @@ def ensure_additive_schema(target_engine=None) -> None:
                     if col_name not in msg_cols:
                         conn.exec_driver_sql(f'ALTER TABLE messages ADD COLUMN "{col_name}" {col_type}')
                 conn.commit()
+            bulk_rec_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(bulk_sms_recipients)").fetchall()}
+            if bulk_rec_cols and "position" not in bulk_rec_cols:
+                conn.exec_driver_sql('ALTER TABLE bulk_sms_recipients ADD COLUMN "position" INTEGER NOT NULL DEFAULT 0')
+                conn.commit()
     except Exception:
         pass
 

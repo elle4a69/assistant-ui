@@ -1008,80 +1008,269 @@ export async function sendThreadMmsReply(
 
 
 
-export interface BulkSmsRecipientResult {
+export type BulkSmsCampaignStatus =
+  | 'scheduled'
+  | 'waiting_window'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'completed_with_failures'
+  | 'cancelled';
 
-  phone: string;
+export type BulkSmsRecipientStatus =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'skipped_opted_out'
+  | 'skipped_blocked'
+  | 'cancelled';
 
-  status: 'sent' | 'duplicate' | 'failed';
-
-  error?: string;
-
+export interface BulkSmsSendOptions {
+  recipients: string[];
+  message: string;
+  ratePerMinute?: number;
+  scheduledStartAt?: string | null;
+  windowStartTime?: string | null;
+  windowEndTime?: string | null;
+  includeOptOutFooter?: boolean;
+  hideFromThread?: boolean;
+  clientRequestId: string;
+  smsAccountKey?: 'primary' | 'secondary';
 }
 
-
-
-export interface BulkSmsResult {
-
-  status: 'success' | 'partial';
-
-  requested: number;
-
-  sent: number;
-
-  duplicates: number;
-
-  failed: number;
-
-  results: BulkSmsRecipientResult[];
-
+export interface BulkSmsCampaign {
+  id: string;
+  clientRequestId: string;
+  smsAccountKey: 'primary' | 'secondary';
+  message: string;
+  renderedMessage: string;
+  includeOptOutFooter: boolean;
+  hideFromThread: boolean;
+  ratePerMinute: number;
+  scheduledStartAt: string | null;
+  windowStartTime: string | null;
+  windowEndTime: string | null;
+  status: BulkSmsCampaignStatus;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
+  pendingCount: number;
+  lastSentAt: string | null;
+  nextSendAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  completedAt: string | null;
+  duplicate?: boolean;
 }
 
+export type BulkSmsResult = BulkSmsCampaign;
 
+export interface BulkSmsCampaignListResponse {
+  campaigns: BulkSmsCampaign[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BulkSmsCampaignRecipient {
+  id: string;
+  customerPhone: string;
+  status: BulkSmsRecipientStatus;
+  error: string | null;
+  providerMessageId: string | null;
+  gatewayMessageId: string | null;
+  attemptCount: number;
+  sentAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface BulkSmsCampaignDetail extends BulkSmsCampaign {
+  recipients: BulkSmsCampaignRecipient[];
+  recipientsTotal: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BulkSmsOptOutItem {
+  id: string;
+  smsAccountKey: 'primary' | 'secondary';
+  customerPhone: string;
+  source: string;
+  triggerText: string | null;
+  optedOutAt: string | null;
+}
+
+export interface BulkSmsOptOutListResponse {
+  optOuts: BulkSmsOptOutItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+async function parseBulkSmsApiError(response: Response, fallback: string): Promise<string> {
+  const payload = await response.json().catch(() => null);
+  const detail = typeof payload?.detail === 'string'
+    ? payload.detail
+    : Array.isArray(payload?.detail)
+      ? payload.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ')
+      : '';
+  return detail || fallback;
+}
 
 export async function sendBulkSms(
-
-  recipients: string[],
-
-  message: string,
-
-  smsAccountKey: 'primary',
-
-  clientRequestId: string,
-
+  options: BulkSmsSendOptions,
 ): Promise<BulkSmsResult> {
-
   const response = await apiFetch(`${API_BASE}/api/settings/bulk-sms`, {
-
     method: 'POST',
-
     credentials: 'same-origin',
-
     headers: { 'Content-Type': 'application/json' },
-
-    body: JSON.stringify({ recipients, message, smsAccountKey, clientRequestId }),
-
+    body: JSON.stringify({
+      recipients: options.recipients,
+      message: options.message,
+      smsAccountKey: options.smsAccountKey ?? 'primary',
+      clientRequestId: options.clientRequestId,
+      ratePerMinute: options.ratePerMinute ?? 6,
+      scheduledStartAt: options.scheduledStartAt ?? null,
+      windowStartTime: options.windowStartTime ?? null,
+      windowEndTime: options.windowEndTime ?? null,
+      includeOptOutFooter: options.includeOptOutFooter ?? true,
+      hideFromThread: options.hideFromThread ?? true,
+    }),
   });
-
   if (!response.ok) {
-
-    const payload = await response.json().catch(() => null);
-
-    const detail = typeof payload?.detail === 'string'
-
-      ? payload.detail
-
-      : Array.isArray(payload?.detail)
-
-        ? payload.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ')
-
-        : '';
-
-    throw new Error(detail || 'Bulk SMS could not be sent.');
-
+    throw new Error(await parseBulkSmsApiError(response, 'Bulk SMS could not be sent.'));
   }
-
   return response.json();
+}
 
+export async function fetchBulkSmsCampaigns(
+  limit = 50,
+  offset = 0,
+): Promise<BulkSmsCampaignListResponse> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const response = await apiFetch(`${API_BASE}/api/settings/bulk-sms/campaigns?${params.toString()}`, {
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to load bulk SMS campaigns.'));
+  }
+  return response.json();
+}
+
+export async function fetchBulkSmsCampaignDetail(
+  campaignId: string,
+  params?: { limit?: number; offset?: number; status?: string },
+): Promise<BulkSmsCampaignDetail> {
+  const query = new URLSearchParams();
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+  if (params?.status) query.set('status', params.status);
+  const qs = query.toString();
+  const response = await apiFetch(
+    `${API_BASE}/api/settings/bulk-sms/campaigns/${encodeURIComponent(campaignId)}${qs ? `?${qs}` : ''}`,
+    { credentials: 'same-origin' },
+  );
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to load campaign details.'));
+  }
+  return response.json();
+}
+
+async function postBulkSmsCampaignAction(
+  campaignId: string,
+  action: 'pause' | 'resume' | 'cancel' | 'retry-failed',
+  fallbackError: string,
+): Promise<BulkSmsCampaign> {
+  const response = await apiFetch(
+    `${API_BASE}/api/settings/bulk-sms/campaigns/${encodeURIComponent(campaignId)}/${action}`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, fallbackError));
+  }
+  return response.json();
+}
+
+export function pauseBulkSmsCampaign(campaignId: string): Promise<BulkSmsCampaign> {
+  return postBulkSmsCampaignAction(campaignId, 'pause', 'Failed to pause bulk SMS campaign.');
+}
+
+export function resumeBulkSmsCampaign(campaignId: string): Promise<BulkSmsCampaign> {
+  return postBulkSmsCampaignAction(campaignId, 'resume', 'Failed to resume bulk SMS campaign.');
+}
+
+export function cancelBulkSmsCampaign(campaignId: string): Promise<BulkSmsCampaign> {
+  return postBulkSmsCampaignAction(campaignId, 'cancel', 'Failed to cancel bulk SMS campaign.');
+}
+
+export function retryFailedBulkSmsCampaign(campaignId: string): Promise<BulkSmsCampaign> {
+  return postBulkSmsCampaignAction(campaignId, 'retry-failed', 'Failed to retry failed recipients.');
+}
+
+export async function fetchBulkSmsOptOuts(
+  smsAccountKey?: 'primary' | 'secondary',
+  limit = 100,
+  offset = 0,
+): Promise<BulkSmsOptOutListResponse> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (smsAccountKey) params.set('smsAccountKey', smsAccountKey);
+  const response = await apiFetch(`${API_BASE}/api/settings/bulk-sms/opt-outs?${params.toString()}`, {
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to load opted-out numbers.'));
+  }
+  return response.json();
+}
+
+export async function addBulkSmsOptOut(
+  phone: string,
+  reason?: string,
+  smsAccountKey: 'primary' | 'secondary' = 'primary',
+): Promise<BulkSmsOptOutItem> {
+  const response = await apiFetch(`${API_BASE}/api/settings/bulk-sms/opt-outs`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      phone,
+      smsAccountKey,
+      reason: reason?.trim() || null,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to add opt-out number.'));
+  }
+  return response.json();
+}
+
+export async function removeBulkSmsOptOut(
+  phone: string,
+  smsAccountKey: 'primary' | 'secondary' = 'primary',
+): Promise<{ status: string; optedOut: boolean }> {
+  const params = new URLSearchParams({
+    phone,
+    smsAccountKey,
+  });
+  const response = await apiFetch(`${API_BASE}/api/settings/bulk-sms/opt-outs?${params.toString()}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw new Error(await parseBulkSmsApiError(response, 'Failed to remove opt-out number.'));
+  }
+  return response.json();
 }
 
 

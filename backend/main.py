@@ -70,6 +70,7 @@ from backend.services import (
     notification_service,
     bootcamp_service,
     appointment_workflow_service,
+    bulk_sms_service,
 )
 
 # Curator
@@ -156,6 +157,7 @@ async def lifespan(application: FastAPI):
     load_knowledge_base()
     # Run synchronous startup recovery
     recover_interrupted_agent_console_runs()
+    recover_interrupted_bulk_sms_recipients()
 
     # Launch background tasks
     tasks = [
@@ -168,6 +170,7 @@ async def lifespan(application: FastAPI):
         asyncio.create_task(start_gateway_heartbeat_worker()),
         asyncio.create_task(start_coding_task_watchdog_worker()),
         asyncio.create_task(appointment_workflow_worker()),
+        asyncio.create_task(start_bulk_sms_worker()),
     ]
     try:
         yield

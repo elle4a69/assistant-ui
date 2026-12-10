@@ -1647,6 +1647,123 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/bulk-sms/campaigns",
+    "name": "get_bulk_sms_campaigns",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_bulk_sms_campaigns",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/campaigns/{campaign_id}",
+    "name": "get_bulk_sms_campaign",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_bulk_sms_campaign",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/campaigns/{campaign_id}/pause",
+    "name": "pause_bulk_sms_campaign_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "pause_bulk_sms_campaign_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/campaigns/{campaign_id}/resume",
+    "name": "resume_bulk_sms_campaign_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "resume_bulk_sms_campaign_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/campaigns/{campaign_id}/cancel",
+    "name": "cancel_bulk_sms_campaign_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "cancel_bulk_sms_campaign_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/campaigns/{campaign_id}/retry-failed",
+    "name": "retry_failed_bulk_sms_campaign_route",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "retry_failed_bulk_sms_campaign_route",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/opt-outs",
+    "name": "get_bulk_sms_opt_outs",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_bulk_sms_opt_outs",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/opt-outs",
+    "name": "add_bulk_sms_opt_out",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "add_bulk_sms_opt_out",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/bulk-sms/opt-outs",
+    "name": "delete_bulk_sms_opt_out",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_bulk_sms_opt_out",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/business-variables",
     "name": "get_business_variables",
     "route_type": "APIRoute",

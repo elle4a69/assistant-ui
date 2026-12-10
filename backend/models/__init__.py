@@ -33,6 +33,9 @@ try:
         ThreadEvent,
         DeviceTelemetry,
         EmergencyEvent,
+        BulkSmsOptOut,
+        BulkSmsCampaign,
+        BulkSmsRecipient,
     )
 except ImportError:
     from models.domain import (
@@ -62,6 +65,9 @@ except ImportError:
         ThreadEvent,
         DeviceTelemetry,
         EmergencyEvent,
+        BulkSmsOptOut,
+        BulkSmsCampaign,
+        BulkSmsRecipient,
     )
 
 __all__ = [
@@ -91,4 +97,7 @@ __all__ = [
     "OperationsAgentRun",
     "OperationsAgentEvent",
     "OutboundQueueMessage",
+    "BulkSmsOptOut",
+    "BulkSmsCampaign",
+    "BulkSmsRecipient",
 ]

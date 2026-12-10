@@ -43,9 +43,22 @@ try:
     from backend.schemas.domain import (
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
+        BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
         AiPhotoUpdateInput,
+    )
+    from backend.services.bulk_sms_service import (
+        cancel_bulk_sms_campaign,
+        create_bulk_sms_campaign,
+        get_bulk_sms_campaign_detail,
+        list_bulk_sms_campaigns,
+        list_bulk_sms_opt_outs,
+        pause_bulk_sms_campaign,
+        record_bulk_sms_opt_out,
+        remove_bulk_sms_opt_out,
+        resume_bulk_sms_campaign,
+        retry_failed_bulk_sms_campaign,
     )
     from backend.services.settings_service import (
         load_business_variables,
@@ -111,9 +124,22 @@ except ImportError:
     from schemas.domain import (
         BusinessVariablesInput, LineProfilesInput, LineAutoReplyInput, QuickReplyInput,
         SettingsUpdateInput, FirstContactAutoresponderAccountsInput, BulkSmsSendInput,
+        BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
         AiPhotoUpdateInput,
+    )
+    from services.bulk_sms_service import (
+        cancel_bulk_sms_campaign,
+        create_bulk_sms_campaign,
+        get_bulk_sms_campaign_detail,
+        list_bulk_sms_campaigns,
+        list_bulk_sms_opt_outs,
+        pause_bulk_sms_campaign,
+        record_bulk_sms_opt_out,
+        remove_bulk_sms_opt_out,
+        resume_bulk_sms_campaign,
+        retry_failed_bulk_sms_campaign,
     )
     from services.settings_service import (
         load_business_variables,
@@ -245,126 +271,105 @@ def unblock_contact(
 
 @router.post("/api/settings/bulk-sms")
 def send_bulk_sms(payload: BulkSmsSendInput, db: Session = Depends(get_db)):
-    """Send one owner-confirmed SMS to a validated, de-duplicated list of mobiles.
+    """Create and enqueue a persistent, rate-limited, window-aware bulk SMS campaign."""
+    return create_bulk_sms_campaign(db, payload)
 
-    Each accepted delivery is recorded in the account-specific conversation so the
-    normal inbox and message export remain an accurate history of the campaign.
-    A client request ID makes a browser retry safe for each individual recipient.
-    """
-    recipients: List[str] = []
-    invalid_positions: List[int] = []
-    seen = set()
-    for position, raw_phone in enumerate(payload.recipients, start=1):
-        normalized = mobilemessage_service.normalize_sms_destination(raw_phone)
-        if not normalized:
-            invalid_positions.append(position)
-            continue
-        customer_phone = canonical_phone_number(normalized)
-        if customer_phone and customer_phone not in seen:
-            seen.add(customer_phone)
-            recipients.append(customer_phone)
 
-    if invalid_positions:
-        positions = ", ".join(map(str, invalid_positions))
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid Australian mobile number on line or entry: {positions}.",
-        )
-    if not recipients:
-        raise HTTPException(status_code=422, detail="Add at least one valid Australian mobile number.")
+@router.get("/api/settings/bulk-sms/campaigns")
+def get_bulk_sms_campaigns(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    return list_bulk_sms_campaigns(db, limit=limit, offset=offset)
 
-    results: List[Dict[str, str]] = []
-    for customer_phone in recipients:
-        # Keep gateway dispatches serialized, as with a manual conversation
-        # reply, but release the lock between recipients so other sends are not
-        # held behind an entire campaign.
-        with OUTBOUND_SMS_SEND_LOCK:
-            now = datetime.utcnow()
-            thread = db.query(Thread).filter(
-                Thread.sms_account_key == payload.smsAccountKey,
-                Thread.customer_phone == customer_phone,
-            ).first()
-            message_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"assistant-ui:bulk-sms:{payload.clientRequestId}:{payload.smsAccountKey}:{customer_phone}",
-            ))
-            existing_message = db.query(Message).filter(Message.id == message_id).first()
-            if existing_message:
-                results.append({"phone": customer_phone, "status": "duplicate"})
-                continue
 
-            if not thread:
-                thread = Thread(
-                    id=str(uuid.uuid4()),
-                    customer_phone=customer_phone,
-                    sms_account_key=payload.smsAccountKey,
-                    state="auto-reply",
-                    priority="medium",
-                    sla_due_at=now + timedelta(hours=24),
-                    unread_count=0,
-                    created_at=now,
-                    updated_at=now,
-                )
+@router.get("/api/settings/bulk-sms/campaigns/{campaign_id}")
+def get_bulk_sms_campaign(
+    campaign_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    status: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    return get_bulk_sms_campaign_detail(
+        db, campaign_id, limit=limit, offset=offset, status_filter=status
+    )
 
-            dispatch_result = mobilemessage_service.send_sms(
-                customer_phone,
-                payload.message,
-                idempotency_key=message_id,
-                account_key=payload.smsAccountKey,
-            )
-            delivery_failure = mobilemessage_service.delivery_error(dispatch_result)
-            if delivery_failure:
-                results.append({
-                    "phone": customer_phone,
-                    "status": "failed",
-                    "error": delivery_failure[:300],
-                })
-                continue
 
-            try:
-                db.add(thread)
-                outbound_msg = Message(
-                    id=message_id,
-                    thread_id=thread.id,
-                    role="agent",
-                    text=payload.message,
-                    provider_message_id=f"bulk-send:{payload.clientRequestId}",
-                    at=now,
-                )
-                mobilemessage_service.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
-                db.add(outbound_msg)
-                db.add(ThreadEvent(
-                    id=str(uuid.uuid4()),
-                    thread_id=thread.id,
-                    type="bulk-sms-sent",
-                    agent_id="settings-bulk-sms",
-                    meta=json.dumps({"request_id": payload.clientRequestId}),
-                    at=now,
-                ))
-                thread.updated_at = now
-                thread.unread_count = 0
-                db.commit()
-                results.append({"phone": customer_phone, "status": "sent"})
-            except Exception:
-                db.rollback()
-                logger.exception("Bulk SMS was accepted but its local message record could not be saved")
-                results.append({
-                    "phone": customer_phone,
-                    "status": "failed",
-                    "error": "SMS was accepted, but its local history could not be saved. Retrying this batch is safe.",
-                })
+@router.post("/api/settings/bulk-sms/campaigns/{campaign_id}/pause")
+def pause_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_db)):
+    return pause_bulk_sms_campaign(db, campaign_id)
 
-    sent = sum(result["status"] == "sent" for result in results)
-    duplicates = sum(result["status"] == "duplicate" for result in results)
-    failed = sum(result["status"] == "failed" for result in results)
+
+@router.post("/api/settings/bulk-sms/campaigns/{campaign_id}/resume")
+def resume_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_db)):
+    return resume_bulk_sms_campaign(db, campaign_id)
+
+
+@router.post("/api/settings/bulk-sms/campaigns/{campaign_id}/cancel")
+def cancel_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_db)):
+    return cancel_bulk_sms_campaign(db, campaign_id)
+
+
+@router.post("/api/settings/bulk-sms/campaigns/{campaign_id}/retry-failed")
+def retry_failed_bulk_sms_campaign_route(campaign_id: str, db: Session = Depends(get_db)):
+    return retry_failed_bulk_sms_campaign(db, campaign_id)
+
+
+@router.get("/api/settings/bulk-sms/opt-outs")
+def get_bulk_sms_opt_outs(
+    smsAccountKey: Optional[Literal["primary", "secondary"]] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    return list_bulk_sms_opt_outs(
+        db, sms_account_key=smsAccountKey, limit=limit, offset=offset
+    )
+
+
+@router.post("/api/settings/bulk-sms/opt-outs")
+def add_bulk_sms_opt_out(payload: BulkSmsOptOutInput, db: Session = Depends(get_db)):
+    mm = _dyn("mobilemessage_service", mobilemessage_service)
+    normalized = mm.normalize_sms_destination(payload.phone)
+    if not normalized:
+        raise HTTPException(status_code=422, detail="Invalid Australian mobile number.")
+    canonical_phone = canonical_phone_number(normalized)
+    row = record_bulk_sms_opt_out(
+        db,
+        payload.smsAccountKey,
+        canonical_phone,
+        source="manual_admin",
+        trigger_text=payload.reason,
+    )
+    db.commit()
+    db.refresh(row)
     return {
-        "status": "success" if failed == 0 else "partial",
-        "requested": len(recipients),
-        "sent": sent,
-        "duplicates": duplicates,
-        "failed": failed,
-        "results": results,
+        "id": row.id,
+        "smsAccountKey": row.sms_account_key,
+        "customerPhone": row.customer_phone,
+        "source": row.source,
+        "triggerText": row.trigger_text,
+        "optedOutAt": format_dt(row.opted_out_at),
     }
+
+
+@router.delete("/api/settings/bulk-sms/opt-outs")
+def delete_bulk_sms_opt_out(
+    smsAccountKey: Literal["primary", "secondary"] = Query(default="primary"),
+    phone: Optional[str] = Query(default=None),
+    customerPhone: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    raw_phone = (phone or customerPhone or "").strip()
+    if not raw_phone:
+        raise HTTPException(status_code=422, detail="Phone number is required.")
+    canonical_phone = canonical_phone_number(raw_phone)
+    if not remove_bulk_sms_opt_out(db, smsAccountKey, canonical_phone):
+        raise HTTPException(status_code=404, detail="Bulk SMS opt-out not found.")
+    db.commit()
+    return {"status": "success", "optedOut": False}
 
 
 @router.get("/api/settings/business-variables")
@@ -1150,6 +1155,15 @@ __all__ = [
     "list_blocked_contacts",
     "unblock_contact",
     "send_bulk_sms",
+    "get_bulk_sms_campaigns",
+    "get_bulk_sms_campaign",
+    "pause_bulk_sms_campaign_route",
+    "resume_bulk_sms_campaign_route",
+    "cancel_bulk_sms_campaign_route",
+    "retry_failed_bulk_sms_campaign_route",
+    "get_bulk_sms_opt_outs",
+    "add_bulk_sms_opt_out",
+    "delete_bulk_sms_opt_out",
     "get_business_variables",
     "save_business_variables",
     "get_line_profiles",

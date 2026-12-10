@@ -470,6 +470,72 @@ class AppointmentAuditLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
+class BulkSmsOptOut(Base):
+    """Per-account opt-out list for bulk SMS campaigns (never blocks normal 1:1 threads)."""
+    __tablename__ = "bulk_sms_opt_outs"
+    __table_args__ = (
+        UniqueConstraint("sms_account_key", "customer_phone", name="uq_bulk_sms_opt_outs_account_phone"),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    sms_account_key = Column(String, nullable=False, default="primary", index=True)
+    customer_phone = Column(String, nullable=False, index=True)
+    source = Column(String, nullable=False, default="inbound_stop")
+    trigger_text = Column(Text, nullable=True)
+    opted_out_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class BulkSmsCampaign(Base):
+    """Persistent, rate-limited, window-aware bulk SMS campaign."""
+    __tablename__ = "bulk_sms_campaigns"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    client_request_id = Column(String, nullable=False, unique=True, index=True)
+    sms_account_key = Column(String, nullable=False, default="primary", index=True)
+    message = Column(Text, nullable=False)
+    rendered_message = Column(Text, nullable=False)
+    include_opt_out_footer = Column(Boolean, nullable=False, default=True)
+    hide_from_thread = Column(Boolean, nullable=False, default=True)
+    rate_per_minute = Column(Integer, nullable=False, default=6)
+    scheduled_start_at = Column(DateTime, nullable=True)  # naive UTC
+    window_start_time = Column(String, nullable=True)  # HH:MM in Australia/Hobart
+    window_end_time = Column(String, nullable=True)  # HH:MM in Australia/Hobart
+    status = Column(String, nullable=False, default="running", index=True)
+    total_recipients = Column(Integer, nullable=False, default=0)
+    sent_count = Column(Integer, nullable=False, default=0)
+    failed_count = Column(Integer, nullable=False, default=0)
+    skipped_count = Column(Integer, nullable=False, default=0)
+    last_sent_at = Column(DateTime, nullable=True)  # naive UTC
+    next_send_at = Column(DateTime, nullable=True, index=True)  # naive UTC
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+    recipients = relationship("BulkSmsRecipient", back_populates="campaign", cascade="all, delete-orphan")
+
+
+class BulkSmsRecipient(Base):
+    """Per-recipient delivery state for a bulk SMS campaign."""
+    __tablename__ = "bulk_sms_recipients"
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "customer_phone", name="uq_bulk_sms_recipients_campaign_phone"),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    campaign_id = Column(String, ForeignKey("bulk_sms_campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_phone = Column(String, nullable=False, index=True)
+    position = Column(Integer, nullable=False, default=0)
+    status = Column(String, nullable=False, default="pending", index=True)
+    error = Column(Text, nullable=True)
+    provider_message_id = Column(String, nullable=True)
+    gateway_message_id = Column(String, nullable=True)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    sent_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    campaign = relationship("BulkSmsCampaign", back_populates="recipients")
+
+
 __all__ = [
     "Thread",
     "BlockedContact",
@@ -497,4 +563,7 @@ __all__ = [
     "AppointmentWorkflowCase",
     "AppointmentAssistantMessage",
     "AppointmentAuditLog",
+    "BulkSmsOptOut",
+    "BulkSmsCampaign",
+    "BulkSmsRecipient",
 ]

@@ -19,6 +19,7 @@ from .notification_service import *
 from .bootcamp_service import *
 from .relay_service import *
 from .appointment_workflow_service import *
+from .bulk_sms_service import *
 from . import (
     auth_service,
     user_service,
@@ -34,6 +35,7 @@ from . import (
     bootcamp_service,
     relay_service,
     appointment_workflow_service,
+    bulk_sms_service,
 )
 
 __all__ = [
@@ -51,4 +53,5 @@ __all__ = [
     *bootcamp_service.__all__,
     *relay_service.__all__,
     *appointment_workflow_service.__all__,
+    *bulk_sms_service.__all__,
 ]

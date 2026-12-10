@@ -73,12 +73,19 @@ try:
     from backend.models import (
         ArrivalSession,
         BlockedContact,
+        BulkSmsCampaign,
+        BulkSmsOptOut,
+        BulkSmsRecipient,
         CalendarEvent,
         InboundWebhookReceipt,
         Message,
         Note,
         Thread,
         ThreadEvent,
+    )
+    from backend.services.bulk_sms_service import (
+        is_bulk_sms_opt_out_message,
+        record_bulk_sms_opt_out,
     )
     from backend.schemas import (
         AdminSmsSimulationInput,
@@ -129,12 +136,19 @@ except ImportError:
     from models import (
         ArrivalSession,
         BlockedContact,
+        BulkSmsCampaign,
+        BulkSmsOptOut,
+        BulkSmsRecipient,
         CalendarEvent,
         InboundWebhookReceipt,
         Message,
         Note,
         Thread,
         ThreadEvent,
+    )
+    from services.bulk_sms_service import (
+        is_bulk_sms_opt_out_message,
+        record_bulk_sms_opt_out,
     )
     from schemas import (
         AdminSmsSimulationInput,
@@ -1188,28 +1202,128 @@ def process_inbound_sms(
 
     thread = find_thread_by_phone(db, from_phone, sms_account_key)
     normalized_inbound = " ".join(str(payload.body or "").strip().split())
-    if thread and normalized_inbound:
+    if normalized_inbound:
         echo_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=300)
-        recent_outbound = (
-            db.query(Message.text)
-            .filter(
-                Message.thread_id == thread.id,
-                Message.role.in_(["system", "agent"]),
-                Message.at >= echo_cutoff,
+        is_echo = False
+        if thread:
+            recent_outbound = (
+                db.query(Message.text)
+                .filter(
+                    Message.thread_id == thread.id,
+                    Message.role.in_(["system", "agent"]),
+                    Message.at >= echo_cutoff,
+                )
+                .all()
             )
-            .all()
-        )
-        if any(
-            " ".join(str(row.text or "").strip().split()) == normalized_inbound
-            for row in recent_outbound
-        ):
+            if any(
+                " ".join(str(row.text or "").strip().split()) == normalized_inbound
+                for row in recent_outbound
+            ):
+                is_echo = True
+        if not is_echo:
+            recent_bulk_outbound = (
+                db.query(BulkSmsCampaign.rendered_message)
+                .join(BulkSmsRecipient, BulkSmsRecipient.campaign_id == BulkSmsCampaign.id)
+                .filter(
+                    BulkSmsCampaign.sms_account_key == sms_account_key,
+                    BulkSmsRecipient.customer_phone == from_phone,
+                    BulkSmsRecipient.status == "sent",
+                    BulkSmsRecipient.sent_at >= echo_cutoff,
+                )
+                .all()
+            )
+            if any(
+                " ".join(str(row.rendered_message or "").strip().split()) == normalized_inbound
+                for row in recent_bulk_outbound
+            ):
+                is_echo = True
+        if not is_echo and normalized_inbound == "You've been opted out of bulk messages.":
+            recent_opt_out = (
+                db.query(BulkSmsOptOut.id)
+                .filter(
+                    BulkSmsOptOut.sms_account_key == sms_account_key,
+                    BulkSmsOptOut.customer_phone == from_phone,
+                    BulkSmsOptOut.opted_out_at >= echo_cutoff,
+                )
+                .first()
+            )
+            if recent_opt_out is not None:
+                is_echo = True
+        if is_echo:
             db.rollback()
             logger.warning(
                 "[Inbound SMS Ignored] Outbound echo detected on thread=%s from=%s within 300s window",
-                thread.id,
+                thread.id if thread else None,
                 from_phone,
             )
             return {"status": "ignored", "reason": "outbound_echo"}
+
+    if is_bulk_sms_opt_out_message(payload.body):
+        record_bulk_sms_opt_out(
+            db,
+            sms_account_key,
+            from_phone,
+            source="inbound_stop",
+            trigger_text=payload.body,
+        )
+        if thread:
+            db.add(ThreadEvent(
+                id=str(uuid.uuid4()),
+                thread_id=thread.id,
+                type="bulk-sms-opted-out",
+                agent_id=None,
+                meta=json.dumps({
+                    "trigger_text": str(payload.body or "").strip()[:200],
+                    "sms_account_key": sms_account_key,
+                }),
+                at=received_at_naive,
+            ))
+        db.commit()
+        if not payload.isSimulation:
+            confirmation_text = "You've been opted out of bulk messages."
+            opt_out_idem_key = str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"assistant-ui:bulk-sms-opt-out:{sms_account_key}:{from_phone}:{provider_message_id}",
+                )
+            )
+
+            def _send_opt_out_confirmation(
+                target_phone: str,
+                acct_key: str,
+                idem_key: str,
+            ) -> None:
+                mm = _dyn("mobilemessage_service", mobilemessage_service)
+                send_lock = _dyn("OUTBOUND_SMS_SEND_LOCK", OUTBOUND_SMS_SEND_LOCK)
+                with send_lock:
+                    dispatch_result = mm.send_sms(
+                        target_phone,
+                        confirmation_text,
+                        idempotency_key=idem_key,
+                        account_key=acct_key,
+                    )
+                err = mm.delivery_error(dispatch_result)
+                if err:
+                    logger.error(
+                        "[Bulk SMS Opt-Out Confirmation Failed] account=%s phone=%s error=%s",
+                        acct_key,
+                        target_phone,
+                        err,
+                    )
+
+            import sys as _sys
+            is_testing = "pytest" in _sys.modules or any("test" in arg for arg in _sys.argv)
+            sync_fn = _dyn("should_process_sms_synchronously", should_process_sms_synchronously)
+            if sync_fn(is_testing, payload.isSimulation):
+                _send_opt_out_confirmation(from_phone, sms_account_key, opt_out_idem_key)
+            else:
+                background_tasks.add_task(
+                    _send_opt_out_confirmation,
+                    from_phone,
+                    sms_account_key,
+                    opt_out_idem_key,
+                )
+        return {"status": "success", "bulk_sms_opted_out": True}
     if thread and thread.state == "taken-over":
         has_takeover_fn = _dyn("has_active_explicit_takeover", None)
         if callable(has_takeover_fn) and not has_takeover_fn(db, thread.id):
