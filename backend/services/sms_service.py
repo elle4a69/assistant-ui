@@ -1416,7 +1416,16 @@ def process_inbound_sms(
 
     auto_reply_enabled = _dyn("AUTO_REPLY_GLOBAL_ENABLED", AUTO_REPLY_GLOBAL_ENABLED)
     ai_reply_missed = False
-    if not auto_reply_enabled and thread.auto_reply_enabled and thread.state != "taken-over":
+    # A configured first-contact reply is a fixed message, not a customer-AI
+    # response.  Keep the global AI-off audit path from treating that reply as
+    # missed; eligibility and dispatch of the welcome message remain governed
+    # solely by its account-scoped configuration and the thread safety checks.
+    if (
+        not first_contact_eligible
+        and not auto_reply_enabled
+        and thread.auto_reply_enabled
+        and thread.state != "taken-over"
+    ):
         db.add(ThreadEvent(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
@@ -2277,6 +2286,9 @@ def run_sms_reply_logic(
                     "strict": True,
                 },
             ]
+            # Style examples have already been compiled into `instructions`.
+            # Do not carry them into the live tool-execution phase.
+            examples = []
 
             ai_photos = load_ai_photos(shareable_only=True)
             ai_photo_by_id = {p["id"]: p for p in ai_photos}

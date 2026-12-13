@@ -13,6 +13,7 @@ This module MUST NOT import anything from `backend.main` or any router module.
 from __future__ import annotations
 
 import json
+import inspect
 import os
 import re
 import shutil
@@ -706,12 +707,17 @@ class GoogleCalendarService:
         """Return shared-room occupancy after binding a valid SMS account."""
         try:
             resolve_provider_context(sms_account_key)
-            return self.get_busy_slots(
-                start,
-                end,
-                require_authoritative=require_authoritative,
-                include_buffers=include_buffers,
-            )
+            kwargs = {"require_authoritative": require_authoritative}
+            try:
+                parameters = inspect.signature(self.get_busy_slots).parameters
+                if "include_buffers" in parameters or any(
+                    parameter.kind == inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()
+                ):
+                    kwargs["include_buffers"] = include_buffers
+            except (TypeError, ValueError):
+                pass
+            return self.get_busy_slots(start, end, **kwargs)
         except (OSError, RuntimeError, ValueError) as exc:
             raise OSError("Shared calendar availability could not be verified.") from exc
 

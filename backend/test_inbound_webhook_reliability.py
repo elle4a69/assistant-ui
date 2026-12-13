@@ -5,6 +5,7 @@ import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 import main
 from main import (
@@ -150,6 +151,102 @@ def test_first_contact_greeting_is_selected_by_inbound_sms_account(monkeypatch):
     assert secondary["first_contact_delay_seconds"] == 20
     assert primary_tasks.tasks[0].args[2]["message"] == "Tori hello"
     assert secondary_tasks.tasks[0].args[2]["message"] == "Anonymous hello"
+    db.close()
+
+
+@pytest.mark.parametrize(
+    ("global_ai_enabled", "first_contact_enabled", "expected_reply", "expected_ai_calls"),
+    [
+        pytest.param(False, True, "Welcome from Tori", 0, id="ai-off-first-contact-on"),
+        pytest.param(False, False, None, 0, id="ai-off-first-contact-off"),
+        pytest.param(True, True, "Welcome from Tori", 0, id="normal-enabled-first-contact"),
+    ],
+)
+def test_first_contact_responder_is_independent_of_global_customer_ai(
+    monkeypatch,
+    global_ai_enabled,
+    first_contact_enabled,
+    expected_reply,
+    expected_ai_calls,
+):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    db = session_factory()
+    background_tasks = BackgroundTasks()
+    ai_calls = []
+    sent = []
+
+    monkeypatch.setattr(main, "SessionLocal", session_factory)
+    monkeypatch.setattr(main, "AUTO_REPLY_GLOBAL_ENABLED", global_ai_enabled)
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "load_accounts_config",
+        lambda: {"primary": {"sender": "61400000010", "enabled": True}},
+    )
+    monkeypatch.setattr(
+        main,
+        "load_first_contact_autoresponder",
+        lambda _key="primary": {
+            "enabled": first_contact_enabled,
+            "cooldownDays": 30,
+            "delaySeconds": 0,
+            "message": "Welcome from Tori",
+        },
+    )
+    monkeypatch.setattr(
+        main,
+        "run_sms_reply_logic",
+        lambda *_args, **_kwargs: ai_calls.append(True) or (False, False),
+    )
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda phone, text, **kwargs: sent.append((phone, text, kwargs)) or {"status": "success"},
+    )
+    monkeypatch.setattr(main.mobilemessage_service, "delivery_error", lambda _result: None)
+    monkeypatch.setattr(main, "send_notification", lambda **_kwargs: None)
+    monkeypatch.setattr(main, "send_thread_attention_notification", lambda **_kwargs: None)
+
+    result = webhook_sms(
+        WebhookSMSInput.model_validate({
+            "sender": "0412 345 678",
+            "to": "61400000010",
+            "message": "Hello",
+            "message_id": f"first-contact-{global_ai_enabled}-{first_contact_enabled}",
+            "received_at": "2026-08-11 10:00:00",
+        }),
+        background_tasks,
+        db,
+    )
+    first_contact_tasks = [
+        task for task in background_tasks.tasks
+        if task.func is main.process_first_contact_auto_reply_delayed
+    ]
+    if first_contact_enabled:
+        assert len(first_contact_tasks) == 1
+        task = first_contact_tasks[0]
+        main._process_first_contact_auto_reply(*task.args[:3], dispatch_sms=True)
+    else:
+        assert first_contact_tasks == []
+
+    verify_db = session_factory()
+    replies = verify_db.query(Message).filter(Message.role == "system").all()
+    assert [reply.text for reply in replies] == ([expected_reply] if expected_reply else [])
+    assert [item[:2] for item in sent] == (
+        [("+61412345678", expected_reply)] if expected_reply else []
+    )
+    assert len(ai_calls) == expected_ai_calls
+    assert bool(result.get("first_contact_auto_reply")) is first_contact_enabled
+    if not global_ai_enabled and first_contact_enabled:
+        assert verify_db.query(main.ThreadEvent).filter(
+            main.ThreadEvent.type == "ai-reply-missed",
+        ).count() == 0
+    verify_db.close()
     db.close()
 
 

@@ -563,6 +563,7 @@ def booking_availability_error(
     duration: int,
     account_key: str = "primary",
     *,
+    now: Optional[datetime] = None,
     buffer_minutes: int = 0,
     include_buffers: bool = True,
     exclude_booking_id: Optional[str] = None,
@@ -570,8 +571,9 @@ def booking_availability_error(
     db: Optional[Session] = None,
 ) -> Optional[str]:
     """Return a customer-safe reason when an exact proposed slot cannot be booked."""
-    now_fn = _dyn("current_business_time", current_business_time)
-    now = now_fn()
+    if now is None:
+        now_fn = _dyn("current_business_time", current_business_time)
+        now = now_fn()
     end = start + timedelta(minutes=duration)
     buf = max(0, int(buffer_minutes or 0)) if include_buffers else 0
     effective_end = end + timedelta(minutes=buf)

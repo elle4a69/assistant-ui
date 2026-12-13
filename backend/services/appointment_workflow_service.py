@@ -701,6 +701,7 @@ def _find_alternative_slots(
     account_key: str,
     *,
     include_buffers: bool,
+    now_utc: datetime,
     max_slots: int = 3,
 ) -> List[Tuple[datetime, datetime]]:
     """Find up to `max_slots` conflict-free alternative slots on the same day."""
@@ -781,6 +782,7 @@ def _find_alternative_slots(
                 cursor,
                 duration_minutes,
                 account_key,
+                now=now_utc.replace(tzinfo=timezone.utc).astimezone(TZ_HOBART),
                 buffer_minutes=old_buf,
                 include_buffers=include_buffers,
                 exclude_booking_id=booking.id,
@@ -823,6 +825,7 @@ def _execute_reschedule_under_lock(
             new_start_aware,
             duration_minutes,
             account_key,
+            now=now_utc.replace(tzinfo=timezone.utc).astimezone(TZ_HOBART),
             buffer_minutes=old_buffer,
             include_buffers=include_buffers,
             exclude_booking_id=booking.id,
@@ -1591,7 +1594,10 @@ def handle_client_workflow_reply(
         revised_start_aware = case.proposed_start_time.replace(tzinfo=TZ_HOBART)
 
     if intent in ("running_late", "accept_alternative") and revised_start_aware is not None:
-        biz_now = _dyn("current_business_time", current_business_time)()
+        # Use the workflow clock for the processing-time floor as well as for
+        # monitoring.  Mixing in the host wall clock makes replayed inbound
+        # events jump to an unrelated date and can bypass real slot conflicts.
+        biz_now = _now_utc().replace(tzinfo=timezone.utc).astimezone(TZ_HOBART)
         min_start = max(now_hobart_aware, biz_now).replace(second=0, microsecond=0)
         if revised_start_aware < min_start:
             revised_start_aware = min_start + timedelta(minutes=1)
@@ -1697,6 +1703,7 @@ def handle_client_workflow_reply(
                 duration_minutes,
                 account_key,
                 include_buffers=include_buffers,
+                now_utc=now_utc,
             )
             ctx = _parse_json_dict(case.context_json)
             ctx["conflict_reason"] = _scrub_text(conflict_err or "Requested time conflicts with another booking.")
