@@ -82,8 +82,9 @@ def customer_explicitly_requests_link(message: str) -> bool:
     """Allow a repeat only when the customer has actually asked for one."""
     normalised = str(message or "").lower()
     return bool(re.search(
-        r"\b(?:send|share|give|need|want|where(?:'s| is)|what(?:'s| is)).{0,40}\b(?:link|url|website|web\s*site|page)\b"
-        r"|\b(?:link|url|website|web\s*site|page).{0,40}\b(?:again|please)\b",
+        r"\b(?:send|share|give|need|want|have|got|where(?:'s| is)|what(?:'s| is)).{0,40}\b(?:link|url|website|web\s*site|page|bio|profile)\b"
+        r"|\b(?:link|url|website|web\s*site|page|bio|profile).{0,40}\b(?:again|please)\b"
+        r"|\b(?:who(?:'s| is)\s+this|can'?t\s+remember)\b",
         normalised,
     ))
 

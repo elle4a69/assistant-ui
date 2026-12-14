@@ -1,7 +1,9 @@
 import os
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
@@ -27,6 +29,7 @@ from main import (  # noqa: E402
 class StoredMessage:
     role: str
     text: str
+    at: Optional[datetime] = None
 
 
 def test_current_message_is_enriched_without_being_duplicated():
@@ -250,6 +253,79 @@ def test_repeated_page_link_is_removed_unless_customer_requests_it_again():
     assert "https://example.com/services" not in suppressed
     assert "Yep, I can help." in suppressed
     assert retained == "Here it is: https://example.com/services"
+
+
+def test_url_sent_over_24_hours_ago_is_not_stripped():
+    now = datetime(2026, 8, 10, 12, 0, 0)
+    history = [
+        StoredMessage("customer", "What services do you offer?", at=now - timedelta(hours=30)),
+        StoredMessage("system", "Have a look at tori.passistant.biz", at=now - timedelta(hours=25)),
+    ]
+
+    reply = "Yep, I can help. Have a look at tori.passistant.biz"
+    result = suppress_recently_sent_links(
+        reply,
+        history,
+        "Are you free today?",
+        reference_time=now,
+    )
+
+    assert result == reply
+
+
+def test_url_introduced_with_dangling_colon_is_not_stripped():
+    now = datetime(2026, 8, 10, 12, 0, 0)
+    history = [
+        StoredMessage("system", "Check out tori.passistant.biz", at=now - timedelta(hours=2)),
+    ]
+
+    reply = "Here's the link to my bio page: tori.passistant.biz"
+    result = suppress_recently_sent_links(
+        reply,
+        history,
+        "Tell me more",
+        reference_time=now,
+    )
+
+    assert result == reply
+
+
+def test_identity_check_and_bio_request_do_not_strip_url():
+    now = datetime(2026, 8, 10, 12, 0, 0)
+    history = [
+        StoredMessage("system", "Check out tori.passistant.biz", at=now - timedelta(hours=1)),
+    ]
+
+    reply = "It's Tori, have a look at tori.passistant.biz"
+    assert suppress_recently_sent_links(
+        reply,
+        history,
+        "Who is this?",
+        reference_time=now,
+    ) == reply
+    assert suppress_recently_sent_links(
+        reply,
+        history,
+        "do you have a bio?",
+        reference_time=now,
+    ) == reply
+
+
+def test_recent_repeated_url_within_24_hours_is_still_stripped():
+    now = datetime(2026, 8, 10, 12, 0, 0)
+    history = [
+        StoredMessage("agent", "Check out tori.passistant.biz", at=now - timedelta(hours=6)),
+    ]
+
+    result = suppress_recently_sent_links(
+        "Yep, I can help. Have a look at tori.passistant.biz",
+        history,
+        "Are you free tonight?",
+        reference_time=now,
+    )
+
+    assert "tori.passistant.biz" not in result
+    assert "Yep, I can help." in result
 
 
 def test_price_reply_does_not_volunteer_payment_terms():

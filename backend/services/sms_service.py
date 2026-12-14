@@ -198,8 +198,9 @@ def customer_explicitly_requests_link(message: str) -> bool:
     """Allow a repeat only when the customer has actually asked for one."""
     normalised = str(message or "").lower()
     return bool(re.search(
-        r"\b(?:send|share|give|need|want|where(?:'s| is)|what(?:'s| is)).{0,40}\b(?:link|url|website|web\s*site|page)\b"
-        r"|\b(?:link|url|website|web\s*site|page).{0,40}\b(?:again|please)\b",
+        r"\b(?:send|share|give|need|want|have|got|where(?:'s| is)|what(?:'s| is)).{0,40}\b(?:link|url|website|web\s*site|page|bio|profile)\b"
+        r"|\b(?:link|url|website|web\s*site|page|bio|profile).{0,40}\b(?:again|please)\b"
+        r"|\b(?:who(?:'s| is)\s+this|can'?t\s+remember)\b",
         normalised,
     ))
 
@@ -237,17 +238,32 @@ def suppress_recently_sent_links(
     reply: str,
     history_messages: list[Any],
     customer_message: str,
+    max_age_hours: float = 24.0,
+    reference_time: Optional[datetime] = None,
 ) -> str:
     """Remove page links already sent in this thread unless requested again."""
     if customer_explicitly_requests_link(customer_message):
         return reply
     url_re = _dyn("OUTGOING_URL_RE", OUTGOING_URL_RE)
-    prior_urls = {
-        _normalise_url_for_comparison(url)
-        for message in history_messages[-100:]
-        if getattr(message, "role", None) in {"agent", "system"}
-        for url in url_re.findall(str(getattr(message, "text", "")))
-    }
+    ref_time = reference_time if reference_time is not None else datetime.utcnow()
+    if ref_time.tzinfo is not None:
+        ref_time = ref_time.astimezone(timezone.utc).replace(tzinfo=None)
+    cutoff = ref_time - timedelta(hours=max_age_hours)
+    prior_urls: set[str] = set()
+    for message in history_messages[-100:]:
+        if getattr(message, "role", None) not in {"agent", "system"}:
+            continue
+        msg_at = getattr(message, "at", None)
+        if msg_at is not None:
+            msg_at_naive = (
+                msg_at.astimezone(timezone.utc).replace(tzinfo=None)
+                if msg_at.tzinfo is not None
+                else msg_at
+            )
+            if msg_at_naive < cutoff:
+                continue
+        for url in url_re.findall(str(getattr(message, "text", ""))):
+            prior_urls.add(_normalise_url_for_comparison(url))
     if not prior_urls:
         return reply
     repeated_urls = {
@@ -255,7 +271,10 @@ def suppress_recently_sent_links(
         if _normalise_url_for_comparison(url) in prior_urls
     }
     for url in repeated_urls:
-        reply = reply.replace(url, "")
+        candidate = reply.replace(url, "")
+        if re.search(r":\s*$", candidate.strip()):
+            continue
+        reply = candidate
     reply = re.sub(r"[ \t]+\n", "\n", reply)
     reply = re.sub(r"\n{3,}", "\n\n", reply)
     return reply.strip()
@@ -3011,6 +3030,7 @@ def run_sms_reply_logic(
         assistant_reply or "",
         history_msgs,
         effective_body,
+        reference_time=received_at_naive,
     )
 
     if not assistant_reply:
