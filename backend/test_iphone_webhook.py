@@ -1773,3 +1773,134 @@ def test_five_minute_outbound_echo_guard_ignores_recent_and_allows_expired(clien
         assert len(customer_msgs) == 1
         assert customer_msgs[0].text == "Thanks for reaching out"
 
+
+def test_inbound_mms_downloaded_with_message(client, test_db):
+    payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000001",
+        "event": "mms:downloaded",
+        "payload": {
+            "sender": "+61488111222",
+            "recipient": "+61400000000",
+            "message": "Hi, are you available at 4pm today for an hour?",
+        },
+    }
+    res = client.post("/webhook/inbound", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["thread_id"] is not None
+
+    with test_db() as db:
+        thread = db.query(Thread).filter(Thread.id == data["thread_id"]).first()
+        assert thread is not None
+        assert thread.customer_phone == "+61488111222"
+        msg = db.query(Message).filter(Message.thread_id == thread.id, Message.role == "customer").first()
+        assert msg is not None
+        assert msg.text == "Hi, are you available at 4pm today for an hour?"
+
+
+def test_inbound_mms_downloaded_text_plain_attachment_and_subject(client, test_db):
+    import base64
+
+    encoded_text = base64.b64encode("Hello from MMS text/plain attachment!".encode("utf-8")).decode("ascii")
+    payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000002",
+        "event": "mms:downloaded",
+        "payload": {
+            "sender": "+61488111333",
+            "message": "",
+            "subject": "Booking inquiry",
+            "attachments": [
+                {
+                    "contentType": "text/plain; charset=utf-8",
+                    "data": encoded_text,
+                }
+            ],
+        },
+    }
+    res = client.post("/webhook/inbound", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["thread_id"] is not None
+
+    with test_db() as db:
+        msg = db.query(Message).filter(Message.thread_id == data["thread_id"], Message.role == "customer").first()
+        assert msg is not None
+        assert msg.text == "Booking inquiry\nHello from MMS text/plain attachment!"
+
+
+def test_inbound_mms_downloaded_image_only_attachment(client, test_db):
+    payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000003",
+        "event": "mms:downloaded",
+        "payload": {
+            "sender": "+61488111444",
+            "message": "",
+            "attachments": [
+                {
+                    "contentType": "image/jpeg",
+                    "data": "/9j/4AAQSkZJRg==",
+                }
+            ],
+        },
+    }
+    res = client.post("/webhook/inbound", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["thread_id"] is not None
+
+    with test_db() as db:
+        msg = db.query(Message).filter(Message.thread_id == data["thread_id"], Message.role == "customer").first()
+        assert msg is not None
+        assert msg.text == "[MMS attachment received]"
+
+
+def test_inbound_mms_downloaded_invalid_base64_falls_back_gracefully(client, test_db, caplog):
+    import logging
+
+    payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000004",
+        "event": "mms:downloaded",
+        "payload": {
+            "sender": "+61488111555",
+            "message": "",
+            "attachments": [
+                {
+                    "content_type": "text/plain",
+                    "data": "!!!not-valid-base64!!!",
+                }
+            ],
+        },
+    }
+    with caplog.at_level(logging.WARNING, logger="backend.routes.sms"):
+        res = client.post("/webhook/inbound", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert any("Failed to base64-decode" in rec.message for rec in caplog.records)
+
+    with test_db() as db:
+        msg = db.query(Message).filter(Message.thread_id == data["thread_id"], Message.role == "customer").first()
+        assert msg is not None
+        assert msg.text == "[MMS attachment received]"
+
+
+def test_inbound_gateway_non_inbound_events_still_ignored(client):
+    for event_name in ("sms:sent", "sms:delivered", "sms:failed", "system:ping"):
+        res = client.post(
+            "/webhook/inbound",
+            json={
+                "event": event_name,
+                "deviceId": "ffffffff-1234-5678-abcd-000000000005",
+                "payload": {
+                    "sender": "+61488111666",
+                    "message": "Should be ignored",
+                },
+            },
+        )
+        assert res.status_code == 200
+        assert res.json() == {"status": "ignored", "event": event_name}
+
+

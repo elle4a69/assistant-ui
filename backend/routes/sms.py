@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone, timedelta
 import hmac
 import json
@@ -99,6 +100,50 @@ def webhook_sms(payload: WebhookSMSInput, background_tasks: BackgroundTasks, db:
 
 IPHONE_SENDER_FIELDS = ("sender", "from", "phone", "from_phone", "phonenumber", "phone_number", "contact", "source")
 IPHONE_BODY_FIELDS = ("message", "body", "text", "msg", "content")
+ALLOWED_INBOUND_GATEWAY_EVENTS = frozenset({"sms:received", "mms:downloaded"})
+
+
+def _extract_mms_body(lookup: Dict[str, Any]) -> Optional[str]:
+    """Extract readable body text from an mms:downloaded webhook payload."""
+    parts: List[str] = []
+
+    subject = lookup.get("subject")
+    if subject is not None and str(subject).strip():
+        parts.append(str(subject).strip())
+
+    attachments = lookup.get("attachments")
+    if isinstance(attachments, list):
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                continue
+            content_type = str(
+                attachment.get("contentType") or attachment.get("content_type") or ""
+            ).strip().lower()
+            if not content_type.startswith("text/plain"):
+                continue
+            raw_data = attachment.get("data")
+            if raw_data is None or not str(raw_data).strip():
+                continue
+            try:
+                decoded = base64.b64decode(
+                    re.sub(r"\s+", "", str(raw_data)), validate=True
+                ).decode("utf-8")
+            except Exception as exc:
+                logger.warning(
+                    "[Inbound MMS] Failed to base64-decode text/plain attachment: %s",
+                    exc,
+                )
+                continue
+            if decoded.strip():
+                parts.append(decoded.strip())
+
+    if parts:
+        return "\n".join(parts)
+
+    if isinstance(attachments, list) and len(attachments) > 0:
+        return "[MMS attachment received]"
+
+    return None
 
 
 @router.get("/webhook/inbound")
@@ -182,7 +227,7 @@ async def iphone_shortcuts_webhook(
             raise HTTPException(status_code=401, detail="Invalid inbound webhook secret.")
 
     event_val = lookup.get("event")
-    if event_val and event_val != "sms:received":
+    if event_val and str(event_val).strip().lower() not in ALLOWED_INBOUND_GATEWAY_EVENTS:
         return {"status": "ignored", "event": event_val}
 
     raw_sender: Optional[str] = None
@@ -201,6 +246,9 @@ async def iphone_shortcuts_webhook(
         if val is not None and str(val).strip():
             raw_body = str(val).strip()
             break
+
+    if not raw_body and str(event_val or "").strip().lower() == "mms:downloaded":
+        raw_body = _extract_mms_body(lookup)
 
     is_ios_shortcut = (
         lookup.get("source") == "ios_shortcut"
