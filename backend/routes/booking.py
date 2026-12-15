@@ -272,30 +272,31 @@ def get_bookings(
             results_by_slot.setdefault((de_start_str, de.customer_phone), new_item)
             
     booking_ids = [item["id"] for item in results if item.get("id")]
-    arrived_booking_ids: set[str] = set()
+    arrived_at_by_booking_id: Dict[str, datetime] = {}
     if booking_ids:
-        arrived_booking_ids = {
-            row[0]
-            for row in (
-                db.query(ArrivalSession.booking_id)
-                .join(
-                    ArrivalChatMessage,
-                    ArrivalChatMessage.session_id == ArrivalSession.id,
-                )
-                .filter(
-                    ArrivalSession.booking_id.in_(booking_ids),
-                    ArrivalSession.activated_at.isnot(None),
-                    ArrivalChatMessage.sender == "client",
-                    or_(
-                        func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
-                        func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
-                    ),
-                )
-                .distinct()
-                .all()
+        for booking_id_val, max_activated_at in (
+            db.query(
+                ArrivalSession.booking_id,
+                func.max(ArrivalSession.activated_at),
             )
-            if row[0]
-        }
+            .join(
+                ArrivalChatMessage,
+                ArrivalChatMessage.session_id == ArrivalSession.id,
+            )
+            .filter(
+                ArrivalSession.booking_id.in_(booking_ids),
+                ArrivalSession.activated_at.isnot(None),
+                ArrivalChatMessage.sender == "client",
+                or_(
+                    func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
+                    func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
+                ),
+            )
+            .group_by(ArrivalSession.booking_id)
+            .all()
+        ):
+            if booking_id_val and max_activated_at is not None:
+                arrived_at_by_booking_id[booking_id_val] = max_activated_at
 
     is_user = getattr(getattr(request, "state", None), "auth_role", None) == "user"
     for item in results:
@@ -304,7 +305,9 @@ def get_bookings(
         client_name = "Client" if raw_name == "there" else raw_name
         item["clientName"] = client_name
         item["serviceName"] = raw_service
-        item["arrived"] = bool(item.get("id") in arrived_booking_ids)
+        arrived_at = arrived_at_by_booking_id.get(item.get("id"))
+        item["arrived"] = bool(arrived_at is not None)
+        item["arrivedAt"] = (arrived_at.isoformat() + "Z") if arrived_at is not None else None
         if is_user:
             item["summary"] = redact_phone_numbers(raw_summary)
             item["clientName"] = redact_phone_numbers(client_name)

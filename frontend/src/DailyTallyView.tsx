@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -77,7 +76,7 @@ function formatBusinessTime(isoString: string): string {
 }
 
 const GRID_COLUMNS_CLASS =
-  'grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4.75rem_5.25rem] sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_6.75rem_7.5rem] items-center gap-2 sm:gap-4';
+  'grid grid-cols-[minmax(0,1fr)_4.75rem_4.25rem_4.25rem_4.5rem_5rem] sm:grid-cols-[minmax(0,1fr)_6.5rem_6rem_6rem_6.25rem_7rem] items-center gap-1.5 sm:gap-4';
 
 export default function DailyTallyView() {
   const [selectedDateStr, setSelectedDateStr] = useState<string>(() => getBusinessDateISO(new Date()));
@@ -210,7 +209,7 @@ export default function DailyTallyView() {
                 Daily Tally
               </h1>
               <p className="truncate text-xs font-medium text-slate-500">
-                Arrived &amp; completed bookings for {formatSelectedDateHeading(selectedDateStr)}
+                Arrived bookings for {formatSelectedDateHeading(selectedDateStr)}
               </p>
             </div>
           </div>
@@ -309,6 +308,7 @@ export default function DailyTallyView() {
           className={`${GRID_COLUMNS_CLASS} border-t border-slate-200 bg-slate-100/90 px-4 py-2.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 sm:px-6`}
         >
           <div className="truncate">Client / Service</div>
+          <div className="text-right">Arrived</div>
           <div className="text-right">Net</div>
           <div className="text-right">Extras</div>
           <div className="text-right">Gross</div>
@@ -336,14 +336,14 @@ export default function DailyTallyView() {
             </div>
             <p className="text-sm font-bold text-slate-700">No arrived bookings for this day</p>
             <p className="max-w-sm text-xs text-slate-500">
-              Bookings marked as arrived or completed on {formatSelectedDateHeading(selectedDateStr)} will appear here with their net, extras, gross, and 40% net breakdown.
+              Bookings marked as arrived on {formatSelectedDateHeading(selectedDateStr)} will appear here with their arrival time, net, extras, gross, and 40% net breakdown.
             </p>
           </div>
         ) : (
           <ul className="divide-y divide-slate-200 bg-white">
             {rows.map(({ booking, parts, amounts }) => {
-              const isCompleted = booking.status === 'completed';
               const timeLabel = formatBusinessTime(booking.startTime);
+              const arrivedTimeLabel = booking.arrivedAt ? formatBusinessTime(booking.arrivedAt) : '';
               return (
                 <li
                   key={booking.id}
@@ -355,17 +355,6 @@ export default function DailyTallyView() {
                       <span className="truncate text-sm font-bold text-slate-900">
                         {parts.clientName}
                       </span>
-                      {isCompleted ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                          <CheckCircle2 className="h-2.5 w-2.5" />
-                          Done
-                        </span>
-                      ) : (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
-                          <CheckCircle2 className="h-2.5 w-2.5" />
-                          Arrived
-                        </span>
-                      )}
                     </div>
                     <p className="mt-0.5 truncate text-xs font-medium text-slate-600">
                       {parts.serviceName}
@@ -388,6 +377,15 @@ export default function DailyTallyView() {
                         </span>
                       )}
                     </div>
+                  </div>
+
+                  <div
+                    data-testid={`daily-tally-row-arrived-${booking.id}`}
+                    className={`text-right text-xs font-semibold tabular-nums whitespace-nowrap sm:text-sm ${
+                      arrivedTimeLabel ? 'text-sky-700' : 'text-slate-400'
+                    }`}
+                  >
+                    {arrivedTimeLabel || '—'}
                   </div>
 
                   <div className="text-right text-sm font-semibold tabular-nums text-slate-800">
@@ -433,6 +431,8 @@ export default function DailyTallyView() {
               {arrivedBookings.length} arrived
             </div>
           </div>
+
+          <div aria-hidden="true" />
 
           <div className="text-right">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">

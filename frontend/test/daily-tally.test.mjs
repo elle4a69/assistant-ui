@@ -41,11 +41,17 @@ test('DailyTallyView keeps totals footer fixed at bottom while scrolling arrival
   assert.match(dailyTallySource, /<footer[\s\S]*?data-testid="daily-tally-footer"[\s\S]*?shrink-0/);
 });
 
-test('DailyTallyView renders Net, Extras, Gross, 40% Net columns and all 4 footer data-testids', () => {
+test('DailyTallyView renders Arrived, Net, Extras, Gross, 40% Net columns and all 4 footer data-testids', () => {
+  assert.match(dailyTallySource, />Arrived</);
   assert.match(dailyTallySource, />Net</);
   assert.match(dailyTallySource, />Extras</);
   assert.match(dailyTallySource, />Gross</);
   assert.match(dailyTallySource, />40% Net</);
+
+  // Arrived column displays formatted booking.arrivedAt time and Done tag is removed
+  assert.match(dailyTallySource, /data-testid=\{`daily-tally-row-arrived-\$\{booking\.id\}`\}/);
+  assert.match(dailyTallySource, /booking\.arrivedAt \? formatBusinessTime\(booking\.arrivedAt\) : ''/);
+  assert.doesNotMatch(dailyTallySource, />\s*Done\s*</);
 
   assert.match(dailyTallySource, /data-testid="daily-tally-total-net"/);
   assert.match(dailyTallySource, /data-testid="daily-tally-total-extras"/);

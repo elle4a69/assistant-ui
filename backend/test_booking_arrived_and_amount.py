@@ -221,13 +221,21 @@ def test_get_bookings_sets_arrived_flag_requires_activated_session_and_client_me
         include_past=True,
     )
     by_id = {row["id"]: row for row in admin_rows}
+    expected_arrived_at = now.isoformat() + "Z"
     assert by_id["booking-arrived-text"]["arrived"] is True
+    assert by_id["booking-arrived-text"]["arrivedAt"] == expected_arrived_at
     assert by_id["booking-arrived-image"]["arrived"] is True
+    assert by_id["booking-arrived-image"]["arrivedAt"] == expected_arrived_at
     assert by_id["booking-system-only"]["arrived"] is False
+    assert by_id["booking-system-only"]["arrivedAt"] is None
     assert by_id["booking-provider-only"]["arrived"] is False
+    assert by_id["booking-provider-only"]["arrivedAt"] is None
     assert by_id["booking-blank-client"]["arrived"] is False
+    assert by_id["booking-blank-client"]["arrivedAt"] is None
     assert by_id["booking-invited"]["arrived"] is False
+    assert by_id["booking-invited"]["arrivedAt"] is None
     assert by_id["booking-none"]["arrived"] is False
+    assert by_id["booking-none"]["arrivedAt"] is None
 
     user_rows = booking_routes.get_bookings(
         request=_fake_request("user"),
@@ -236,12 +244,19 @@ def test_get_bookings_sets_arrived_flag_requires_activated_session_and_client_me
     )
     user_by_id = {row["id"]: row for row in user_rows}
     assert user_by_id["booking-arrived-text"]["arrived"] is True
+    assert user_by_id["booking-arrived-text"]["arrivedAt"] == expected_arrived_at
     assert user_by_id["booking-arrived-image"]["arrived"] is True
+    assert user_by_id["booking-arrived-image"]["arrivedAt"] == expected_arrived_at
     assert user_by_id["booking-system-only"]["arrived"] is False
+    assert user_by_id["booking-system-only"]["arrivedAt"] is None
     assert user_by_id["booking-provider-only"]["arrived"] is False
+    assert user_by_id["booking-provider-only"]["arrivedAt"] is None
     assert user_by_id["booking-blank-client"]["arrived"] is False
+    assert user_by_id["booking-blank-client"]["arrivedAt"] is None
     assert user_by_id["booking-invited"]["arrived"] is False
+    assert user_by_id["booking-invited"]["arrivedAt"] is None
     assert user_by_id["booking-none"]["arrived"] is False
+    assert user_by_id["booking-none"]["arrivedAt"] is None
 
     # Verify arrival admin list & detail payloads expose confirmedArrived accurately
     list_rows = arrival_routes.list_arrival_sessions(request=_fake_request("admin"), db=db)

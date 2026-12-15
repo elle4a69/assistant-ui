@@ -146,15 +146,27 @@ function formatTime(date: Date): string {
 
 type StatusType = 'scheduled' | 'completed' | 'no_show' | 'cancelled';
 
-function StatusBadge({ status }: { status?: string }) {
-  const st = status || 'scheduled';
-  switch (st) {
-    case 'completed':
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-          <CheckCircle2 className="w-2.5 h-2.5" /> Done
-        </span>
-      );
+function StatusBadge({
+  status,
+  arrived,
+  arrivedTestId,
+}: {
+  status?: string;
+  arrived?: boolean;
+  arrivedTestId?: string;
+}) {
+  const st = status || 'scheduled';
+  if (arrived && st !== 'no_show' && st !== 'cancelled') {
+    return (
+      <span
+        data-testid={arrivedTestId}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-teal-50 text-teal-700 border border-teal-200 whitespace-nowrap"
+      >
+        <CheckCircle2 className="w-2.5 h-2.5" /> Arrived
+      </span>
+    );
+  }
+  switch (st) {
     case 'no_show':
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
@@ -220,7 +232,10 @@ function BookingCard({
     cancelled: 'border-l-rose-400 bg-rose-50/90',
     scheduled: 'border-l-indigo-500 bg-white',
   };
-  const colorClass = statusColor[booking.status || 'scheduled'] || statusColor.scheduled;
+  const colorClass =
+    booking.arrived && booking.status !== 'no_show' && booking.status !== 'cancelled'
+      ? 'border-l-teal-500 bg-teal-50/80'
+      : statusColor[booking.status || 'scheduled'] || statusColor.scheduled;
 
   return (
     <div
@@ -262,7 +277,7 @@ function BookingCard({
               <span className={`font-bold text-slate-800 truncate leading-tight ${isVeryShort ? 'text-[9px]' : 'text-[10px]'}`}>
                 {displayTitle}
               </span>
-              {!isVeryShort && <StatusBadge status={booking.status} />}
+              {!isVeryShort && <StatusBadge status={booking.status} arrived={booking.arrived} />}
             </div>
 
             {/* Time — shown when not tiny */}
@@ -313,11 +328,6 @@ function BookingCard({
               <p className="text-[9px] text-slate-400 italic leading-tight line-clamp-2">{booking.notes}</p>
             )}
             <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-              <button
-                onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'completed'); }}
-                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
-              >Done</button>
               <button
                 onMouseDown={e => e.stopPropagation()}
                 onClick={e => { e.stopPropagation(); onStatusChange(booking, 'no_show'); }}
@@ -1227,15 +1237,11 @@ export default function BookingsView({
                         >
                           {booking.summary}
                         </button>
-                        <StatusBadge status={booking.status} />
-                        {booking.arrived && booking.status === 'scheduled' && (
-                          <span
-                            data-testid={`booking-arrived-badge-${booking.id}`}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200"
-                          >
-                            Arrived
-                          </span>
-                        )}
+                        <StatusBadge
+                          status={booking.status}
+                          arrived={booking.arrived}
+                          arrivedTestId={`booking-arrived-badge-${booking.id}`}
+                        />
                       </div>
                       <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs text-slate-500 font-semibold">
                         <span className="flex items-center gap-1.5">
@@ -1298,10 +1304,6 @@ export default function BookingsView({
                           disabled={generatingArrivalId !== null || booking.status === 'cancelled'}
                           className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-200 disabled:opacity-50"
                         ><Link2 className="w-3.5 h-3.5" />{generatingArrivalId === booking.id ? 'Creating…' : 'Arrival link'}</button>
-                        <button
-                          onClick={() => handleUpdateStatus(booking, 'completed')}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'completed' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}
-                        >Done</button>
                         <button
                           onClick={() => handleUpdateStatus(booking, 'no_show')}
                           className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}

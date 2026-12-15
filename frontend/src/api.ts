@@ -375,6 +375,7 @@ export interface CalendarBooking {
   amount?: number | null;
   bufferMinutes?: number;
   arrived?: boolean;
+  arrivedAt?: string | null;
 }
 
 
