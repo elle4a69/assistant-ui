@@ -4,6 +4,7 @@ import SmsClientView from './SmsClientView'
 import SettingsView from './SettingsView'
 import CustomerBookingView from './CustomerBookingView'
 import BookingsView from './BookingsView'
+import DailyTallyView from './DailyTallyView'
 import MobileInboxView from './MobileInboxView'
 import BootcampView from './BootcampView'
 import ArrivalClientView from './ArrivalClientView'
@@ -74,6 +75,7 @@ import {
   Sparkles,
   Mic,
   X,
+  ReceiptText,
 } from 'lucide-react'
 
 const AgentConsole = lazy(() => import('./AgentConsole'))
@@ -104,6 +106,7 @@ type PortalView =
   | 'settings'
   | 'booking'
   | 'bookings'
+  | 'tally'
   | 'chat'
   | 'bootcamp'
   | 'arrival'
@@ -128,6 +131,7 @@ function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   }
   if (path === '/booking' || path.startsWith('/v2')) return 'booking';
   if (path === '/bookings' || path === '/availability') return 'bookings';
+  if (path === '/tally') return 'tally';
   if (path === '/arrivals') return 'arrivals';
   if (path === '/assistant') return 'assistant';
   if (path === '/chat') return 'chat';
@@ -974,6 +978,18 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 Bookings
               </button>
               <button
+                data-testid="nav-tally-tab"
+                onClick={() => navigateTo('tally', '/tally')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
+                  view === 'tally'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <ReceiptText className="w-3.5 h-3.5" />
+                Daily Tally
+              </button>
+              <button
                 onClick={() => navigateTo('booking', '/booking')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
                   view === 'booking'
@@ -1086,6 +1102,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             onOpenArrivalSession={openArrivalSessionById}
           />
         )}
+        {!isUser && view === 'tally' && (
+          <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+            <DailyTallyView />
+          </div>
+        )}
         {!isUser && view === 'chat' && <MobileInboxView selectedId={selectedThreadId} setSelectedId={selectThread} />}
         {!isUser && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
         {view === 'arrival' && <ArrivalClientView />}
@@ -1156,6 +1177,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                   { id: 'customer', active: view === 'customer', label: 'SMS Sim', icon: <Smartphone className="w-4.5 h-4.5" />, action: () => navigateTo('customer', '/sim') },
                   { id: 'bootcamp', active: view === 'bootcamp', label: 'Camp', icon: <Bot className="w-4.5 h-4.5" />, action: () => navigateTo('bootcamp', '/bootcamp') },
                   { id: 'bookings', active: view === 'bookings', label: 'Bookings', icon: <CalendarCheck className="w-4.5 h-4.5" />, action: () => navigateTo('bookings', '/bookings') },
+                  { id: 'tally', active: view === 'tally', label: 'Tally', icon: <ReceiptText className="w-4.5 h-4.5" />, action: () => navigateTo('tally', '/tally') },
                   { id: 'arrivals', active: view === 'arrivals', label: 'Arrivals', icon: <DoorOpen className="w-4.5 h-4.5" />, action: () => navigateTo('arrivals', '/arrivals'), badge: 0 },
                   { id: 'assistant', active: view === 'assistant', label: 'Assistant', icon: <Sparkles className="w-4.5 h-4.5" />, action: () => navigateTo('assistant', '/assistant'), badge: appointmentAssistantAlerts.length },
                   { id: 'booking', active: view === 'booking', label: 'Form', icon: <Calendar className="w-4.5 h-4.5" />, action: () => navigateTo('booking', '/booking') },
