@@ -1904,3 +1904,123 @@ def test_inbound_gateway_non_inbound_events_still_ignored(client):
         assert res.json() == {"status": "ignored", "event": event_name}
 
 
+def test_inbound_carrier_tag_suffix_stripped_and_persisted(client, test_db):
+    payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000010",
+        "event": "sms:received",
+        "payload": {
+            "sender": "+61488777111",
+            "message": "Hi*/=Ad4m5w",
+            "receivedAt": "2026-12-15T00:50:00Z",
+        },
+    }
+    res = client.post("/webhook/inbound", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data.get("duplicate") is not True
+    assert data["thread_id"] is not None
+
+    with test_db() as db:
+        msgs = (
+            db.query(Message)
+            .filter(Message.thread_id == data["thread_id"], Message.role == "customer")
+            .all()
+        )
+        assert len(msgs) == 1
+        assert msgs[0].text == "Hi"
+
+
+def test_inbound_carrier_tag_duplicate_pair_deduplicates_cleanly(client, test_db):
+    sender = "+61488777222"
+    first_payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000011",
+        "event": "sms:received",
+        "payload": {
+            "sender": sender,
+            "message": "Hi*/=Ad4m5w",
+            "receivedAt": "2026-12-15T00:51:00Z",
+        },
+    }
+    second_payload = {
+        "deviceId": "ffffffff-1234-5678-abcd-000000000011",
+        "event": "sms:received",
+        "payload": {
+            "sender": sender,
+            "message": "Hi",
+            "receivedAt": "2026-12-15T00:51:00Z",
+        },
+    }
+
+    res1 = client.post("/webhook/inbound", json=first_payload)
+    assert res1.status_code == 200
+    data1 = res1.json()
+    assert data1["status"] == "success"
+    assert data1.get("duplicate") is not True
+    thread_id = data1["thread_id"]
+    assert thread_id is not None
+
+    res2 = client.post("/webhook/inbound", json=second_payload)
+    assert res2.status_code == 200
+    data2 = res2.json()
+    assert data2["status"] == "success"
+    assert data2["duplicate"] is True
+    assert data2["thread_id"] == thread_id
+
+    with test_db() as db:
+        msgs = (
+            db.query(Message)
+            .filter(Message.thread_id == thread_id, Message.role == "customer")
+            .all()
+        )
+        assert len(msgs) == 1
+        assert msgs[0].text == "Hi"
+
+
+def test_inbound_normal_punctuation_not_altered_by_carrier_tag_strip(client, test_db):
+    body_text = "30/60 mins = $250 *"
+    res = client.post(
+        "/webhook/inbound",
+        json={
+            "sender": "+61488777333",
+            "message": body_text,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["thread_id"] is not None
+
+    with test_db() as db:
+        msg = (
+            db.query(Message)
+            .filter(Message.thread_id == data["thread_id"], Message.role == "customer")
+            .first()
+        )
+        assert msg is not None
+        assert msg.text == body_text
+
+
+def test_inbound_only_carrier_tag_not_wiped_to_empty(client, test_db):
+    res = client.post(
+        "/webhook/inbound",
+        json={
+            "sender": "+61488777444",
+            "message": "*/=Ad4m5w",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+
+    with test_db() as db:
+        msg = (
+            db.query(Message)
+            .filter(Message.thread_id == data["thread_id"], Message.role == "customer")
+            .first()
+        )
+        assert msg is not None
+        assert msg.text == "*/=Ad4m5w"
+
+
+

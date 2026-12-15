@@ -101,6 +101,7 @@ def webhook_sms(payload: WebhookSMSInput, background_tasks: BackgroundTasks, db:
 IPHONE_SENDER_FIELDS = ("sender", "from", "phone", "from_phone", "phonenumber", "phone_number", "contact", "source")
 IPHONE_BODY_FIELDS = ("message", "body", "text", "msg", "content")
 ALLOWED_INBOUND_GATEWAY_EVENTS = frozenset({"sms:received", "mms:downloaded"})
+_INBOUND_CARRIER_TAG_SUFFIX_RE = re.compile(r"\*/=[A-Za-z0-9+/=_-]{4,16}\s*$")
 
 
 def _extract_mms_body(lookup: Dict[str, Any]) -> Optional[str]:
@@ -249,6 +250,11 @@ async def iphone_shortcuts_webhook(
 
     if not raw_body and str(event_val or "").strip().lower() == "mms:downloaded":
         raw_body = _extract_mms_body(lookup)
+
+    if raw_body:
+        cleaned_body = _INBOUND_CARRIER_TAG_SUFFIX_RE.sub("", raw_body).strip()
+        if cleaned_body:
+            raw_body = cleaned_body
 
     is_ios_shortcut = (
         lookup.get("source") == "ios_shortcut"
