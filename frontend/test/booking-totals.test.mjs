@@ -24,6 +24,7 @@ const {
   calculateCompletedBookingTotals,
   formatAudAmount,
   getNaturalAddons,
+  isBookingQualifiedForTotals,
 } = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`);
 
 const ADDONS = [
@@ -135,10 +136,83 @@ test('natural add-on discovery is dynamic and does not invent a fallback deducti
   assert.equal(withoutAddons.netShare40, 240);
 });
 
-test('BookingsView wires admin-only Total, Net, 40% of Net testids and add-ons warning', () => {
+test('arrived scheduled bookings qualify for totals while unarrived, cancelled, and no_show do not', () => {
+  const scheduledArrived = {
+    amount: 600,
+    summary: 'Davo - 1 hr PSE + Natural Sex (Tori)',
+    status: 'scheduled',
+    providerName: 'Tori',
+    arrived: true,
+  };
+  const scheduledNotArrived = {
+    amount: 500,
+    summary: 'Waiting - 1 hr GFE (Tori)',
+    status: 'scheduled',
+    providerName: 'Tori',
+    arrived: false,
+  };
+  const scheduledOmittedArrived = {
+    amount: 450,
+    summary: 'Omitted - 45 min GFE (Tori)',
+    status: 'scheduled',
+    providerName: 'Tori',
+  };
+  const completedNotArrived = {
+    amount: 350,
+    summary: 'Manual Done - 30 min GFE (Mia)',
+    status: 'completed',
+    providerName: 'Mia',
+    arrived: false,
+  };
+  const cancelledArrived = {
+    amount: 400,
+    summary: 'Cancelled - 1 hr GFE (Tori)',
+    status: 'cancelled',
+    providerName: 'Tori',
+    arrived: true,
+  };
+  const noShowArrived = {
+    amount: 300,
+    summary: 'No Show - 30 min GFE (Tori)',
+    status: 'no_show',
+    providerName: 'Tori',
+    arrived: true,
+  };
+
+  assert.equal(isBookingQualifiedForTotals(scheduledArrived), true);
+  assert.equal(isBookingQualifiedForTotals(scheduledNotArrived), false);
+  assert.equal(isBookingQualifiedForTotals(scheduledOmittedArrived), false);
+  assert.equal(isBookingQualifiedForTotals(completedNotArrived), true);
+  assert.equal(isBookingQualifiedForTotals(cancelledArrived), false);
+  assert.equal(isBookingQualifiedForTotals(noShowArrived), false);
+
+  const totals = calculateCompletedBookingTotals(
+    [
+      scheduledArrived,
+      scheduledNotArrived,
+      scheduledOmittedArrived,
+      completedNotArrived,
+      cancelledArrived,
+      noShowArrived,
+    ],
+    ADDONS,
+  );
+  assert.deepEqual(totals.rows, [
+    ['Mia', 350],
+    ['Tori', 600],
+  ]);
+  assert.equal(totals.grandTotal, 950);
+  assert.equal(totals.totalNaturalDeduction, 100);
+  assert.equal(totals.grandNet, 850);
+  assert.equal(totals.grandNetShare40, 340);
+});
+
+test('BookingsView wires admin-only Total, Net, 40% of Net testids, edit amount input, and add-ons warning', () => {
   assert.match(bookingsViewSource, /data-testid="bookings-totals-total"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-net"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-net-40"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-addons-warning"/);
+  assert.match(bookingsViewSource, /data-testid="edit-booking-amount-input"/);
+  assert.match(bookingsViewSource, /Arrived &amp; completed bookings/);
   assert.match(bookingsViewSource, /getServiceAddons\(\)/);
 });

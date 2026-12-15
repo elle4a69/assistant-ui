@@ -270,6 +270,23 @@ def get_bookings(
             results_by_id.setdefault(de.id, new_item)
             results_by_slot.setdefault((de_start_str, de.customer_phone), new_item)
             
+    booking_ids = [item["id"] for item in results if item.get("id")]
+    arrived_booking_ids: set[str] = set()
+    if booking_ids:
+        arrived_booking_ids = {
+            row[0]
+            for row in (
+                db.query(ArrivalSession.booking_id)
+                .filter(
+                    ArrivalSession.booking_id.in_(booking_ids),
+                    ArrivalSession.activated_at.isnot(None),
+                )
+                .distinct()
+                .all()
+            )
+            if row[0]
+        }
+
     is_user = getattr(getattr(request, "state", None), "auth_role", None) == "user"
     for item in results:
         raw_summary = str(item.get("summary") or "Appointment")
@@ -277,6 +294,7 @@ def get_bookings(
         client_name = "Client" if raw_name == "there" else raw_name
         item["clientName"] = client_name
         item["serviceName"] = raw_service
+        item["arrived"] = bool(item.get("id") in arrived_booking_ids)
         if is_user:
             item["summary"] = redact_phone_numbers(raw_summary)
             item["clientName"] = redact_phone_numbers(client_name)
@@ -349,10 +367,13 @@ def update_booking_endpoint(
         booking.status = payload.status
     if payload.notes is not None:
         booking.notes = payload.notes
-    if payload.amount is not None:
-        if payload.amount < 0:
-            raise HTTPException(status_code=422, detail="Booking amount must be zero or greater")
-        booking.amount = payload.amount
+    if "amount" in payload.model_fields_set:
+        if payload.amount is None:
+            booking.amount = None
+        else:
+            if payload.amount < 0:
+                raise HTTPException(status_code=422, detail="Booking amount must be zero or greater")
+            booking.amount = payload.amount
         
     if payload.startTime is not None:
         try:

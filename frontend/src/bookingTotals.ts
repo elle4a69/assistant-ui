@@ -4,7 +4,10 @@ export interface BookingAmountInput {
   summary?: string;
   status?: string;
   providerName?: string | null;
+  arrived?: boolean;
 }
+
+export type BookingTotalsInput = BookingAmountInput;
 
 export interface ServiceAddonInput {
   id?: string;
@@ -101,8 +104,18 @@ export function calculateBookingAmounts(
   };
 }
 
+export function isBookingQualifiedForTotals(booking: BookingTotalsInput): boolean {
+  if (typeof booking.amount !== 'number' || !Number.isFinite(booking.amount)) {
+    return false;
+  }
+  if (booking.status === 'cancelled' || booking.status === 'no_show') {
+    return false;
+  }
+  return booking.status === 'completed' || booking.arrived === true;
+}
+
 export function calculateCompletedBookingTotals(
-  bookings: BookingAmountInput[],
+  bookings: BookingTotalsInput[],
   serviceAddons: ServiceAddonInput[],
 ): CompletedBookingTotals {
   const providerTotals = new Map<string, number>();
@@ -111,7 +124,7 @@ export function calculateCompletedBookingTotals(
   let grandNet = 0;
 
   for (const booking of bookings) {
-    if (booking.status !== 'completed') continue;
+    if (!isBookingQualifiedForTotals(booking)) continue;
     const breakdown = calculateBookingAmounts(booking, serviceAddons);
     if (breakdown.total === null || breakdown.net === null) continue;
 

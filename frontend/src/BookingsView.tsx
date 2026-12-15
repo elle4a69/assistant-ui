@@ -419,7 +419,8 @@ export default function BookingsView({
     startTimeStr: '09:00',
     endTimeStr: '09:30',
     status: 'scheduled' as StatusType,
-    notes: ''
+    notes: '',
+    amount: ''
   });
 
   const dragRef = useRef<{
@@ -631,7 +632,8 @@ export default function BookingsView({
       startTimeStr: `${String(startParts.hour).padStart(2, '0')}:${String(startParts.minute).padStart(2, '0')}`,
       endTimeStr: `${String(endParts.hour).padStart(2, '0')}:${String(endParts.minute).padStart(2, '0')}`,
       status: (booking.status as StatusType) || 'scheduled',
-      notes: booking.notes || ''
+      notes: booking.notes || '',
+      amount: typeof booking.amount === 'number' && Number.isFinite(booking.amount) ? String(booking.amount) : ''
     });
     setEditingBooking(booking);
   };
@@ -641,13 +643,24 @@ export default function BookingsView({
     try {
       const [startH, startM] = editForm.startTimeStr.split(':').map(Number);
       const [endH, endM] = editForm.endTimeStr.split(':').map(Number);
+      const trimmedAmount = editForm.amount.trim();
+      let parsedAmount: number | null = null;
+      if (trimmedAmount !== '') {
+        const numericAmount = Number(trimmedAmount);
+        if (!Number.isFinite(numericAmount) || !Number.isInteger(numericAmount) || numericAmount < 0) {
+          setError('Amount must be a whole dollar number (0 or greater).');
+          return;
+        }
+        parsedAmount = numericAmount;
+      }
       const payload = {
         summary: editForm.summary,
         customerPhone: editForm.customerPhone,
         startTime: businessLocalTimestamp(editForm.dateStr, startH * 60 + startM),
         endTime: businessLocalTimestamp(editForm.dateStr, endH * 60 + endM),
         status: editForm.status,
-        notes: editForm.notes
+        notes: editForm.notes,
+        amount: parsedAmount
       };
       const updated = await updateBooking(editingBooking.id, payload);
       setBookings(prev => prev.map(b => b.id === editingBooking.id ? { ...b, ...payload, ...updated } : b));
@@ -1215,6 +1228,14 @@ export default function BookingsView({
                           {booking.summary}
                         </button>
                         <StatusBadge status={booking.status} />
+                        {booking.arrived && booking.status === 'scheduled' && (
+                          <span
+                            data-testid={`booking-arrived-badge-${booking.id}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200"
+                          >
+                            Arrived
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs text-slate-500 font-semibold">
                         <span className="flex items-center gap-1.5">
@@ -1234,9 +1255,15 @@ export default function BookingsView({
                           </span>
                         )}
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
+                          <button
+                            type="button"
+                            onClick={() => startEditing(booking)}
+                            title="Click to edit amount"
+                            data-testid={`booking-amount-pill-${booking.id}`}
+                            className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700 hover:bg-emerald-100 hover:border-emerald-200 transition-colors cursor-pointer"
+                          >
                             {bookingAmounts.total !== null ? formatAudAmount(bookingAmounts.total) : 'Amount unavailable'}
-                          </span>
+                          </button>
                           {bookingAmounts.total !== null && bookingAmounts.naturalDeduction > 0 && bookingAmounts.net !== null && (
                             <span
                               data-testid={`booking-net-amount-${booking.id}`}
@@ -1296,14 +1323,14 @@ export default function BookingsView({
               })}
               {!isUser && (
                 <div className="mt-2 w-full max-w-md self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
-                  <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Completed bookings only</p>
+                  <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Arrived &amp; completed bookings</p>
                   {completedTotals.rows.length > 0 ? completedTotals.rows.map(([provider, amount]) => (
                     <div key={provider} className="flex items-center justify-between py-1.5 text-sm font-bold text-slate-600">
                       <span>{provider} total</span>
                       <span>{formatAudAmount(amount)}</span>
                     </div>
                   )) : (
-                    <p className="py-1 text-xs font-semibold text-slate-400">No completed bookings for this day.</p>
+                    <p className="py-1 text-xs font-semibold text-slate-400">No arrived or completed bookings for this day.</p>
                   )}
                   <div className="mt-2 grid grid-cols-3 gap-2 border-t border-slate-200 pt-3">
                     <div className="flex flex-col">
@@ -1404,7 +1431,20 @@ export default function BookingsView({
                   <input type="time" step="900" value={editForm.endTimeStr} onChange={e => setEditForm(p => ({ ...p, endTimeStr: e.target.value }))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-bold" />
                 </div>
               </div>
-              <div>
+              <div>
+                <label className="block mb-1 text-slate-500 font-bold">Amount ($)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  data-testid="edit-booking-amount-input"
+                  value={editForm.amount}
+                  onChange={e => setEditForm(p => ({ ...p, amount: e.target.value }))}
+                  placeholder="Leave blank for service default"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-bold"
+                />
+              </div>
+              <div>
                 <label className="block mb-1 text-slate-500 font-bold">Notes</label>
                 <textarea rows={3} value={editForm.notes} onChange={e => setEditForm(p => ({ ...p, notes: e.target.value }))} placeholder="Internal notes..." className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-medium" />
               </div>
