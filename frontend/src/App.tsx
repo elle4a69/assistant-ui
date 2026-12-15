@@ -70,7 +70,6 @@ import {
   BellRing,
   BellOff,
   SquareTerminal,
-  Clock,
   ShieldAlert,
   Sparkles,
   Mic,
@@ -125,6 +124,7 @@ function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   if (path === '/arrival') return 'arrival';
   if (path === '/call') return 'call';
   if (isUser) {
+    if (path === '/tally') return 'tally';
     if (path === '/arrivals') return 'arrivals';
     if (path === '/assistant') return 'assistant';
     return 'bookings';
@@ -296,7 +296,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   useEffect(() => {
     if (!isUser || isStandaloneArrival) return;
     const path = window.location.pathname;
-    if (path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
+    if (path !== '/bookings' && path !== '/availability' && path !== '/tally' && path !== '/arrivals' && path !== '/assistant') {
       window.history.replaceState(null, '', '/bookings');
       setView('bookings');
       setUserBookingsTab('bookings');
@@ -328,7 +328,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const handlePopState = () => {
       const path = window.location.pathname;
       const params = new URLSearchParams(window.location.search);
-      if (isUser && path !== '/arrival' && path !== '/call' && path !== '/bookings' && path !== '/availability' && path !== '/arrivals' && path !== '/assistant') {
+      if (isUser && path !== '/arrival' && path !== '/call' && path !== '/bookings' && path !== '/availability' && path !== '/tally' && path !== '/arrivals' && path !== '/assistant') {
         window.history.replaceState(null, '', '/bookings');
         setSelectedThreadId(null);
         setUserBookingsTab('bookings');
@@ -521,6 +521,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const navigateTo = (nextView: Exclude<PortalView, 'arrival' | 'call'>, urlPath: string) => {
     setSelectedThreadId(null);
     if (isUser) {
+      if (nextView === 'tally') {
+        setView('tally');
+        window.history.pushState(null, '', urlPath);
+        return;
+      }
       if (nextView === 'arrivals') {
         setView('arrivals');
         window.history.pushState(null, '', urlPath);
@@ -831,7 +836,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               <button
                 onClick={() => openUserBookingsTab('bookings')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'bookings' && userBookingsTab === 'bookings'
+                  view === 'bookings'
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -840,15 +845,16 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 Bookings
               </button>
               <button
-                onClick={() => openUserBookingsTab('availability')}
+                data-testid="user-nav-tally-tab"
+                onClick={() => navigateTo('tally', '/tally')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'bookings' && userBookingsTab === 'availability'
-                    ? 'bg-indigo-600 text-white shadow'
+                  view === 'tally'
+                    ? 'bg-emerald-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Clock className="w-3.5 h-3.5" />
-                Availability
+                <ReceiptText className="w-3.5 h-3.5" />
+                Daily Tally
               </button>
               <button
                 onClick={() => navigateTo('arrivals', '/arrivals')}
@@ -1102,7 +1108,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             onOpenArrivalSession={openArrivalSessionById}
           />
         )}
-        {!isUser && view === 'tally' && (
+        {view === 'tally' && (
           <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
             <DailyTallyView />
           </div>
@@ -1123,17 +1129,17 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               ? [
                   {
                     id: 'user-bookings',
-                    active: view === 'bookings' && userBookingsTab === 'bookings',
+                    active: view === 'bookings',
                     label: 'Bookings',
                     icon: <CalendarCheck className="w-4.5 h-4.5" />,
                     action: () => openUserBookingsTab('bookings'),
                   },
                   {
-                    id: 'user-availability',
-                    active: view === 'bookings' && userBookingsTab === 'availability',
-                    label: 'Availability',
-                    icon: <Clock className="w-4.5 h-4.5" />,
-                    action: () => openUserBookingsTab('availability'),
+                    id: 'user-tally',
+                    active: view === 'tally',
+                    label: 'Tally',
+                    icon: <ReceiptText className="w-4.5 h-4.5" />,
+                    action: () => navigateTo('tally', '/tally'),
                   },
                   {
                     id: 'user-arrivals',

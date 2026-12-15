@@ -60,18 +60,29 @@ test('DailyTallyView renders Net, Extras, Gross, 40% Net columns and all 4 foote
   assert.match(dailyTallySource, /formatAudAmount/);
 });
 
-test('App.tsx wires /tally as strictly Admin-only (!isUser)', () => {
+test('App.tsx wires /tally for both Admin and User roles', () => {
   assert.match(appSource, /import DailyTallyView from '\.\/DailyTallyView'/);
   assert.match(appSource, /\|\s*'tally'/);
   assert.match(appSource, /if \(path === '\/tally'\) return 'tally';/);
-  assert.match(appSource, /\{!isUser && view === 'tally' && \(/);
+  assert.match(appSource, /\{view === 'tally' && \(/);
+  assert.doesNotMatch(appSource, /\{!isUser && view === 'tally' && \(/);
   assert.match(appSource, /<DailyTallyView \/>/);
   assert.match(appSource, /navigateTo\('tally', '\/tally'\)/);
+  assert.match(appSource, /data-testid="nav-tally-tab"/);
+  assert.match(appSource, /data-testid="user-nav-tally-tab"/);
+  assert.match(appSource, /id:\s*'user-tally'/);
 
-  // Verify user route guard does not allow /tally
+  // Verify user route guard allows /tally
   const userGuardMatch = appSource.match(/if \(isUser\) \{([\s\S]*?)\}/);
   assert.ok(userGuardMatch, 'Expected isUser route branch in resolveViewFromLocation');
-  assert.doesNotMatch(userGuardMatch[1], /\/tally/);
+  assert.match(userGuardMatch[1], /if \(path === '\/tally'\) return 'tally';/);
+
+  // Verify user redirect & popstate guards keep /tally allowed
+  assert.match(appSource, /path !== '\/bookings' && path !== '\/availability' && path !== '\/tally'/);
+
+  // Verify redundant Availability menu tab has been removed from desktop & mobile nav
+  assert.doesNotMatch(appSource, /id:\s*'user-availability'/);
+  assert.doesNotMatch(appSource, /openUserBookingsTab\('availability'\)/);
 });
 
 test('multi-booking arrived day tally computes Net $750, Extras $100, Gross $850, 40% Net $300', () => {

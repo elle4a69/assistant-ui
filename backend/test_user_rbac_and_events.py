@@ -181,7 +181,8 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
     assert item["threadId"] is None
     assert item["amount"] == 220
 
-    # Allowlisted availability & app-config succeed
+    # Allowlisted availability, service add-ons & app-config succeed
+    assert emp_client.get("/api/service-addons").status_code == 200
     assert emp_client.get("/api/settings/availability").status_code == 200
     assert emp_client.get("/api/settings/working-hours").status_code == 200
     app_cfg = emp_client.get("/api/user/app-config")

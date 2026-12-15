@@ -343,6 +343,7 @@ def is_user_allowed_request(request: Request) -> bool:
         "/api/auth/status",
         "/api/calendar/bookings",
         "/api/calendar/freebusy",
+        "/api/service-addons",
         "/api/settings/availability",
         "/api/settings/working-hours",
         "/api/user/app-config",

@@ -300,6 +300,7 @@ PORTAL_SPA_PATHS = {
     "/chat",
     "/settings",
     "/sim",
+    "/tally",
 }
 
 PUBLIC_EXACT_PATHS = {
