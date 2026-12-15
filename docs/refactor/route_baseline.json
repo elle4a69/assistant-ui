@@ -2659,6 +2659,30 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/user-alarm/trigger",
+    "name": "trigger_user_phone_alarm",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "trigger_user_phone_alarm",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/admin/user-alarm/silence",
+    "name": "silence_user_phone_alarm",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "silence_user_phone_alarm",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/appointment-assistant/messages",
     "name": "list_appointment_assistant_messages",
     "route_type": "APIRoute",

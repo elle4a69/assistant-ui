@@ -5503,3 +5503,41 @@ export async function saveDailyAgentNote(
     active: Boolean(data?.active),
   };
 }
+
+export interface UserPhoneAlarmTriggerResponse {
+  ok: boolean;
+  action: 'triggered';
+  alertId: string;
+  activeUserConnections: number;
+}
+
+export interface UserPhoneAlarmSilenceResponse {
+  ok: boolean;
+  action: 'silenced';
+  clearedSessions: number;
+  activeUserConnections: number;
+}
+
+export async function triggerUserPhoneAlarm(): Promise<UserPhoneAlarmTriggerResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/user-alarm/trigger`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to trigger user phone alarm: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function silenceUserPhoneAlarm(): Promise<UserPhoneAlarmSilenceResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/user-alarm/silence`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to silence user phone alarm: ${response.statusText}`));
+  }
+  return response.json();
+}

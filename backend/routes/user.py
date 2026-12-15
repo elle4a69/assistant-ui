@@ -2,27 +2,41 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from datetime import datetime
+import logging
+from typing import List, Optional
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 try:
     from backend.core.database import get_db
+    from backend.models.domain import ArrivalSession
     from backend.schemas.domain import VoiceTriggerSettingsInput
+    from backend.services.arrival_service import send_arrival_clear_notifications
     from backend.services.user_service import (
         build_user_app_config_response,
+        get_user_connection_count,
         load_user_app_config,
+        publish_user_event,
         save_voice_trigger_settings,
         stream_user_events,
     )
 except ImportError:
     from core.database import get_db
+    from models.domain import ArrivalSession
     from schemas.domain import VoiceTriggerSettingsInput
+    from services.arrival_service import send_arrival_clear_notifications
     from services.user_service import (
         build_user_app_config_response,
+        get_user_connection_count,
         load_user_app_config,
+        publish_user_event,
         save_voice_trigger_settings,
         stream_user_events,
     )
@@ -97,10 +111,139 @@ def update_user_voice_trigger_settings(payload: VoiceTriggerSettingsInput):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _require_admin_role(request: Request) -> None:
+    if getattr(getattr(request, "state", None), "auth_role", None) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+
+@router.post("/api/admin/user-alarm/trigger")
+def trigger_user_phone_alarm(request: Request):
+    """Admin-only remote trigger to sound a continuous loud alarm on the User App phone."""
+    _require_admin_role(request)
+    alert_id = f"admin_alarm:{uuid.uuid4().hex[:12]}"
+    event_id = publish_user_event(
+        event_type="admin_manual_alarm",
+        alert_id=alert_id,
+        payload={
+            "category": "admin_alarm",
+            "behavior": "continuous_until_ack",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": True,
+            "title": "Admin Alarm Triggered",
+            "bodyLines": ["Remote alarm triggered from Admin Desktop."],
+            "deepLinkPath": "/arrivals",
+            "allowAck": True,
+        },
+    )
+    if event_id is None:
+        logger.error("Failed to publish admin_manual_alarm SSE event (alert_id=%s)", alert_id)
+        raise HTTPException(status_code=500, detail="Failed to publish user phone alarm trigger event.")
+    return {
+        "ok": True,
+        "action": "triggered",
+        "alertId": alert_id,
+        "activeUserConnections": get_user_connection_count(),
+    }
+
+
+@router.post("/api/admin/user-alarm/silence")
+def silence_user_phone_alarm(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Admin-only remote silence that clears active arrival/end-warning DB alarm flags and kills phone audio."""
+    _require_admin_role(request)
+    now = datetime.utcnow()
+    cleared_session_ids: List[str] = []
+    try:
+        sessions = (
+            db.query(ArrivalSession)
+            .filter(
+                or_(
+                    and_(
+                        ArrivalSession.status == "active",
+                        or_(
+                            ArrivalSession.acknowledged_at.is_(None),
+                            ArrivalSession.next_alert_at.isnot(None),
+                        ),
+                    ),
+                    ArrivalSession.followup_alert_active.is_(True),
+                    ArrivalSession.followup_alert_at.isnot(None),
+                    ArrivalSession.booking_end_alarm_active.is_(True),
+                    ArrivalSession.booking_end_alarm_at.isnot(None),
+                )
+            )
+            .all()
+        )
+        for session in sessions:
+            modified = False
+            if session.status == "active" and (
+                session.acknowledged_at is None or session.next_alert_at is not None
+            ):
+                if session.acknowledged_at is None:
+                    session.acknowledged_at = now
+                session.next_alert_at = None
+                modified = True
+
+            if session.followup_alert_active or session.followup_alert_at is not None:
+                session.followup_alert_active = False
+                session.followup_alert_at = None
+                modified = True
+
+            if session.booking_end_alarm_active or session.booking_end_alarm_at is not None:
+                session.booking_end_alarm_active = False
+                session.booking_end_alarm_at = None
+                if session.booking_end_alarm_acked_at is None:
+                    session.booking_end_alarm_acked_at = now
+                modified = True
+
+            if modified:
+                session.last_activity_at = now
+                cleared_session_ids.append(session.id)
+
+        if cleared_session_ids:
+            db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Failed to clear active arrival alarm flags before silencing user phone alarm")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to clear active arrival alarm state in database.",
+        ) from exc
+
+    for session_id in cleared_session_ids:
+        background_tasks.add_task(send_arrival_clear_notifications, session_id)
+
+    event_id = publish_user_event(
+        event_type="alert_silenced",
+        alert_id="*",
+        payload={
+            "category": "system",
+            "behavior": "silence",
+            "targetAlertId": "*",
+            "title": "Alarms Silenced by Admin",
+            "bodyLines": [],
+        },
+    )
+    if event_id is None:
+        logger.error("Failed to publish alert_silenced wildcard SSE event")
+        raise HTTPException(status_code=500, detail="Failed to publish user phone alarm silence event.")
+
+    return {
+        "ok": True,
+        "action": "silenced",
+        "clearedSessions": len(cleared_session_ids),
+        "activeUserConnections": get_user_connection_count(),
+    }
+
+
 __all__ = [
     "router",
     "get_user_app_config",
     "get_user_events_stream",
     "get_user_voice_trigger_settings",
     "update_user_voice_trigger_settings",
+    "trigger_user_phone_alarm",
+    "silence_user_phone_alarm",
 ]

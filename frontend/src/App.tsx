@@ -28,6 +28,8 @@ import {
   parseBookingSummaryParts,
   redactPhoneText,
   saveVoiceTriggerSettings,
+  silenceUserPhoneAlarm,
+  triggerUserPhoneAlarm,
   type AppointmentAssistantAlert,
   type ArrivalSession,
   type AuthRole,
@@ -65,6 +67,7 @@ import {
   LogOut,
   LockKeyhole,
   BellRing,
+  BellOff,
   SquareTerminal,
   Clock,
   ShieldAlert,
@@ -159,6 +162,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [arrivalNowMs, setArrivalNowMs] = useState<number>(() => Date.now());
   const [acknowledgingArrivalAlert, setAcknowledgingArrivalAlert] = useState(false);
   const hadFollowupAlertRef = useRef(false);
+  const hadArrivalAlertRef = useRef(false);
+  const [userAlarmBusy, setUserAlarmBusy] = useState<'trigger' | 'silence' | null>(null);
+  const [userAlarmStatus, setUserAlarmStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const userAlarmStatusTimerRef = useRef<number | null>(null);
   const [bookingEndWarnings, setBookingEndWarnings] = useState<ArrivalSession[]>([]);
   const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
   const [bookingEndWarningError, setBookingEndWarningError] = useState<string | null>(null);
@@ -180,6 +187,66 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     voiceTriggerMessage1: DEFAULT_VOICE_TRIGGER_MESSAGE_1,
     voiceTriggerMessage2: DEFAULT_VOICE_TRIGGER_MESSAGE_2,
   });
+
+  useEffect(() => {
+    return () => {
+      if (userAlarmStatusTimerRef.current !== null) {
+        window.clearTimeout(userAlarmStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showUserAlarmFeedback = (tone: 'success' | 'error', message: string) => {
+    if (userAlarmStatusTimerRef.current !== null) {
+      window.clearTimeout(userAlarmStatusTimerRef.current);
+      userAlarmStatusTimerRef.current = null;
+    }
+    setUserAlarmStatus({ tone, message });
+    if (tone === 'success') {
+      userAlarmStatusTimerRef.current = window.setTimeout(() => {
+        setUserAlarmStatus(null);
+        userAlarmStatusTimerRef.current = null;
+      }, 5000);
+    }
+  };
+
+  const handleTriggerUserPhoneAlarm = async () => {
+    if (userAlarmBusy) return;
+    setUserAlarmBusy('trigger');
+    setUserAlarmStatus(null);
+    try {
+      const result = await triggerUserPhoneAlarm();
+      const offlineNote = result.activeUserConnections === 0 ? ' (phone offline)' : '';
+      showUserAlarmFeedback('success', `Alarm ON sent${offlineNote}`);
+    } catch (err) {
+      showUserAlarmFeedback(
+        'error',
+        err instanceof Error ? err.message : 'Failed to turn on user phone alarm.',
+      );
+    } finally {
+      setUserAlarmBusy(null);
+    }
+  };
+
+  const handleSilenceUserPhoneAlarm = async () => {
+    if (userAlarmBusy) return;
+    setUserAlarmBusy('silence');
+    setUserAlarmStatus(null);
+    try {
+      const result = await silenceUserPhoneAlarm();
+      stopIncomingAlarm();
+      stopBookingEndRingtone();
+      const clearedNote = result.clearedSessions > 0 ? ` (${result.clearedSessions} cleared)` : '';
+      showUserAlarmFeedback('success', `Alarm silenced${clearedNote}`);
+    } catch (err) {
+      showUserAlarmFeedback(
+        'error',
+        err instanceof Error ? err.message : 'Failed to silence user phone alarm.',
+      );
+    } finally {
+      setUserAlarmBusy(null);
+    }
+  };
 
   const openVoiceAlertModal = () => {
     setVoiceAlertModalOpen(true);
@@ -398,6 +465,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const handleNativeSse = (event: Event) => {
       if (!active) return;
       const detail = (event as CustomEvent<{ type?: string } | undefined>)?.detail;
+      if (detail?.type === 'alert_silenced') {
+        stopIncomingAlarm();
+        stopBookingEndRingtone();
+        setCustomerArrivalAlerts([]);
+        setBookingEndWarnings([]);
+        void pollOnce();
+        return;
+      }
       if (detail?.type === 'appointment_assistant_alert') {
         void pollAssistantAlerts();
         return;
@@ -526,12 +601,19 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   }, [customerArrivalAlerts.length, deferredArrivalSessions.length]);
 
   useEffect(() => {
+    const hasArrivalAlert = customerArrivalAlerts.length > 0;
     const hasFollowupAlert = customerArrivalAlerts.some(item => Boolean(item.followupAlertActive));
     if (hasFollowupAlert) {
       hadFollowupAlertRef.current = true;
       startContinuousArrivalSiren();
     } else if (hadFollowupAlertRef.current) {
       hadFollowupAlertRef.current = false;
+      stopIncomingAlarm();
+    }
+    if (hasArrivalAlert) {
+      hadArrivalAlertRef.current = true;
+    } else if (hadArrivalAlertRef.current) {
+      hadArrivalAlertRef.current = false;
       stopIncomingAlarm();
     }
   }, [customerArrivalAlerts]);
@@ -917,6 +999,46 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           )}
 
           <div className="flex items-center gap-2">
+            {!isUser && (
+              <div className="flex items-center gap-1.5">
+                {userAlarmStatus && (
+                  <span
+                    role={userAlarmStatus.tone === 'error' ? 'alert' : 'status'}
+                    data-testid="admin-user-alarm-status"
+                    className={`max-w-[200px] truncate rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                      userAlarmStatus.tone === 'error'
+                        ? 'border-rose-600/80 bg-rose-950/90 text-rose-200'
+                        : 'border-emerald-600/70 bg-emerald-950/80 text-emerald-200'
+                    }`}
+                    title={userAlarmStatus.message}
+                  >
+                    {userAlarmStatus.message}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="admin-user-alarm-on-button"
+                  disabled={userAlarmBusy !== null}
+                  onClick={() => void handleTriggerUserPhoneAlarm()}
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/80 bg-amber-950/70 px-2.5 py-2 text-[11px] font-bold text-amber-200 hover:bg-amber-900/90 hover:text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  title="Remotely sound continuous alarm on the User App phone"
+                >
+                  <BellRing className="h-3.5 w-3.5" />
+                  {userAlarmBusy === 'trigger' ? 'Turning On…' : 'User Alarm On'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="admin-user-alarm-off-button"
+                  disabled={userAlarmBusy !== null}
+                  onClick={() => void handleSilenceUserPhoneAlarm()}
+                  className="flex items-center gap-1.5 rounded-lg border border-rose-500 bg-rose-600 px-2.5 py-2 text-[11px] font-bold text-white shadow-sm hover:bg-rose-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  title="Immediately silence all active alarms on the User App phone"
+                >
+                  <BellOff className="h-3.5 w-3.5" />
+                  {userAlarmBusy === 'silence' ? 'Silencing…' : 'Silence Alarm'}
+                </button>
+              </div>
+            )}
             {isUser && (
               <button
                 type="button"
