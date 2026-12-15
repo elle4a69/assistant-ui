@@ -794,6 +794,13 @@ class AppointmentCaseActionInput(BaseModel):
     note: Optional[str] = Field(default=None, max_length=1000)
 
 
+class DailyAgentNoteInput(BaseModel):
+    """Temporary day-specific owner note injected into SMS and BootCamp prompts."""
+
+    note: str = ""
+    expiresPreset: Optional[str] = None
+
+
 class AppointmentAlertAckInput(BaseModel):
     alertId: Optional[str] = None
     caseId: Optional[str] = None
@@ -881,4 +888,5 @@ __all__ = [
     "AppointmentAssistantMessageInput",
     "AppointmentCaseActionInput",
     "AppointmentAlertAckInput",
+    "DailyAgentNoteInput",
 ]

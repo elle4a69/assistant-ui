@@ -5453,3 +5453,53 @@ export async function getAppointmentAuditTrail(
   }
   return response.json();
 }
+
+export type DailyAgentNoteExpiryPreset = 'end_of_today' | '24h' | '48h' | '7d' | 'never';
+
+export interface DailyAgentNote {
+  note: string;
+  expiresAt: string | null;
+  updatedAt: string | null;
+  active: boolean;
+}
+
+export async function getDailyAgentNote(): Promise<DailyAgentNote> {
+  const response = await apiFetch(`${API_BASE}/api/settings/daily-note`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load daily agent note: ${response.statusText}`));
+  }
+  const data = await response.json();
+  return {
+    note: typeof data?.note === 'string' ? data.note : '',
+    expiresAt: typeof data?.expiresAt === 'string' ? data.expiresAt : null,
+    updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : null,
+    active: Boolean(data?.active),
+  };
+}
+
+export async function saveDailyAgentNote(
+  note: string,
+  expiresPreset: DailyAgentNoteExpiryPreset,
+): Promise<DailyAgentNote> {
+  const response = await apiFetch(`${API_BASE}/api/settings/daily-note`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note, expiresPreset }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to save daily agent note: ${response.statusText}`));
+  }
+  const data = await response.json();
+  return {
+    note: typeof data?.note === 'string' ? data.note : '',
+    expiresAt: typeof data?.expiresAt === 'string' ? data.expiresAt : null,
+    updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : null,
+    active: Boolean(data?.active),
+  };
+}

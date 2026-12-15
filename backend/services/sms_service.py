@@ -442,6 +442,19 @@ def build_sms_prompt_bundle(
         "do not support a direct, correct reply, output exactly [[HANDOFF: concise reason]]. "
         "A human reply later than the customer's message is authoritative; do not contradict it."
     )
+    daily_note_fn = _dyn("get_active_daily_agent_note_context", None)
+    if daily_note_fn is None:
+        try:
+            from backend.services.settings_service import (
+                get_active_daily_agent_note_context as daily_note_fn,
+            )
+        except ImportError:
+            from services.settings_service import (
+                get_active_daily_agent_note_context as daily_note_fn,
+            )
+    daily_note_context = daily_note_fn() if callable(daily_note_fn) else ""
+    if daily_note_context:
+        instructions = f"{instructions}\n\n{daily_note_context}"
     return instructions, user_prompt_rendered, business_variables, booking_or_availability_flag
 
 

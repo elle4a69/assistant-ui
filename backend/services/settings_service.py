@@ -25,6 +25,7 @@ try:
         BASE_DIR, DATA_DIR, BUSINESS_VARIABLES_PATH, LINE_PROFILES_PATH,
         MESSAGE_UI_SETTINGS_PATH, QUICK_REPLIES_PATH,
         FIRST_CONTACT_AUTORESPONDER_PATH, FIRST_CONTACT_ACCOUNT_KEYS,
+        DAILY_AGENT_NOTE_PATH,
         QUICK_REPLY_ACCOUNT_KEYS, QUICK_REPLY_DEFAULT_LABELS,
         MESSAGE_EXPORT_COLUMNS, FIRST_CONTACT_AUTORESPONDER_DEFAULT,
         BUSINESS_VARIABLE_DEFAULTS, CONVERSATIONAL_AI_ACCOUNT_KEYS,
@@ -45,6 +46,7 @@ except ImportError:
         BASE_DIR, DATA_DIR, BUSINESS_VARIABLES_PATH, LINE_PROFILES_PATH,
         MESSAGE_UI_SETTINGS_PATH, QUICK_REPLIES_PATH,
         FIRST_CONTACT_AUTORESPONDER_PATH, FIRST_CONTACT_ACCOUNT_KEYS,
+        DAILY_AGENT_NOTE_PATH,
         QUICK_REPLY_ACCOUNT_KEYS, QUICK_REPLY_DEFAULT_LABELS,
         MESSAGE_EXPORT_COLUMNS, FIRST_CONTACT_AUTORESPONDER_DEFAULT,
         BUSINESS_VARIABLE_DEFAULTS, CONVERSATIONAL_AI_ACCOUNT_KEYS,
@@ -601,6 +603,134 @@ def save_public_webpage_enabled(enabled: bool) -> None:
         print(f"Failed to save public webpage setting: {e}")
 
 
+DAILY_AGENT_NOTE_MAX_CHARS = 2000
+DAILY_AGENT_NOTE_EXPIRES_PRESETS = frozenset({"end_of_today", "24h", "48h", "7d", "never"})
+
+
+def _parse_daily_note_expiry_utc(raw_value: Optional[str]) -> Optional[datetime]:
+    if not raw_value:
+        return None
+    text = str(raw_value).strip()
+    if not text:
+        return None
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=HOBART_TZ)
+    return parsed.astimezone(timezone.utc)
+
+
+def load_daily_agent_note() -> Dict[str, Any]:
+    """Load the owner's temporary daily agent note and compute whether it is active."""
+    path = _dyn("DAILY_AGENT_NOTE_PATH", DAILY_AGENT_NOTE_PATH)
+    empty = {
+        "note": "",
+        "expiresAt": None,
+        "updatedAt": None,
+        "active": False,
+    }
+    if not os.path.exists(path):
+        return empty
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to load daily agent note from %s: %s", path, exc)
+        return empty
+
+    if not isinstance(saved, dict):
+        return empty
+
+    note = str(saved.get("note") or "")
+    raw_expires_at = saved.get("expiresAt")
+    expires_at = str(raw_expires_at).strip() if raw_expires_at else None
+    raw_updated_at = saved.get("updatedAt")
+    updated_at = str(raw_updated_at).strip() if raw_updated_at else None
+
+    active = False
+    if note.strip():
+        if expires_at is None:
+            active = True
+        else:
+            try:
+                parsed_expires_at_utc = _parse_daily_note_expiry_utc(expires_at)
+                active = (
+                    parsed_expires_at_utc is not None
+                    and datetime.now(timezone.utc) < parsed_expires_at_utc
+                )
+            except ValueError as exc:
+                logger.warning("Invalid daily agent note expiresAt '%s': %s", expires_at, exc)
+                active = False
+
+    return {
+        "note": note,
+        "expiresAt": expires_at,
+        "updatedAt": updated_at,
+        "active": active,
+    }
+
+
+def save_daily_agent_note(
+    note: str,
+    expires_preset: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate and atomically persist the owner's temporary daily agent note."""
+    cleaned_note = (note or "").strip()
+    if len(cleaned_note) > DAILY_AGENT_NOTE_MAX_CHARS:
+        raise ValueError(
+            f"Daily agent note must be at most {DAILY_AGENT_NOTE_MAX_CHARS} characters."
+        )
+
+    normalized_preset = (expires_preset or "").strip()
+    if normalized_preset and normalized_preset not in DAILY_AGENT_NOTE_EXPIRES_PRESETS:
+        raise ValueError(
+            f"Invalid expiresPreset '{expires_preset}'; expected one of: "
+            "end_of_today, 24h, 48h, 7d, never."
+        )
+
+    now_hobart = datetime.now(HOBART_TZ)
+    expires_at: Optional[str] = None
+    if cleaned_note:
+        if normalized_preset == "end_of_today":
+            expires_at = now_hobart.replace(
+                hour=23, minute=59, second=59, microsecond=0
+            ).isoformat()
+        elif normalized_preset == "24h":
+            expires_at = (now_hobart + timedelta(hours=24)).isoformat()
+        elif normalized_preset == "48h":
+            expires_at = (now_hobart + timedelta(hours=48)).isoformat()
+        elif normalized_preset == "7d":
+            expires_at = (now_hobart + timedelta(days=7)).isoformat()
+        else:
+            expires_at = None
+
+    payload = {
+        "note": cleaned_note,
+        "expiresAt": expires_at,
+        "updatedAt": now_hobart.isoformat(),
+    }
+
+    path = _dyn("DAILY_AGENT_NOTE_PATH", DAILY_AGENT_NOTE_PATH)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = f"{path}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, ensure_ascii=False)
+    os.replace(temporary, path)
+    return load_daily_agent_note()
+
+
+def get_active_daily_agent_note_context() -> str:
+    """Return the prompt injection block for the active daily note, or empty string."""
+    data = load_daily_agent_note()
+    if not data.get("active"):
+        return ""
+    return (
+        "[Temporary Daily Note from Owner]\n"
+        "Use this context naturally ONLY when relevant to what the customer asks or mentions "
+        "(do not bring it up unprompted if unrelated):\n"
+        + data["note"]
+    )
+
+
 def _parse_keyword_filter(raw: Optional[str]) -> list[str]:
     """Split comma/newline-delimited keywords into stripped, lowercased non-empty terms."""
     if not raw:
@@ -878,4 +1008,7 @@ __all__ = [
     "extract_filtered_bulk_recipients",
     "load_public_webpage_enabled",
     "save_public_webpage_enabled",
+    "load_daily_agent_note",
+    "save_daily_agent_note",
+    "get_active_daily_agent_note_context",
 ]

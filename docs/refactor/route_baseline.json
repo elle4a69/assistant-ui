@@ -2166,6 +2166,28 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/daily-note",
+    "name": "get_daily_agent_note",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_daily_agent_note",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/daily-note",
+    "name": "update_daily_agent_note",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "update_daily_agent_note",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/ai-photos/{photo_id}/file",
     "name": "get_ai_photo_file",
     "route_type": "APIRoute",

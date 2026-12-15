@@ -46,7 +46,7 @@ try:
         BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
-        AiPhotoUpdateInput,
+        AiPhotoUpdateInput, DailyAgentNoteInput,
     )
     from backend.services.bulk_sms_service import (
         cancel_bulk_sms_campaign,
@@ -72,6 +72,8 @@ try:
         extract_filtered_bulk_recipients,
         load_public_webpage_enabled,
         save_public_webpage_enabled,
+        load_daily_agent_note,
+        save_daily_agent_note,
     )
     from backend.services.booking_service import load_working_hours
     from backend.services.user_service import (
@@ -128,7 +130,7 @@ except ImportError:
         BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
-        AiPhotoUpdateInput,
+        AiPhotoUpdateInput, DailyAgentNoteInput,
     )
     from services.bulk_sms_service import (
         cancel_bulk_sms_campaign,
@@ -154,6 +156,8 @@ except ImportError:
         extract_filtered_bulk_recipients,
         load_public_webpage_enabled,
         save_public_webpage_enabled,
+        load_daily_agent_note,
+        save_daily_agent_note,
     )
     from services.booking_service import load_working_hours
     from services.user_service import (
@@ -1187,6 +1191,20 @@ def remove_ai_photo(photo_id: str):
     return {"status": "ok", "deletedPhotoId": photo_id}
 
 
+@router.get("/api/settings/daily-note")
+def get_daily_agent_note():
+    return load_daily_agent_note()
+
+
+@router.post("/api/settings/daily-note")
+def update_daily_agent_note(payload: DailyAgentNoteInput):
+    try:
+        saved = save_daily_agent_note(payload.note, payload.expiresPreset)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "success", **saved}
+
+
 @router.get("/api/settings/ai-photos/{photo_id}/file")
 def get_ai_photo_file(photo_id: str):
     file_path = get_ai_photo_file_path(photo_id)
@@ -1246,4 +1264,6 @@ __all__ = [
     "update_ai_photo_endpoint",
     "remove_ai_photo",
     "get_ai_photo_file",
+    "get_daily_agent_note",
+    "update_daily_agent_note",
 ]
