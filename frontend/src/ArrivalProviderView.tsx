@@ -40,6 +40,7 @@ import {
   updateArrivalQuickReplies,
   uploadArrivalQuickReplyImage,
 } from './api';
+import { getArrivalStatusBadges } from './arrivalStatusBadges';
 import {
   dismissArrivalPushNotification,
   isSessionDeferredNow,
@@ -650,6 +651,12 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               ? `${parts.clientName} · ${parts.serviceName}`
               : item.booking.summary;
             const isDeferred = item.status === 'active' && !item.acknowledgedAt && isSessionDeferredNow(item, nowMs);
+            const { arrivedBadge, lifecycleBadge } = getArrivalStatusBadges({
+              status: item.status,
+              activatedAt: item.activatedAt,
+              acknowledgedAt: item.acknowledgedAt,
+              isDeferred,
+            });
             const waitedMinutes =
               item.status === 'active' && !item.acknowledgedAt && item.activatedAt
                 ? Math.floor((nowMs - Date.parse(item.activatedAt)) / 60_000)
@@ -665,23 +672,24 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-sm font-black">{titleText}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      isDeferred
-                        ? 'bg-amber-100 text-amber-800'
-                        : item.status === 'active' && !item.acknowledgedAt
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : item.status === 'invited'
-                            ? 'bg-amber-100 text-amber-700'
-                            : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {isDeferred
-                      ? 'WAITING (IN-ROOM DEFERRED)'
-                      : item.status === 'active'
-                        ? (item.acknowledgedAt ? 'ACKNOWLEDGED' : 'ARRIVED')
-                        : item.status.toUpperCase()}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {arrivedBadge && (
+                      <span
+                        data-testid="arrival-item-arrived-badge"
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-black ${arrivedBadge.className}`}
+                      >
+                        {arrivedBadge.label}
+                      </span>
+                    )}
+                    {lifecycleBadge && (
+                      <span
+                        data-testid="arrival-item-lifecycle-badge"
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-black ${lifecycleBadge.className}`}
+                      >
+                        {lifecycleBadge.label}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 {Number.isFinite(waitedMinutes) && waitedMinutes >= 1 && (
                   <p className="mt-1 text-[11px] font-bold text-amber-700">
@@ -731,6 +739,12 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             ].filter(Boolean);
             const needsAck = Boolean(selected.activatedAt && !selected.acknowledgedAt && selected.status === 'active');
             const selectedIsDeferred = needsAck && isSessionDeferredNow(selected, nowMs);
+            const selectedBadges = getArrivalStatusBadges({
+              status: selected.status,
+              activatedAt: selected.activatedAt,
+              acknowledgedAt: selected.acknowledgedAt,
+              isDeferred: selectedIsDeferred,
+            });
             const selectedWaitedMinutes =
               needsAck && selected.activatedAt
                 ? Math.floor((nowMs - Date.parse(selected.activatedAt)) / 60_000)
@@ -760,14 +774,29 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                           {metaParts.join(' · ')}
                         </p>
                       )}
-                      {(selectedIsDeferred || (Number.isFinite(selectedWaitedMinutes) && selectedWaitedMinutes >= 1)) && (
+                      {(selectedBadges.arrivedBadge || selectedBadges.lifecycleBadge || (Number.isFinite(selectedWaitedMinutes) && selectedWaitedMinutes >= 1)) && (
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          {selectedIsDeferred && (
+                          {selectedBadges.arrivedBadge && (
+                            <span
+                              data-testid="arrival-session-arrived-badge"
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-black ${selectedBadges.arrivedBadge.className}`}
+                            >
+                              {selectedBadges.arrivedBadge.label}
+                            </span>
+                          )}
+                          {selectedIsDeferred ? (
                             <span
                               data-testid="arrival-session-deferred-badge"
                               className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-800"
                             >
                               WAITING (IN-ROOM DEFERRED)
+                            </span>
+                          ) : selectedBadges.lifecycleBadge && (
+                            <span
+                              data-testid="arrival-session-lifecycle-badge"
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-black ${selectedBadges.lifecycleBadge.className}`}
+                            >
+                              {selectedBadges.lifecycleBadge.label}
                             </span>
                           )}
                           {Number.isFinite(selectedWaitedMinutes) && selectedWaitedMinutes >= 1 && (
