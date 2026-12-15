@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import time
 import uuid
@@ -1019,6 +1020,44 @@ def should_process_sms_synchronously(
     return is_testing or is_simulation or training_mode
 
 
+SMS_INITIAL_READ_DELAY_MIN_SECONDS = 8.0
+SMS_INITIAL_READ_DELAY_MAX_SECONDS = 15.0
+SMS_TYPING_CHARS_PER_SECOND_MIN = 4.5
+SMS_TYPING_CHARS_PER_SECOND_MAX = 6.5
+SMS_TYPING_DELAY_MIN_SECONDS = 4.0
+SMS_TYPING_DELAY_MAX_SECONDS = 75.0
+SMS_TYPING_SLEEP_CHUNK_SECONDS = 1.0
+
+
+def compute_sms_initial_read_delay_seconds() -> float:
+    """Return a short human reading/burst pause before generating a live SMS reply."""
+    return random.uniform(
+        SMS_INITIAL_READ_DELAY_MIN_SECONDS,
+        SMS_INITIAL_READ_DELAY_MAX_SECONDS,
+    )
+
+
+def compute_sms_reply_typing_delay_seconds(reply_text: str) -> float:
+    """Return a realistic mobile thumb-typing delay scaled to outgoing reply length."""
+    char_count = len((reply_text or "").strip())
+    if char_count <= 0:
+        return 0.0
+    chars_per_second = random.uniform(
+        SMS_TYPING_CHARS_PER_SECOND_MIN,
+        SMS_TYPING_CHARS_PER_SECOND_MAX,
+    )
+    raw_delay = char_count / chars_per_second
+    return min(
+        SMS_TYPING_DELAY_MAX_SECONDS,
+        max(SMS_TYPING_DELAY_MIN_SECONDS, raw_delay),
+    )
+
+
+def _sleep_typing_chunk(seconds: float) -> None:
+    """Sleep one interruptible typing chunk; indirection allows fast unit tests."""
+    time.sleep(seconds)
+
+
 def _send_confirmed_booking_notification(thread: Thread, booking: Dict[str, Any]) -> None:
     """Deliver one post-commit booking alert from the canonical SMS flow."""
     booking_id = str(booking.get("booking_id") or "").strip()
@@ -1761,6 +1800,7 @@ def run_sms_reply_logic(
     dispatch_sms: bool = True,
     draft_only: bool = False,
     is_simulation: bool = False,
+    apply_typing_delay: bool = False,
 ):
     thread = db.query(Thread).filter(Thread.id == thread_id).first()
     if not thread:
@@ -3174,6 +3214,71 @@ def run_sms_reply_logic(
             print(f"[Conversational AI Cancelled] Human replied while AI was working on {thread_id}.")
             return False, False
 
+        sync_fn = _dyn("should_process_sms_synchronously", should_process_sms_synchronously)
+        if (
+            apply_typing_delay
+            and dispatch_sms
+            and not is_simulation
+            and not sync_fn(False, is_simulation)
+            and (assistant_reply or "").strip()
+        ):
+            typing_delay = compute_sms_reply_typing_delay_seconds(assistant_reply)
+            if typing_delay > 0:
+                print(
+                    f"[Conversational AI Typing] Waiting {typing_delay:.1f}s "
+                    f"({len(assistant_reply.strip())} chars) before sending on thread {thread_id}..."
+                )
+                sleep_fn = _dyn("_sleep_typing_chunk", _sleep_typing_chunk)
+                remaining = typing_delay
+                while remaining > 0:
+                    chunk = min(SMS_TYPING_SLEEP_CHUNK_SECONDS, remaining)
+                    sleep_fn(chunk)
+                    remaining -= chunk
+                    db.expire_all()
+                    if not is_latest_customer_turn(db, thread_id, provider_message_id, received_at_naive, body):
+                        db.rollback()
+                        db.add(ThreadEvent(
+                            id=str(uuid.uuid4()),
+                            thread_id=thread_id,
+                            type="ai-reply-cancelled",
+                            agent_id=None,
+                            meta=json.dumps({"reason": "newer-customer-message-during-typing"}),
+                            at=datetime.utcnow(),
+                        ))
+                        db.commit()
+                        print(f"[Conversational AI Cancelled] Newer customer message arrived during typing on {thread_id}.")
+                        return False, False
+                    if callable(arrival_state_fn) and arrival_state_fn(db, thread_id):
+                        db.rollback()
+                        db.add(ThreadEvent(
+                            id=str(uuid.uuid4()),
+                            thread_id=thread_id,
+                            type="ai-reply-cancelled",
+                            agent_id=None,
+                            meta=json.dumps({"reason": "customer-arrived-during-typing"}),
+                            at=datetime.utcnow(),
+                        ))
+                        db.commit()
+                        print(f"[Conversational AI Cancelled] Customer arrived during typing on {thread_id}.")
+                        return False, False
+                    if human_replied_after(db, thread_id, received_at_naive):
+                        db.rollback()
+                        thread = db.query(Thread).filter(Thread.id == thread_id).first()
+                        if thread:
+                            thread.pending_slots = None
+                        db.add(ThreadEvent(
+                            id=str(uuid.uuid4()),
+                            thread_id=thread_id,
+                            type="ai-reply-cancelled",
+                            agent_id=None,
+                            meta=json.dumps({"reason": "human-replied-during-typing"}),
+                            at=datetime.utcnow(),
+                        ))
+                        db.commit()
+                        print(f"[Conversational AI Cancelled] Human replied during typing on {thread_id}.")
+                        return False, False
+                reply_at_naive = datetime.utcnow()
+
         system_message = Message(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
@@ -3262,6 +3367,7 @@ def _process_sms_reply_unlocked(
     body: str,
     provider_message_id: str,
     received_at_naive: datetime,
+    apply_typing_delay: bool = False,
 ) -> None:
     session_factory = _dyn("SessionLocal", SessionLocal)
     db = session_factory()
@@ -3298,7 +3404,17 @@ def _process_sms_reply_unlocked(
 
         was_needs_review = thread.state == "needs-review"
         reply_logic_fn = _dyn("run_sms_reply_logic", run_sms_reply_logic)
-        reply_logic_fn(db, thread_id, body, provider_message_id, received_at_naive)
+        if apply_typing_delay:
+            reply_logic_fn(
+                db,
+                thread_id,
+                body,
+                provider_message_id,
+                received_at_naive,
+                apply_typing_delay=True,
+            )
+        else:
+            reply_logic_fn(db, thread_id, body, provider_message_id, received_at_naive)
         db.refresh(thread)
         if not was_needs_review and thread.state == "needs-review":
             _send_review_notification(
@@ -3319,11 +3435,18 @@ def _process_sms_reply(
     body: str,
     provider_message_id: str,
     received_at_naive: datetime,
+    apply_typing_delay: bool = False,
 ) -> None:
     """Serialize reply generation per thread so competing jobs cannot both send."""
     locks = _dyn("SMS_REPLY_THREAD_LOCKS", SMS_REPLY_THREAD_LOCKS)
     with locks[thread_id]:
-        _process_sms_reply_unlocked(thread_id, body, provider_message_id, received_at_naive)
+        _process_sms_reply_unlocked(
+            thread_id,
+            body,
+            provider_message_id,
+            received_at_naive,
+            apply_typing_delay=apply_typing_delay,
+        )
 
 
 async def process_sms_reply_delayed(
@@ -3332,9 +3455,8 @@ async def process_sms_reply_delayed(
     provider_message_id: str,
     received_at_naive: datetime,
 ) -> None:
-    import random
-    delay = random.randint(30, 120)
-    print(f"[Conversational AI Delay] Waiting {delay}s before replying on thread {thread_id}...")
+    delay = compute_sms_initial_read_delay_seconds()
+    print(f"[Conversational AI Delay] Waiting {delay:.1f}s before replying on thread {thread_id}...")
     await asyncio.sleep(delay)
     await asyncio.to_thread(
         _process_sms_reply,
@@ -3342,6 +3464,7 @@ async def process_sms_reply_delayed(
         body,
         provider_message_id,
         received_at_naive,
+        apply_typing_delay=True,
     )
 
 
@@ -3855,6 +3978,8 @@ __all__ = [
     "_process_first_contact_auto_reply",
     "process_first_contact_auto_reply_delayed",
     "should_process_sms_synchronously",
+    "compute_sms_initial_read_delay_seconds",
+    "compute_sms_reply_typing_delay_seconds",
     "save_sms_pair_learning_candidates",
     "preview_sms_pair_learnings",
     "SupersededCustomerTurn",

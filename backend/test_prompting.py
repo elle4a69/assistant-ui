@@ -189,6 +189,11 @@ def test_training_mode_skips_the_production_typing_delay(monkeypatch):
 
     assert should_process_sms_synchronously(is_testing=False) is True
 
+    monkeypatch.setattr("main.TRAINING_MODE_ENABLED", False)
+    assert should_process_sms_synchronously(is_testing=True) is True
+    assert should_process_sms_synchronously(is_testing=False, is_simulation=True) is True
+    assert should_process_sms_synchronously(is_testing=False, is_simulation=False) is False
+
 
 def test_bootcamp_calendar_context_is_current_read_only_and_uses_busy_periods(monkeypatch):
     from datetime import datetime
@@ -353,3 +358,27 @@ def test_per_thread_flag_cannot_silently_override_global_ai():
     assert "not thread.auto_reply_enabled or not AUTO_REPLY_GLOBAL_ENABLED" not in source
     assert 'thread.state != "taken-over" and AUTO_REPLY_GLOBAL_ENABLED' not in source
     assert 'thread.state == "taken-over" or not AUTO_REPLY_GLOBAL_ENABLED' not in source
+
+
+def test_system_prompt_bio_page_url_timing_rule():
+    prompt = (Path(__file__).with_name("prompts") / "system_prompt.txt").read_text(encoding="utf-8")
+
+    assert "{line_information_url}" in prompt
+    assert 'as "my bio page"' in prompt
+    assert "http://" not in prompt
+    assert "https://" not in prompt
+    assert "passistant.biz" not in prompt
+
+    assert "1st reply: Share {line_information_url} immediately on your 1st reply" in prompt
+    assert "asks for photos or pics" in prompt
+    assert "asks who you are" in prompt
+    assert "profile, bio, info, link, rates, or details" in prompt
+
+    assert "2nd reply (default): Otherwise, proactively share {line_information_url} on your 2nd reply" in prompt
+    assert "Do not forget or wait longer." in prompt
+
+    assert "3rd reply (exception only): Only wait until your 3rd reply" in prompt
+    assert "awkward or inappropriate" in prompt
+    assert "never delay it past your 3rd reply" in prompt
+
+    assert "Once {line_information_url} has already been shared in the thread, do not repeat it unless the customer asks again." in prompt

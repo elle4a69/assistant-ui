@@ -579,12 +579,12 @@ def test_typing_delay_yields_without_occupying_request_worker(monkeypatch):
     async def fake_sleep(seconds):
         calls.append(("sleep", seconds))
 
-    async def fake_to_thread(function, *args):
-        calls.append(("to_thread", function.__name__, args))
+    async def fake_to_thread(function, *args, **kwargs):
+        calls.append(("to_thread", function.__name__, args, kwargs))
 
     monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(main.asyncio, "to_thread", fake_to_thread)
-    monkeypatch.setattr(main.random if hasattr(main, "random") else __import__("random"), "randint", lambda *_args: 30)
+    monkeypatch.setattr(__import__("random"), "uniform", lambda low, high: 11.5)
 
     asyncio.run(main.process_sms_reply_delayed(
         "thread-id",
@@ -593,8 +593,224 @@ def test_typing_delay_yields_without_occupying_request_worker(monkeypatch):
         datetime(2026, 8, 11, 10, 0, 0),
     ))
 
-    assert calls[0] == ("sleep", 30)
+    assert calls[0] == ("sleep", 11.5)
     assert calls[1][0:2] == ("to_thread", "_process_sms_reply")
+    assert calls[1][3] == {"apply_typing_delay": True}
+
+
+def test_sms_delay_helpers_bounds_and_length_scaling(monkeypatch):
+    for _ in range(50):
+        read_delay = main.compute_sms_initial_read_delay_seconds()
+        assert 8.0 <= read_delay <= 15.0
+
+    assert main.compute_sms_reply_typing_delay_seconds("") == 0.0
+    assert main.compute_sms_reply_typing_delay_seconds("   \n\t  ") == 0.0
+
+    # Clamping checks across the full random speed range
+    for _ in range(25):
+        assert main.compute_sms_reply_typing_delay_seconds("Ok") == 4.0
+        assert main.compute_sms_reply_typing_delay_seconds("x" * 600) == 75.0
+
+    # Deterministic scaling: short (~40 chars) < medium (~150 chars) < long (~400 chars)
+    monkeypatch.setattr(__import__("random"), "uniform", lambda _low, _high: 5.5)
+    short_delay = main.compute_sms_reply_typing_delay_seconds("a" * 40)
+    medium_delay = main.compute_sms_reply_typing_delay_seconds("a" * 150)
+    long_delay = main.compute_sms_reply_typing_delay_seconds("a" * 400)
+
+    assert 4.0 <= short_delay < medium_delay < long_delay <= 75.0
+    assert short_delay == pytest.approx(40 / 5.5)
+    assert medium_delay == pytest.approx(150 / 5.5)
+    assert long_delay == pytest.approx(400 / 5.5)
+
+
+def test_interruptible_typing_delay_aborts_on_newer_customer_message(monkeypatch):
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    SessionMaker = sessionmaker(bind=engine)
+    db = SessionMaker()
+    now = datetime.utcnow()
+    thread = main.Thread(
+        id="typing-interrupt-thread",
+        customer_phone="+61412345678",
+        sms_account_key="primary",
+        state="auto-reply",
+        priority="medium",
+        sla_due_at=now,
+        unread_count=1,
+    )
+    db.add(thread)
+    db.add(Message(
+        id="cust-msg-1",
+        thread_id=thread.id,
+        role="customer",
+        text="Are you free today?",
+        provider_message_id="prov-1",
+        at=now,
+    ))
+    db.commit()
+
+    reply_text = "Yes I have a few spots open this afternoon, what time works best for you?"
+    responses = type(
+        "Responses",
+        (),
+        {"create": lambda self, **kwargs: type("Resp", (), {"output": [], "output_text": reply_text})()},
+    )()
+    send_calls = []
+    slept_chunks = []
+
+    def fake_sleep_chunk(seconds):
+        slept_chunks.append(seconds)
+        if len(slept_chunks) == 2:
+            # Simulate a newer customer message committed by another request mid-typing
+            other_db = SessionMaker()
+            try:
+                other_db.add(Message(
+                    id="cust-msg-2",
+                    thread_id=thread.id,
+                    role="customer",
+                    text="Actually make it 4pm",
+                    provider_message_id="prov-2",
+                    at=now + main.timedelta(seconds=5),
+                ))
+                other_db.commit()
+            finally:
+                other_db.close()
+
+    monkeypatch.setattr(main, "openai_client", type("Client", (), {"responses": responses})())
+    monkeypatch.setattr(main, "TRAINING_MODE_ENABLED", False)
+    monkeypatch.setattr(main, "match_qa_rule", lambda _body: None)
+    monkeypatch.setattr(main, "build_authority_context", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(main, "get_style_examples", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(main.calendar_service, "get_customer_bookings", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda *args, **kwargs: send_calls.append((args, kwargs)) or {"status": "sent"},
+    )
+    monkeypatch.setattr(__import__("random"), "uniform", lambda _low, _high: 5.0)
+    monkeypatch.setattr(main.sms_service, "_sleep_typing_chunk", fake_sleep_chunk)
+
+    result = main.run_sms_reply_logic(
+        db,
+        thread.id,
+        "Are you free today?",
+        "prov-1",
+        now,
+        dispatch_sms=True,
+        apply_typing_delay=True,
+    )
+
+    assert result == (False, False)
+    assert send_calls == []
+    assert len(slept_chunks) == 2
+    assert all(0 < chunk <= 1.0 for chunk in slept_chunks)
+    assert db.query(Message).filter(
+        Message.thread_id == thread.id,
+        Message.role.in_(["system", "draft"]),
+    ).count() == 0
+    cancel_events = db.query(main.ThreadEvent).filter(
+        main.ThreadEvent.thread_id == thread.id,
+        main.ThreadEvent.type == "ai-reply-cancelled",
+    ).all()
+    assert any("newer-customer-message-during-typing" in (ev.meta or "") for ev in cancel_events)
+    db.close()
+
+
+def test_typing_delay_completes_and_sends_when_not_superseded_and_skips_in_sync_modes(monkeypatch):
+    db = make_db()
+    now = datetime.utcnow()
+    thread = main.Thread(
+        id="typing-complete-thread",
+        customer_phone="+61412345679",
+        sms_account_key="primary",
+        state="auto-reply",
+        priority="medium",
+        sla_due_at=now,
+        unread_count=1,
+    )
+    db.add(thread)
+    db.add(Message(
+        id="cust-live-1",
+        thread_id=thread.id,
+        role="customer",
+        text="Hi there",
+        provider_message_id="prov-live-1",
+        at=now,
+    ))
+    db.commit()
+
+    reply_text = "Hey, yes I am around today."  # 27 chars -> 27 / 5.0 = 5.4s
+    responses = type(
+        "Responses",
+        (),
+        {"create": lambda self, **kwargs: type("Resp", (), {"output": [], "output_text": reply_text})()},
+    )()
+    send_calls = []
+    slept_chunks = []
+
+    monkeypatch.setattr(main, "openai_client", type("Client", (), {"responses": responses})())
+    monkeypatch.setattr(main, "TRAINING_MODE_ENABLED", False)
+    monkeypatch.setattr(main, "match_qa_rule", lambda _body: None)
+    monkeypatch.setattr(main, "build_authority_context", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(main, "get_style_examples", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(main.calendar_service, "get_customer_bookings", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda *args, **kwargs: send_calls.append((args, kwargs)) or {"status": "sent"},
+    )
+    monkeypatch.setattr(__import__("random"), "uniform", lambda _low, _high: 5.0)
+    monkeypatch.setattr(main.sms_service, "_sleep_typing_chunk", lambda s: slept_chunks.append(s))
+
+    # 1) Simulation mode skips typing delay even if apply_typing_delay=True
+    main.run_sms_reply_logic(
+        db,
+        thread.id,
+        "Hi there",
+        "prov-live-1",
+        now,
+        dispatch_sms=True,
+        is_simulation=True,
+        apply_typing_delay=True,
+    )
+    assert slept_chunks == []
+
+    # 2) Default apply_typing_delay=False skips typing delay
+    send_calls.clear()
+    db.query(Message).filter(Message.thread_id == thread.id, Message.role == "system").delete()
+    db.commit()
+    main.run_sms_reply_logic(
+        db,
+        thread.id,
+        "Hi there",
+        "prov-live-1",
+        now,
+        dispatch_sms=True,
+    )
+    assert slept_chunks == []
+    assert len(send_calls) == 1
+
+    # 3) Live delayed mode (apply_typing_delay=True, dispatch_sms=True, not simulation/training) sleeps length-based delay
+    send_calls.clear()
+    db.query(Message).filter(Message.thread_id == thread.id, Message.role == "system").delete()
+    db.commit()
+    main.run_sms_reply_logic(
+        db,
+        thread.id,
+        "Hi there",
+        "prov-live-1",
+        now,
+        dispatch_sms=True,
+        apply_typing_delay=True,
+    )
+    assert sum(slept_chunks) == pytest.approx(len(reply_text) / 5.0)
+    assert all(0 < chunk <= 1.0 for chunk in slept_chunks)
+    assert len(send_calls) == 1
+    db.close()
 
 
 def test_superseded_customer_fragment_cannot_generate_a_reply(monkeypatch):
