@@ -93,6 +93,7 @@ def generate_bootcamp_tori_reply(
         style_profile=None if booking_or_availability else style_profile,
         booking_or_availability=booking_or_availability,
         use_line_user_prompt=True,
+        history_messages=history,
     )
 
     flat_tools: List[Dict[str, Any]] = [

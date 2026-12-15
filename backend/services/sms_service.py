@@ -331,6 +331,155 @@ def build_model_instructions(
     return instructions
 
 
+ANTI_BANTER_TURN_THRESHOLD = 5
+
+_BOOKING_CONFIRMATION_RE = re.compile(
+    r"\b(?:"
+    r"booking(?:\s+is)?\s+confirmed"
+    r"|you(?:'re|\u2019re|\s+are)\s+(?:all\s+)?booked(?:\s+in)?"
+    r"|booked\s+you\s+in"
+    r"|locked\s+you\s+in"
+    r"|all\s+booked\s+for"
+    r"|appointment\s+(?:is\s+)?confirmed"
+    r"|confirmed\s+for\s+\d"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _message_field(message: Any, key: str, default: Any = None) -> Any:
+    if isinstance(message, dict):
+        return message.get(key, default)
+    return getattr(message, key, default)
+
+
+def _normalise_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def compute_unbooked_reply_turn_count(
+    history_messages: Optional[list[Any]],
+    *,
+    has_upcoming_booking: bool = False,
+    has_pending_booking: bool = False,
+    window_hours: int = 24,
+    reference_time: Optional[datetime] = None,
+) -> int:
+    """Count outbound AI/assistant replies within the recent window without a booking."""
+    if has_upcoming_booking or has_pending_booking or not history_messages:
+        return 0
+
+    ref_time = _normalise_naive_utc(reference_time)
+    if ref_time is None:
+        timestamps = [
+            ts for ts in (
+                _normalise_naive_utc(_message_field(msg, "at", None))
+                for msg in history_messages
+            )
+            if ts is not None
+        ]
+        if timestamps:
+            ref_time = max(timestamps)
+
+    cutoff = ref_time - timedelta(hours=window_hours) if ref_time is not None else None
+    outbound_roles = {"system", "agent", "tori", "assistant"}
+
+    count = 0
+    for msg in history_messages:
+        role = _message_field(msg, "role", None)
+        if role not in outbound_roles:
+            continue
+        msg_at = _normalise_naive_utc(_message_field(msg, "at", None))
+        if cutoff is not None and msg_at is not None and msg_at < cutoff:
+            continue
+        text = str(_message_field(msg, "text", "") or "").strip()
+        if not text:
+            continue
+        if _BOOKING_CONFIRMATION_RE.search(text):
+            count = 0
+            continue
+        count += 1
+    return count
+
+
+def build_anti_banter_guardrail_block(
+    history_messages: Optional[list[Any]] = None,
+    *,
+    has_upcoming_booking: bool = False,
+    has_pending_booking: bool = False,
+    window_hours: int = 24,
+    turn_threshold: int = ANTI_BANTER_TURN_THRESHOLD,
+    reference_time: Optional[datetime] = None,
+) -> str:
+    """Build the runtime anti-banter wind-up directive once unbooked replies hit the limit."""
+    if has_upcoming_booking or has_pending_booking:
+        return ""
+    turn_count = compute_unbooked_reply_turn_count(
+        history_messages,
+        has_upcoming_booking=has_upcoming_booking,
+        has_pending_booking=has_pending_booking,
+        window_hours=window_hours,
+        reference_time=reference_time,
+    )
+    if turn_count < turn_threshold:
+        return ""
+    return (
+        f"[Anti-Banter Wind-Up Guardrail - {turn_count} replies sent without a booking]\n"
+        f"You have already sent {turn_count} replies in this conversation without locking in a booking. "
+        "Do NOT entertain further banter or open-ended small talk. "
+        "If the customer's latest message is still just bantering or not providing concrete booking details "
+        "(service, day, and time), wind up the conversation on THIS reply: politely wrap up, tell them to "
+        "message back when they are ready to book a specific service and time, do not ask open-ended banter "
+        "questions, and do not keep chatting back and forth. "
+        "Exception: if the customer's latest message IS actively providing concrete booking details "
+        "(service, day, time, and/or name) to book right now, proceed with booking normally instead of winding up."
+    )
+
+
+def _thread_has_upcoming_booking(
+    db: Optional[Session],
+    thread: Optional[Any],
+    account_key: str,
+    now_local: datetime,
+) -> bool:
+    if db is None or thread is None:
+        return False
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    now_local_naive = (
+        now_local.astimezone(tz_hobart).replace(tzinfo=None)
+        if now_local.tzinfo is not None
+        else now_local
+    )
+    acct = getattr(thread, "sms_account_key", None) or account_key
+    thread_id = getattr(thread, "id", None)
+    customer_phone = getattr(thread, "customer_phone", None)
+    canonical_customer = canonical_phone_number(customer_phone or "") if customer_phone else ""
+    if not thread_id and not canonical_customer:
+        return False
+    candidates = (
+        db.query(CalendarEvent)
+        .filter(
+            CalendarEvent.sms_account_key == acct,
+            CalendarEvent.end_time >= now_local_naive,
+            or_(
+                CalendarEvent.status.is_(None),
+                ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+            ),
+        )
+        .all()
+    )
+    for event in candidates:
+        if thread_id and event.thread_id == thread_id:
+            return True
+        if canonical_customer and canonical_phone_number(event.customer_phone or "") == canonical_customer:
+            return True
+    return False
+
+
 def build_sms_prompt_bundle(
     query: str,
     *,
@@ -342,8 +491,14 @@ def build_sms_prompt_bundle(
     retrieved_context: Optional[str] = None,
     use_line_user_prompt: bool = True,
     message_text: Optional[str] = None,
+    history_messages: Optional[list[Any]] = None,
+    has_upcoming_booking: Optional[bool] = None,
+    has_pending_booking: Optional[bool] = None,
+    thread: Optional[Any] = None,
+    db: Optional[Session] = None,
 ) -> tuple[str, str, Dict[str, Any], bool]:
     """Assemble the shared live-SMS prompt instructions and rendered user prompt."""
+    explicit_now_local = now_local
     if booking_or_availability is None:
         turn_check_fn = _dyn("is_booking_or_availability_turn", None)
         if turn_check_fn is None:
@@ -456,6 +611,27 @@ def build_sms_prompt_bundle(
     daily_note_context = daily_note_fn() if callable(daily_note_fn) else ""
     if daily_note_context:
         instructions = f"{instructions}\n\n{daily_note_context}"
+
+    if history_messages is not None:
+        pending_active = (
+            bool(has_pending_booking)
+            if has_pending_booking is not None
+            else bool(getattr(thread, "pending_booking", None))
+        )
+        upcoming_active = (
+            bool(has_upcoming_booking)
+            if has_upcoming_booking is not None
+            else _thread_has_upcoming_booking(db, thread, account_key, now_local)
+        )
+        anti_banter_block = build_anti_banter_guardrail_block(
+            history_messages,
+            has_upcoming_booking=upcoming_active,
+            has_pending_booking=pending_active,
+            reference_time=explicit_now_local,
+        )
+        if anti_banter_block:
+            instructions = f"{instructions}\n\n{anti_banter_block}"
+
     return instructions, user_prompt_rendered, business_variables, booking_or_availability_flag
 
 
@@ -2275,6 +2451,10 @@ def run_sms_reply_logic(
         now_local,
     )
     style_store = _dyn("STYLE_PROFILE_STORE", STYLE_PROFILE_STORE)
+    has_upcoming_booking = any(
+        isinstance(b.get("end"), datetime) and b["end"] >= now_local
+        for b in (customer_bookings or [])
+    )
     instructions, user_prompt_rendered, business_variables, _ = build_sms_prompt_bundle(
         effective_body,
         account_key=thread.sms_account_key,
@@ -2285,6 +2465,11 @@ def run_sms_reply_logic(
         retrieved_context=retrieved_context,
         use_line_user_prompt=True,
         message_text=timestamped_current_turn,
+        history_messages=history_msgs,
+        has_upcoming_booking=has_upcoming_booking,
+        has_pending_booking=bool(thread.pending_booking),
+        thread=thread,
+        db=db,
     )
     campaign_context = build_recent_bulk_campaign_context(
         db,
@@ -3944,6 +4129,8 @@ __all__ = [
     "suppress_unrequested_payment_details",
     "suppress_recently_sent_links",
     "build_model_instructions",
+    "compute_unbooked_reply_turn_count",
+    "build_anti_banter_guardrail_block",
     "build_sms_prompt_bundle",
     "build_model_input",
     "business_time_from_utc",
