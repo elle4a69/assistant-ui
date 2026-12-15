@@ -781,3 +781,206 @@ def test_bulk_sms_tick_persists_and_honors_exact_jittered_next_send_at(monkeypat
             assert c.next_send_at is None
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_is_bulk_sms_opt_out_message_natural_phrases_and_false_positive_guards():
+    positive_cases = [
+        "STOP",
+        "  stop! ",
+        "STOP ALL",
+        "stopall",
+        "UNSUBSCRIBE",
+        "opt out",
+        "opt-out",
+        "optout",
+        "please opt me out",
+        "stop calling",
+        "Stop messaging me please",
+        "stop texting me",
+        "stop contacting this number",
+        "stop sending me texts",
+        "stop sms",
+        "stop texts",
+        "stop messages",
+        "quit texting",
+        "quit messaging",
+        "quit calling",
+        "don't message me again",
+        "don\u2019t message me anymore",
+        "dont message",
+        "do not message",
+        "don't text me",
+        "dont text me",
+        "do not text",
+        "don't call",
+        "dont call",
+        "do not call",
+        "don't contact me",
+        "do not contact this number",
+        "never message me",
+        "never text me again",
+        "never call me",
+        "never contact me",
+        "no more messages",
+        "no more texts",
+        "no more sms",
+        "no more calls",
+        "please unsubscribe me",
+        "unsubscribe from this",
+        "take me off your list",
+        "remove me from your list",
+        "remove my number",
+        "delete my number",
+        "lose my number",
+        "leave me alone",
+        "do not disturb me",
+        "put me on the do not call list",
+        "add me to do not call",
+        "put me on your dnc list",
+    ]
+    for phrase in positive_cases:
+        assert bulk_sms_service.is_bulk_sms_opt_out_message(phrase) is True, f"Expected opt-out match for: {phrase!r}"
+
+    negative_cases = [
+        None,
+        "",
+        "   ",
+        "I'll stop by at 4pm",
+        "bus stop",
+        "can't stop thinking about you",
+        "message me the address",
+        "call me when ready",
+        "don't worry about it",
+        "don't be late",
+        "cancel my 3pm booking",
+        "cancel",
+        "don't send the address yet",
+        "Hi, are you free today at 2pm?",
+    ]
+    for phrase in negative_cases:
+        assert bulk_sms_service.is_bulk_sms_opt_out_message(phrase) is False, f"Unexpected opt-out match for: {phrase!r}"
+
+
+def test_inbound_natural_opt_out_persists_and_skips_pending_campaign_recipients(monkeypatch):
+    testing_session, sent = _setup_test_env(monkeypatch)
+    monkeypatch.setattr(main, "AUTO_REPLY_GLOBAL_ENABLED", True)
+    try:
+        client = TestClient(main.app)
+
+        # Create a campaign with two pending recipients on primary and one on secondary
+        resp_primary = client.post(
+            "/api/settings/bulk-sms",
+            headers=_basic_auth(),
+            json={
+                "recipients": ["0412345678", "0412345679"],
+                "message": "Weekend promo",
+                "smsAccountKey": "primary",
+                "clientRequestId": "natural-opt-out-primary",
+                "ratePerMinute": 6,
+            },
+        )
+        assert resp_primary.status_code == 200
+        primary_cid = resp_primary.json()["id"]
+
+        resp_secondary = client.post(
+            "/api/settings/bulk-sms",
+            headers=_basic_auth(),
+            json={
+                "recipients": ["0412345678"],
+                "message": "Secondary line promo",
+                "smsAccountKey": "secondary",
+                "clientRequestId": "natural-opt-out-secondary",
+                "ratePerMinute": 6,
+            },
+        )
+        assert resp_secondary.status_code == 200
+        secondary_cid = resp_secondary.json()["id"]
+
+        # Inbound natural opt-out phrase on primary line
+        inbound_resp = client.post(
+            "/webhooks/sms",
+            json={
+                "from": "0412 345 678",
+                "to": "+61400000000",
+                "body": "Stop messaging me please!",
+                "message_id": "in-natural-optout-1",
+            },
+        )
+        assert inbound_resp.status_code == 200
+        assert inbound_resp.json() == {"status": "success", "bulk_sms_opted_out": True}
+
+        # Confirmation SMS sent, no AI reply sent
+        assert len(sent) == 1
+        assert sent[0][0] == "+61412345678"
+        assert sent[0][1] == "You've been opted out of bulk messages."
+
+        # Persisted in BulkSmsOptOut AND pending recipient immediately marked skipped_opted_out on primary only
+        with testing_session() as db:
+            opt_out = (
+                db.query(main.BulkSmsOptOut)
+                .filter(
+                    main.BulkSmsOptOut.sms_account_key == "primary",
+                    main.BulkSmsOptOut.customer_phone == "+61412345678",
+                )
+                .first()
+            )
+            assert opt_out is not None
+            assert opt_out.source == "inbound_stop"
+            assert opt_out.trigger_text == "Stop messaging me please!"
+
+            primary_rec = (
+                db.query(main.BulkSmsRecipient)
+                .filter(
+                    main.BulkSmsRecipient.campaign_id == primary_cid,
+                    main.BulkSmsRecipient.customer_phone == "+61412345678",
+                )
+                .first()
+            )
+            assert primary_rec is not None
+            assert primary_rec.status == "skipped_opted_out"
+
+            other_rec = (
+                db.query(main.BulkSmsRecipient)
+                .filter(
+                    main.BulkSmsRecipient.campaign_id == primary_cid,
+                    main.BulkSmsRecipient.customer_phone == "+61412345679",
+                )
+                .first()
+            )
+            assert other_rec is not None
+            assert other_rec.status == "pending"
+
+            secondary_rec = (
+                db.query(main.BulkSmsRecipient)
+                .filter(
+                    main.BulkSmsRecipient.campaign_id == secondary_cid,
+                    main.BulkSmsRecipient.customer_phone == "+61412345678",
+                )
+                .first()
+            )
+            assert secondary_rec is not None
+            assert secondary_rec.status == "pending"
+
+        detail_before_tick = client.get(
+            f"/api/settings/bulk-sms/campaigns/{primary_cid}",
+            headers=_basic_auth(),
+        ).json()
+        assert detail_before_tick["skippedCount"] == 1
+        assert detail_before_tick["pendingCount"] == 1
+
+        # Running tick sends only to the remaining pending recipient on primary (and secondary)
+        assert bulk_sms_service.process_bulk_sms_tick() == 2
+        sent_phones_after_opt_out = [(p, acct) for p, _txt, _idem, acct in sent[1:]]
+        assert ("+61412345679", "primary") in sent_phones_after_opt_out
+        assert ("+61412345678", "primary") not in sent_phones_after_opt_out
+        assert ("+61412345678", "secondary") in sent_phones_after_opt_out
+
+        detail_after_tick = client.get(
+            f"/api/settings/bulk-sms/campaigns/{primary_cid}",
+            headers=_basic_auth(),
+        ).json()
+        assert detail_after_tick["status"] == "completed"
+        assert detail_after_tick["sentCount"] == 1
+        assert detail_after_tick["skippedCount"] == 1
+    finally:
+        main.app.dependency_overrides.clear()

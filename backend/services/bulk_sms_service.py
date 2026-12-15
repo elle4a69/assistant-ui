@@ -60,6 +60,26 @@ _OPT_OUT_RE = re.compile(
     r"^\s*(?:stop|stop\s+all|stopall|unsubscribe|opt[\s-]*out)\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
+_OPT_OUT_PHRASE_RE = re.compile(
+    r"""
+    \b(?:stop|quit|cease)\s+(?:all\s+|the\s+|with\s+the\s+|sending(?:\s+me)?\s+)?
+        (?:calling|messaging|texting|contacting|sending|sms|texts?|messages?|calls?|promos?|promotions?|marketing)\b
+    | \b(?:don'?t|do\s+not|never)\s+(?:ever\s+)?(?:message|text|call|contact)\b
+    | \b(?:don'?t|do\s+not|never)\s+(?:ever\s+)?send\s+(?:me\s+)?(?:any\s+)?(?:more\s+)?
+        (?:messages?|texts?|sms|promos?|promotions?|marketing)\b
+    | \bno\s+more\s+(?:messages?|texts?|sms|calls?|promos?|promotions?)\b
+    | \b(?:unsubscribe|opt[\s-]*out|opt\s+me\s+out)\b
+    | \btake\s+(?:me|my\s+number|this\s+number)\s+off\b
+    | \b(?:remove\s+me(?:\s+from)?|(?:remove|delete|lose)\s+(?:my|this)\s+number)\b
+    | \bleave\s+me\s+alone\b
+    | \bdo\s+not\s+disturb\b
+    | \b(?:do\s+not\s+call|do\s+not\s+contact|do\s+not\s+text|do\s+not\s+message|dnc)\s+list\b
+    | \b(?:put|add|place)\s+(?:me|my\s+number|this\s+number)\s+(?:on|to)\s+
+        (?:the\s+|your\s+)?(?:do\s+not\s+call|dnc|opt[\s-]*out|no[\s-]*contact)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_APOSTROPHE_TRANS = str.maketrans({"\u2018": "'", "\u2019": "'", "`": "'"})
 _OPT_OUT_FOOTER = "\n\nReply STOP to opt out"
 _OPT_OUT_FOOTER_STRIP_RE = re.compile(r"\s*reply\s+stop\s+to\s+opt\s+out\.?\s*$", re.IGNORECASE)
 _BULK_INSERT_CHUNK_SIZE = 500
@@ -80,8 +100,47 @@ def _compute_jittered_interval_seconds(rate_per_minute: int) -> float:
 
 
 def is_bulk_sms_opt_out_message(text: Optional[str]) -> bool:
-    """Return True only for explicit standalone bulk SMS opt-out replies."""
-    return bool(_OPT_OUT_RE.match(str(text or "")))
+    """Return True for standalone opt-out keywords or explicit do-not-contact phrases."""
+    normalized = " ".join(str(text or "").translate(_APOSTROPHE_TRANS).split())
+    if not normalized:
+        return False
+    return bool(_OPT_OUT_RE.match(normalized) or _OPT_OUT_PHRASE_RE.search(normalized))
+
+
+def _skip_pending_recipients_for_opt_out(
+    db: Session,
+    sms_account_key: str,
+    canonical_phone: str,
+    now_utc: datetime,
+) -> int:
+    """Mark pending bulk SMS recipients for an opted-out phone as skipped_opted_out."""
+    pending_rows = (
+        db.query(BulkSmsRecipient)
+        .join(BulkSmsCampaign, BulkSmsCampaign.id == BulkSmsRecipient.campaign_id)
+        .filter(
+            BulkSmsCampaign.sms_account_key == sms_account_key,
+            BulkSmsRecipient.customer_phone == canonical_phone,
+            BulkSmsRecipient.status == "pending",
+        )
+        .all()
+    )
+    if not pending_rows:
+        return 0
+    affected_campaign_ids = set()
+    for recipient in pending_rows:
+        recipient.status = "skipped_opted_out"
+        recipient.updated_at = now_utc
+        affected_campaign_ids.add(recipient.campaign_id)
+    db.flush()
+    campaigns = (
+        db.query(BulkSmsCampaign)
+        .filter(BulkSmsCampaign.id.in_(list(affected_campaign_ids)))
+        .all()
+    )
+    for campaign in campaigns:
+        _finalize_if_done(db, campaign, now_utc)
+    db.flush()
+    return len(pending_rows)
 
 
 def is_bulk_sms_opted_out(db: Session, sms_account_key: str, customer_phone: str) -> bool:
@@ -124,6 +183,7 @@ def record_bulk_sms_opt_out(
         existing.trigger_text = trigger_text
         existing.opted_out_at = now_utc
         db.flush()
+        _skip_pending_recipients_for_opt_out(db, sms_account_key, canonical_phone, now_utc)
         return existing
 
     row = BulkSmsOptOut(
@@ -137,6 +197,7 @@ def record_bulk_sms_opt_out(
     db.add(row)
     try:
         db.flush()
+        _skip_pending_recipients_for_opt_out(db, sms_account_key, canonical_phone, now_utc)
         return row
     except IntegrityError:
         db.rollback()
@@ -150,6 +211,7 @@ def record_bulk_sms_opt_out(
         )
         if existing is None:
             raise
+        _skip_pending_recipients_for_opt_out(db, sms_account_key, canonical_phone, now_utc)
         return existing
 
 
