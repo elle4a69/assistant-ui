@@ -37,6 +37,7 @@ import {
 import {
   dismissArrivalPushNotification,
   isSessionDeferredNow,
+  markArrivalAlertHandled,
   mergeArrivalAlertQueue,
   playBookingAlarm,
   processArrivalSessionSnapshot,
@@ -657,7 +658,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const showCustomerArrivalModal = Boolean(
     customerArrivalAlert
       && !isStandalone
-      && !(customerArrivalAlert.followupAlertActive && view === 'arrivals'),
+      && view !== 'arrivals',
   );
 
   const openDeferredArrival = (sessionId: string) => {
@@ -676,8 +677,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const arrival = customerArrivalAlert;
     if (!arrival || arrival.followupAlertActive || acknowledgingArrivalAlert) return;
     setAcknowledgingArrivalAlert(true);
+    stopIncomingAlarm();
     try {
       await acknowledgeArrivalSession(arrival.id);
+      markArrivalAlertHandled(arrival, Date.now());
       setCustomerArrivalAlerts(current => {
         const remaining = current.filter(item => item.id !== arrival.id);
         if (remaining.length === 0) stopIncomingAlarm();
@@ -685,7 +688,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       });
       void dismissArrivalPushNotification(arrival.id);
     } catch (error) {
-      console.warn('Could not acknowledge arrival alert:', error);
+      console.error('Could not acknowledge arrival alert:', error);
     } finally {
       setAcknowledgingArrivalAlert(false);
     }
@@ -694,9 +697,14 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const openArrival = () => {
     const arrival = customerArrivalAlert;
     const isFollowup = Boolean(arrival?.followupAlertActive);
-    if (!isFollowup) {
-      setCustomerArrivalAlerts(current => current.filter(item => item.id !== arrival?.id));
-      stopIncomingAlarm();
+    stopIncomingAlarm();
+    if (arrival) {
+      markArrivalAlertHandled(arrival, Date.now());
+      setCustomerArrivalAlerts(current => current.filter(item => item.id !== arrival.id));
+      void dismissArrivalPushNotification(arrival.id);
+      void acknowledgeArrivalSession(arrival.id).catch((error) => {
+        console.error('Could not acknowledge arrival session when opening conversation:', error);
+      });
     }
     if (isFollowup || isUser || !arrival?.threadId) {
       const targetUrl = arrival?.id

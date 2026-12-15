@@ -159,6 +159,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const longPressedSlotRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const userClearedSelectionRef = useRef(false);
+  const selectedIdRef = useRef<string | null>(selectedId);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 15_000);
@@ -192,6 +197,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     const syncFromUrl = () => {
       const next = readDeepLinkParams();
       if (next.sessionId) {
+        userClearedSelectionRef.current = false;
         setSelectedId(next.sessionId);
       }
       setDeepLinkCallId(next.callId);
@@ -209,21 +215,39 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
         if (userClearedSelectionRef.current) return null;
         return next.find(item => item.status === 'active' && !item.acknowledgedAt)?.id || null;
       });
+      const currentSelectedId = selectedIdRef.current;
+      if (currentSelectedId) {
+        const matched = next.find(item => item.id === currentSelectedId);
+        if (matched) {
+          setSelected(prev => {
+            if (!prev || prev.id !== matched.id) return prev;
+            return {
+              ...prev,
+              ...matched,
+              messages: matched.messages ?? prev.messages,
+            };
+          });
+        }
+      }
     } catch {
       setError('Could not refresh arrival chats.');
     }
   }, []);
 
   const refreshSelected = useCallback(async () => {
-    if (!selectedId) {
+    const targetId = selectedId;
+    if (!targetId) {
       setSelected(null);
       return;
     }
     try {
-      const detail = await getAdminArrivalSession(selectedId);
+      const detail = await getAdminArrivalSession(targetId);
+      if (selectedIdRef.current !== targetId) return;
       setSelected(detail);
     } catch {
-      setError('Could not load that arrival session.');
+      if (selectedIdRef.current === targetId) {
+        setError('Could not load that arrival session.');
+      }
     }
   }, [selectedId]);
 
@@ -715,7 +739,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
 
             return (
               <>
-                <div className="flex min-w-0 flex-col gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4 sm:py-3">
+                <div className="flex shrink-0 min-w-0 flex-col gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4 sm:py-3">
                   <div className="flex min-w-0 items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <button
@@ -914,7 +938,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                 </div>
 
                 {/* Chat Transcript */}
-                <div className="min-w-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">
+                <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">
                   {selected.activatedAt && !(selected.messages || []).some(m => m.sender === 'system') && (
                     <div className="mx-auto max-w-[90%] rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-center text-[11px] font-semibold text-slate-600">
                       Customer arrived · {formatBusinessDateTime(selected.activatedAt)}
@@ -963,7 +987,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                 </div>
 
                 {canMessageSelected ? (
-                  <div className="min-w-0 border-t border-slate-200 bg-white">
+                  <div className="min-w-0 shrink-0 border-t border-slate-200 bg-white">
                     <form onSubmit={send} className="flex min-w-0 gap-2 px-2 py-1.5 sm:p-3">
                       <input
                         autoFocus
@@ -984,7 +1008,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
                     </form>
                   </div>
                 ) : (
-                  <div className="border-t p-4 text-center text-xs font-bold text-slate-400">
+                  <div className="shrink-0 border-t p-4 text-center text-xs font-bold text-slate-400">
                     {selectedWindow.windowState === 'too_early'
                       ? `Two-way arrival messaging opens at ${opensLabel || 'the arrival window'}.`
                       : selectedWindow.windowState === 'open' && selected.status === 'invited'

@@ -251,3 +251,69 @@ test('deferred arrival triggers brief chime + vibration (not loud siren) and tra
     }
   }
 });
+
+test('markArrivalAlertHandled suppresses stale in-flight poll re-enqueue while allowing a genuinely new followup alert', async () => {
+  const alarm = await loadAlarmModule();
+  const nowMs = Date.parse('2026-08-24T02:00:10Z');
+  const initial = arrival({
+    id: 'arrival-open-loop',
+    lastAlertAt: '2026-08-24T02:00:00Z',
+    activatedAt: '2026-08-24T02:00:00Z',
+    acknowledgedAt: null,
+    followupAlertActive: false,
+  });
+
+  // Initial arrival triggers once
+  const firstDue = alarm.processArrivalSessionSnapshot([initial], nowMs);
+  assert.equal(firstDue.length, 1);
+
+  // User taps "Open conversation" -> mark handled locally
+  alarm.markArrivalAlertHandled(initial, nowMs);
+  assert.equal(alarm.isArrivalAlertHandled(initial, nowMs), true);
+
+  // Stale/in-flight poll with identical unacknowledged session must NOT re-enqueue or re-trigger
+  assert.deepEqual(alarm.processArrivalSessionSnapshot([initial], nowMs + 1000), []);
+  assert.deepEqual(alarm.mergeArrivalAlertQueue([], [initial], [initial], nowMs + 1000), []);
+  assert.deepEqual(alarm.mergeArrivalAlertQueue([initial], [initial], [], nowMs + 1000), []);
+
+  // A genuinely new follow-up alert later has a distinct key and MUST trigger
+  const followup = arrival({
+    id: 'arrival-open-loop',
+    lastAlertAt: '2026-08-24T02:00:00Z',
+    activatedAt: '2026-08-24T02:00:00Z',
+    acknowledgedAt: '2026-08-24T02:00:10Z',
+    followupAlertActive: true,
+    followupAlertAt: '2026-08-24T02:02:10Z',
+    followupReason: 'Client waiting 2m without a reply.',
+  });
+  assert.equal(alarm.isArrivalAlertHandled(followup, nowMs + 130_000), false);
+  const followupDue = alarm.processArrivalSessionSnapshot([followup], nowMs + 130_000);
+  assert.equal(followupDue.length, 1);
+  assert.equal(followupDue[0].followupAlertActive, true);
+
+  // Once user opens the follow-up alert, it must not re-enqueue on subsequent polls or tab switches
+  alarm.markArrivalAlertHandled(followup, nowMs + 135_000);
+  assert.deepEqual(alarm.mergeArrivalAlertQueue([], [followup], followupDue, nowMs + 136_000), []);
+  assert.deepEqual(alarm.mergeArrivalAlertQueue(followupDue, [followup], [], nowMs + 136_000), []);
+});
+
+test('App.tsx openArrival acknowledges backend + stops siren + suppresses modal on /arrivals, and ArrivalProviderView preserves mobile composer layout', async () => {
+  const [appSrc, providerSrc] = await Promise.all([
+    readFile(new URL('../src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(
+    appSrc,
+    /const showCustomerArrivalModal = Boolean\(\s*customerArrivalAlert\s*&& !isStandalone\s*&& view !== 'arrivals',\s*\);/,
+  );
+
+  const openArrivalBlock = appSrc.match(/const openArrival = \(\) => \{[\s\S]*?\n  \};/);
+  assert.ok(openArrivalBlock, 'Expected openArrival handler in App.tsx');
+  assert.match(openArrivalBlock[0], /stopIncomingAlarm\(\);/);
+  assert.match(openArrivalBlock[0], /markArrivalAlertHandled\(arrival,/);
+  assert.match(openArrivalBlock[0], /acknowledgeArrivalSession\(arrival\.id\)/);
+
+  assert.match(providerSrc, /className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4"/);
+  assert.match(providerSrc, /className="min-w-0 shrink-0 border-t border-slate-200 bg-white"/);
+});

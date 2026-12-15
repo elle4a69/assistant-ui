@@ -597,6 +597,53 @@ function toCustomerArrivalAlert(session: ArrivalSession): CustomerArrivalAlert {
   };
 }
 
+const handledArrivalAlerts = new Map<string, string>();
+
+export function getArrivalAlertSnapshotKey(
+  session: Pick<
+    ArrivalSession,
+    'lastAlertAt' | 'activatedAt' | 'deferredLoudAlertAt' | 'followupAlertActive' | 'followupAlertAt'
+  >,
+  nowMs: number = Date.now(),
+): string {
+  const alertTimestamp = session.lastAlertAt || session.activatedAt || '';
+  const isDeferred = isSessionDeferredNow(session, nowMs);
+  if (isDeferred) {
+    return `${alertTimestamp}|deferred|${session.deferredLoudAlertAt}`;
+  }
+  if (session.followupAlertActive) {
+    return `${alertTimestamp}|followup|${session.followupAlertAt || ''}`;
+  }
+  return alertTimestamp;
+}
+
+export function markArrivalAlertHandled(
+  session: Pick<
+    ArrivalSession,
+    'id' | 'lastAlertAt' | 'activatedAt' | 'deferredLoudAlertAt' | 'followupAlertActive' | 'followupAlertAt'
+  >,
+  nowMs: number = Date.now(),
+): void {
+  if (!session?.id) return;
+  const key = getArrivalAlertSnapshotKey(session, nowMs);
+  if (key) {
+    handledArrivalAlerts.set(session.id, key);
+  }
+}
+
+export function isArrivalAlertHandled(
+  session: Pick<
+    ArrivalSession,
+    'id' | 'lastAlertAt' | 'activatedAt' | 'deferredLoudAlertAt' | 'followupAlertActive' | 'followupAlertAt'
+  >,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!session?.id) return false;
+  const handledKey = handledArrivalAlerts.get(session.id);
+  if (!handledKey) return false;
+  return handledKey === getArrivalAlertSnapshotKey(session, nowMs);
+}
+
 export function processArrivalSessionSnapshot(
   sessions: ArrivalSession[],
   nowMs: number = Date.now(),
@@ -608,13 +655,7 @@ export function processArrivalSessionSnapshot(
     && (!session.acknowledgedAt || Boolean(session.followupAlertActive))
   ));
   pending.forEach((session) => {
-    const alertTimestamp = session.lastAlertAt || session.activatedAt || '';
-    const isDeferred = isSessionDeferredNow(session, nowMs);
-    snapshot[session.id] = isDeferred
-      ? `${alertTimestamp}|deferred|${session.deferredLoudAlertAt}`
-      : session.followupAlertActive
-        ? `${alertTimestamp}|followup|${session.followupAlertAt || ''}`
-        : alertTimestamp;
+    snapshot[session.id] = getArrivalAlertSnapshotKey(session, nowMs);
   });
 
   let previous: Record<string, string> | null = null;
@@ -629,6 +670,7 @@ export function processArrivalSessionSnapshot(
     .filter((session) => (
       Boolean(snapshot[session.id])
       && previous?.[session.id] !== snapshot[session.id]
+      && !isArrivalAlertHandled(session, nowMs)
     ))
     .map(toCustomerArrivalAlert);
   if (allDue.length === 0) return [];
@@ -669,6 +711,7 @@ export function mergeArrivalAlertQueue(
         session.status === 'active'
         && (!session.acknowledgedAt || Boolean(session.followupAlertActive))
         && !isSessionDeferredNow(session, nowMs)
+        && !isArrivalAlertHandled(session, nowMs)
       ))
       .map((session) => [session.id, toCustomerArrivalAlert(session)]),
   );
@@ -678,7 +721,7 @@ export function mergeArrivalAlertQueue(
   });
   const queuedIds = new Set(next.map((session) => session.id));
   dueArrivals.forEach((session) => {
-    if (isSessionDeferredNow(session, nowMs)) return;
+    if (isSessionDeferredNow(session, nowMs) || isArrivalAlertHandled(session, nowMs)) return;
     const normalized = toCustomerArrivalAlert(session);
     if (!queuedIds.has(normalized.id)) {
       next.push(normalized);
