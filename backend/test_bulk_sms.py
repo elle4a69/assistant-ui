@@ -205,10 +205,12 @@ def test_bulk_sms_rate_limiting_hide_from_thread_and_echo_suppression(monkeypatc
         with testing_session() as db:
             assert db.query(main.Thread).count() == 0
 
-        # Advance last_sent_at by 11s -> 2nd recipient dispatches and campaign completes
+        # Advance last_sent_at and next_send_at into the past -> 2nd recipient dispatches and campaign completes
         with testing_session() as db:
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
             c = db.query(main.BulkSmsCampaign).filter(main.BulkSmsCampaign.id == campaign_id).first()
-            c.last_sent_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=11)
+            c.last_sent_at = now_utc - timedelta(seconds=11)
+            c.next_send_at = now_utc - timedelta(seconds=1)
             db.commit()
 
         assert bulk_sms_service.process_bulk_sms_tick() == 1
@@ -704,5 +706,78 @@ def test_inbound_reply_to_hidden_bulk_campaign_skips_first_contact_and_injects_c
         with testing_session() as db:
             sys_msgs = db.query(main.Message).filter(main.Message.role == "system").all()
             assert any("Thanks for reaching out! We'd love to help with that." in m.text for m in sys_msgs)
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_compute_jittered_interval_seconds_bounds_and_variance():
+    samples_6 = [bulk_sms_service._compute_jittered_interval_seconds(6) for _ in range(200)]
+    assert all(7.0 <= delay <= 13.0 for delay in samples_6)
+    assert len(set(samples_6)) > 1
+
+    samples_30 = [bulk_sms_service._compute_jittered_interval_seconds(30) for _ in range(200)]
+    assert all(1.1 <= delay <= 2.9 for delay in samples_30)
+    assert all(delay >= 1.0 for delay in samples_30)
+    assert len(set(samples_30)) > 1
+
+
+def test_bulk_sms_tick_persists_and_honors_exact_jittered_next_send_at(monkeypatch):
+    testing_session, sent = _setup_test_env(monkeypatch)
+    try:
+        client = TestClient(main.app)
+        t0 = datetime(2026, 6, 15, 2, 0, 0)
+        current_time = {"now": t0}
+        jitter_calls = []
+
+        monkeypatch.setattr(bulk_sms_service, "_now_utc", lambda: current_time["now"])
+
+        def _fake_jitter(rate_per_minute: int) -> float:
+            jitter_calls.append(rate_per_minute)
+            return 12.4
+
+        monkeypatch.setattr(bulk_sms_service, "_compute_jittered_interval_seconds", _fake_jitter)
+
+        resp = client.post(
+            "/api/settings/bulk-sms",
+            headers=_basic_auth(),
+            json={
+                "recipients": ["0412345678", "0412345679"],
+                "message": "Jitter pacing test",
+                "smsAccountKey": "primary",
+                "clientRequestId": "jitter-pacing-1",
+                "ratePerMinute": 6,
+            },
+        )
+        assert resp.status_code == 200
+        campaign_id = resp.json()["id"]
+
+        # First tick dispatches 1st recipient and persists jittered next_send_at = t0 + 12.4s
+        assert bulk_sms_service.process_bulk_sms_tick() == 1
+        assert len(sent) == 1
+        assert jitter_calls == [6]
+
+        expected_next = t0 + timedelta(seconds=12.4)
+        with testing_session() as db:
+            c = db.query(main.BulkSmsCampaign).filter(main.BulkSmsCampaign.id == campaign_id).first()
+            assert c.next_send_at == expected_next
+
+        # Intermediate ticks before t0 + 12.4s (even past unjittered 10s!) must wait and NOT re-roll jitter
+        for offset_sec in (5.0, 10.5, 12.3):
+            current_time["now"] = t0 + timedelta(seconds=offset_sec)
+            assert bulk_sms_service.process_bulk_sms_tick() == 0
+            assert len(sent) == 1
+            assert jitter_calls == [6]
+            with testing_session() as db:
+                c = db.query(main.BulkSmsCampaign).filter(main.BulkSmsCampaign.id == campaign_id).first()
+                assert c.next_send_at == expected_next
+
+        # At exact next_send_at (t0 + 12.4s), 2nd recipient dispatches and campaign completes (next_send_at = None)
+        current_time["now"] = expected_next
+        assert bulk_sms_service.process_bulk_sms_tick() == 1
+        assert len(sent) == 2
+        with testing_session() as db:
+            c = db.query(main.BulkSmsCampaign).filter(main.BulkSmsCampaign.id == campaign_id).first()
+            assert c.status == "completed"
+            assert c.next_send_at is None
     finally:
         main.app.dependency_overrides.clear()

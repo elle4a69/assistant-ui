@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime, time, timedelta, timezone
 import json
 import logging
+import random
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -69,6 +70,13 @@ _CANCELLABLE_CAMPAIGN_STATUSES = ("scheduled", "waiting_window", "running", "pau
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _compute_jittered_interval_seconds(rate_per_minute: int) -> float:
+    """Return a jittered pacing delay around the base interval (never below 1.0s)."""
+    base = 60.0 / max(1, int(rate_per_minute))
+    max_jitter = min(3.0, base * 0.45)
+    return max(1.0, base + random.uniform(-max_jitter, max_jitter))
 
 
 def is_bulk_sms_opt_out_message(text: Optional[str]) -> bool:
@@ -614,14 +622,19 @@ def process_bulk_sms_tick() -> int:
                 continue
 
             interval_seconds = 60.0 / max(1, int(campaign.rate_per_minute))
-            if campaign.last_sent_at is not None:
-                elapsed = (now_utc - campaign.last_sent_at).total_seconds()
-                if elapsed < interval_seconds:
-                    campaign.status = "running"
-                    campaign.next_send_at = campaign.last_sent_at + timedelta(seconds=interval_seconds)
-                    campaign.updated_at = now_utc
-                    db.commit()
-                    continue
+            due_at: Optional[datetime] = None
+            if campaign.next_send_at is not None and campaign.next_send_at > now_utc:
+                due_at = campaign.next_send_at
+            elif campaign.last_sent_at is not None and campaign.next_send_at is None:
+                fallback_due_at = campaign.last_sent_at + timedelta(seconds=interval_seconds)
+                if fallback_due_at > now_utc:
+                    due_at = fallback_due_at
+            if due_at is not None:
+                campaign.status = "running"
+                campaign.next_send_at = due_at
+                campaign.updated_at = now_utc
+                db.commit()
+                continue
 
             campaign.status = "running"
             campaign.updated_at = now_utc
@@ -726,11 +739,8 @@ def process_bulk_sms_tick() -> int:
                         campaign.next_send_at = None
                     else:
                         campaign.status = "running"
-                        campaign.next_send_at = (
-                            campaign.last_sent_at + timedelta(seconds=interval_seconds)
-                            if campaign.last_sent_at is not None
-                            else send_now
-                        )
+                        delay_seconds = _compute_jittered_interval_seconds(campaign.rate_per_minute)
+                        campaign.next_send_at = send_now + timedelta(seconds=delay_seconds)
                 campaign.updated_at = send_now
                 db.commit()
                 break
@@ -1094,6 +1104,7 @@ def build_recent_bulk_campaign_context(
 
 __all__ = [
     "HOBART_TZ",
+    "_compute_jittered_interval_seconds",
     "is_bulk_sms_opt_out_message",
     "is_bulk_sms_opted_out",
     "record_bulk_sms_opt_out",
