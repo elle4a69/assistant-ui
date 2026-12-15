@@ -654,6 +654,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             const { arrivedBadge, lifecycleBadge } = getArrivalStatusBadges({
               status: item.status,
               activatedAt: item.activatedAt,
+              confirmedArrived: item.confirmedArrived,
               acknowledgedAt: item.acknowledgedAt,
               isDeferred,
             });
@@ -742,6 +743,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
             const selectedBadges = getArrivalStatusBadges({
               status: selected.status,
               activatedAt: selected.activatedAt,
+              confirmedArrived: selected.confirmedArrived,
               acknowledgedAt: selected.acknowledgedAt,
               isDeferred: selectedIsDeferred,
             });

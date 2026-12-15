@@ -11,12 +11,15 @@ export interface ArrivalStatusBadgeResult {
 export interface ArrivalStatusBadgeInput {
   status: string;
   activatedAt?: string | null;
+  confirmedArrived?: boolean;
   acknowledgedAt?: string | null;
   isDeferred?: boolean;
 }
 
 export function getArrivalStatusBadges(item: ArrivalStatusBadgeInput): ArrivalStatusBadgeResult {
-  const hasArrived = Boolean(item.activatedAt);
+  const hasArrived = item.confirmedArrived !== undefined
+    ? Boolean(item.confirmedArrived)
+    : Boolean(item.activatedAt);
   const arrivedBadge: ArrivalStatusBadge | null = hasArrived
     ? {
         label: 'ARRIVED',
@@ -31,12 +34,19 @@ export function getArrivalStatusBadges(item: ArrivalStatusBadgeInput): ArrivalSt
       className: 'bg-amber-100 text-amber-800',
     };
   } else if (item.status === 'active') {
-    lifecycleBadge = item.acknowledgedAt
-      ? {
-          label: 'ACKNOWLEDGED',
-          className: 'bg-slate-100 text-slate-500',
-        }
-      : null;
+    if (item.acknowledgedAt) {
+      lifecycleBadge = {
+        label: 'ACKNOWLEDGED',
+        className: 'bg-slate-100 text-slate-500',
+      };
+    } else if (!hasArrived) {
+      lifecycleBadge = {
+        label: 'ACTIVE',
+        className: 'bg-sky-100 text-sky-700',
+      };
+    } else {
+      lifecycleBadge = null;
+    }
   } else {
     lifecycleBadge = {
       label: item.status.toUpperCase(),

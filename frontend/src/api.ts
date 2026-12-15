@@ -733,6 +733,7 @@ export interface ArrivalSession {
   webrtcForceRelay?: boolean;
   expiresAt: string;
   activatedAt: string | null;
+  confirmedArrived?: boolean;
   acknowledgedAt: string | null;
   roomDetailsSentAt?: string | null;
   followupAlertAt?: string | null;

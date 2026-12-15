@@ -9,8 +9,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import main
+from routes import arrival as arrival_routes
 from routes import booking as booking_routes
 
+ArrivalChatMessage = main.ArrivalChatMessage
 ArrivalSession = main.ArrivalSession
 Base = main.Base
 CalendarEvent = main.CalendarEvent
@@ -27,7 +29,7 @@ def _fake_request(role: str = "admin"):
     return SimpleNamespace(state=SimpleNamespace(auth_role=role))
 
 
-def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypatch):
+def test_get_bookings_sets_arrived_flag_requires_activated_session_and_client_message(monkeypatch):
     db = _make_db()
     monkeypatch.setattr(booking_routes.calendar_service, "_get_service", lambda: None)
 
@@ -35,8 +37,8 @@ def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypa
     start = now + timedelta(hours=1)
     end = start + timedelta(hours=1)
 
-    b_arrived = CalendarEvent(
-        id="booking-arrived",
+    b_arrived_text = CalendarEvent(
+        id="booking-arrived-text",
         customer_phone="+61400000001",
         summary="Davo - 1 hr PSE (Tori)",
         start_time=start,
@@ -44,31 +46,107 @@ def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypa
         status="scheduled",
         amount=600,
     )
-    b_invited = CalendarEvent(
-        id="booking-invited",
+    b_arrived_image = CalendarEvent(
+        id="booking-arrived-image",
         customer_phone="+61400000002",
-        summary="Sam - 30 min GFE (Tori)",
+        summary="Liam - 1 hr GFE (Tori)",
+        start_time=start + timedelta(hours=1),
+        end_time=end + timedelta(hours=1),
+        status="scheduled",
+        amount=500,
+    )
+    b_system_only = CalendarEvent(
+        id="booking-system-only",
+        customer_phone="+61400000003",
+        summary="Noah - 30 min GFE (Tori)",
         start_time=start + timedelta(hours=2),
         end_time=end + timedelta(hours=2),
         status="scheduled",
         amount=350,
     )
-    b_no_session = CalendarEvent(
-        id="booking-none",
-        customer_phone="+61400000003",
-        summary="Alex - 45 min GFE (Tori)",
-        start_time=start + timedelta(hours=4),
-        end_time=end + timedelta(hours=4),
+    b_provider_only = CalendarEvent(
+        id="booking-provider-only",
+        customer_phone="+61400000004",
+        summary="Ben - 45 min GFE (Tori)",
+        start_time=start + timedelta(hours=3),
+        end_time=end + timedelta(hours=3),
         status="scheduled",
         amount=450,
     )
-    db.add_all([b_arrived, b_invited, b_no_session])
+    b_blank_client = CalendarEvent(
+        id="booking-blank-client",
+        customer_phone="+61400000005",
+        summary="Jack - 30 min GFE (Tori)",
+        start_time=start + timedelta(hours=4),
+        end_time=end + timedelta(hours=4),
+        status="scheduled",
+        amount=350,
+    )
+    b_invited = CalendarEvent(
+        id="booking-invited",
+        customer_phone="+61400000006",
+        summary="Sam - 30 min GFE (Tori)",
+        start_time=start + timedelta(hours=5),
+        end_time=end + timedelta(hours=5),
+        status="scheduled",
+        amount=350,
+    )
+    b_no_session = CalendarEvent(
+        id="booking-none",
+        customer_phone="+61400000007",
+        summary="Alex - 45 min GFE (Tori)",
+        start_time=start + timedelta(hours=6),
+        end_time=end + timedelta(hours=6),
+        status="scheduled",
+        amount=450,
+    )
+    db.add_all([
+        b_arrived_text,
+        b_arrived_image,
+        b_system_only,
+        b_provider_only,
+        b_blank_client,
+        b_invited,
+        b_no_session,
+    ])
 
-    s_activated = ArrivalSession(
-        id="sess-activated",
-        booking_id="booking-arrived",
-        invite_token_hash="hash-activated",
-        status="arrived",
+    s_arrived_text = ArrivalSession(
+        id="sess-arrived-text",
+        booking_id="booking-arrived-text",
+        invite_token_hash="hash-arrived-text",
+        status="active",
+        expires_at=now + timedelta(hours=4),
+        activated_at=now,
+    )
+    s_arrived_image = ArrivalSession(
+        id="sess-arrived-image",
+        booking_id="booking-arrived-image",
+        invite_token_hash="hash-arrived-image",
+        status="closed",
+        expires_at=now + timedelta(hours=4),
+        activated_at=now,
+    )
+    s_system_only = ArrivalSession(
+        id="sess-system-only",
+        booking_id="booking-system-only",
+        invite_token_hash="hash-system-only",
+        status="closed",
+        expires_at=now + timedelta(hours=4),
+        activated_at=now,
+    )
+    s_provider_only = ArrivalSession(
+        id="sess-provider-only",
+        booking_id="booking-provider-only",
+        invite_token_hash="hash-provider-only",
+        status="closed",
+        expires_at=now + timedelta(hours=4),
+        activated_at=now,
+    )
+    s_blank_client = ArrivalSession(
+        id="sess-blank-client",
+        booking_id="booking-blank-client",
+        invite_token_hash="hash-blank-client",
+        status="active",
         expires_at=now + timedelta(hours=4),
         activated_at=now,
     )
@@ -80,7 +158,61 @@ def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypa
         expires_at=now + timedelta(hours=4),
         activated_at=None,
     )
-    db.add_all([s_activated, s_invited])
+    db.add_all([
+        s_arrived_text,
+        s_arrived_image,
+        s_system_only,
+        s_provider_only,
+        s_blank_client,
+        s_invited,
+    ])
+
+    db.add_all([
+        ArrivalChatMessage(
+            id="msg-sys-1",
+            session_id="sess-arrived-text",
+            sender="system",
+            text="Customer has arrived.",
+        ),
+        ArrivalChatMessage(
+            id="msg-client-text",
+            session_id="sess-arrived-text",
+            sender="client",
+            text="I am out front now",
+        ),
+        ArrivalChatMessage(
+            id="msg-client-img",
+            session_id="sess-arrived-image",
+            sender="client",
+            text="",
+            image_url="/api/arrival/chat-image/img-1",
+        ),
+        ArrivalChatMessage(
+            id="msg-sys-only",
+            session_id="sess-system-only",
+            sender="system",
+            text="Customer has arrived.",
+        ),
+        ArrivalChatMessage(
+            id="msg-sys-prov",
+            session_id="sess-provider-only",
+            sender="system",
+            text="Customer has arrived.",
+        ),
+        ArrivalChatMessage(
+            id="msg-provider-only",
+            session_id="sess-provider-only",
+            sender="provider",
+            text="Are you downstairs?",
+        ),
+        ArrivalChatMessage(
+            id="msg-client-blank",
+            session_id="sess-blank-client",
+            sender="client",
+            text="   ",
+            image_url="",
+        ),
+    ])
     db.commit()
 
     admin_rows = booking_routes.get_bookings(
@@ -89,7 +221,11 @@ def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypa
         include_past=True,
     )
     by_id = {row["id"]: row for row in admin_rows}
-    assert by_id["booking-arrived"]["arrived"] is True
+    assert by_id["booking-arrived-text"]["arrived"] is True
+    assert by_id["booking-arrived-image"]["arrived"] is True
+    assert by_id["booking-system-only"]["arrived"] is False
+    assert by_id["booking-provider-only"]["arrived"] is False
+    assert by_id["booking-blank-client"]["arrived"] is False
     assert by_id["booking-invited"]["arrived"] is False
     assert by_id["booking-none"]["arrived"] is False
 
@@ -99,9 +235,44 @@ def test_get_bookings_sets_arrived_flag_from_activated_arrival_sessions(monkeypa
         include_past=True,
     )
     user_by_id = {row["id"]: row for row in user_rows}
-    assert user_by_id["booking-arrived"]["arrived"] is True
+    assert user_by_id["booking-arrived-text"]["arrived"] is True
+    assert user_by_id["booking-arrived-image"]["arrived"] is True
+    assert user_by_id["booking-system-only"]["arrived"] is False
+    assert user_by_id["booking-provider-only"]["arrived"] is False
+    assert user_by_id["booking-blank-client"]["arrived"] is False
     assert user_by_id["booking-invited"]["arrived"] is False
     assert user_by_id["booking-none"]["arrived"] is False
+
+    # Verify arrival admin list & detail payloads expose confirmedArrived accurately
+    list_rows = arrival_routes.list_arrival_sessions(request=_fake_request("admin"), db=db)
+    list_by_id = {row["id"]: row for row in list_rows}
+    assert list_by_id["sess-arrived-text"]["confirmedArrived"] is True
+    assert list_by_id["sess-arrived-image"]["confirmedArrived"] is True
+    assert list_by_id["sess-system-only"]["confirmedArrived"] is False
+    assert list_by_id["sess-provider-only"]["confirmedArrived"] is False
+    assert list_by_id["sess-blank-client"]["confirmedArrived"] is False
+    assert list_by_id["sess-invited"]["confirmedArrived"] is False
+
+    detail_arrived = arrival_routes.get_admin_arrival_session(
+        session_id="sess-arrived-text",
+        request=_fake_request("admin"),
+        db=db,
+    )
+    assert detail_arrived["confirmedArrived"] is True
+
+    detail_system_only = arrival_routes.get_admin_arrival_session(
+        session_id="sess-system-only",
+        request=_fake_request("admin"),
+        db=db,
+    )
+    assert detail_system_only["confirmedArrived"] is False
+
+    detail_provider_only = arrival_routes.get_admin_arrival_session(
+        session_id="sess-provider-only",
+        request=_fake_request("admin"),
+        db=db,
+    )
+    assert detail_provider_only["confirmedArrived"] is False
 
 
 def test_update_booking_persists_amount_edit_zero_and_clear(monkeypatch):

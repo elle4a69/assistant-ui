@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 try:
@@ -675,6 +675,30 @@ def expire_arrival_sessions_if_due(
 _UNSET = object()
 
 
+def session_ids_with_client_messages(db: Session, session_ids: Sequence[str]) -> set[str]:
+    """Return subset of session_ids that have at least one non-empty client message."""
+    id_list = [sid for sid in session_ids if sid]
+    if not id_list:
+        return set()
+    return {
+        row[0]
+        for row in (
+            db.query(ArrivalChatMessage.session_id)
+            .filter(
+                ArrivalChatMessage.session_id.in_(id_list),
+                ArrivalChatMessage.sender == "client",
+                or_(
+                    func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
+                    func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
+                ),
+            )
+            .distinct()
+            .all()
+        )
+        if row[0]
+    }
+
+
 def _arrival_payload(
     db: Session,
     session: ArrivalSession,
@@ -683,6 +707,7 @@ def _arrival_payload(
     viewer_role: str = "admin",
     booking: Any = _UNSET,
     active_call: Any = _UNSET,
+    has_client_message: Any = _UNSET,
     cfg: Optional[Dict[str, Any]] = None,
     line_services_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
@@ -744,6 +769,25 @@ def _arrival_payload(
         and (datetime.utcnow() - session.client_last_seen_at).total_seconds() <= CLIENT_ONLINE_THRESHOLD_SECONDS
     )
 
+    messages_list: Optional[List[Dict[str, Any]]] = None
+    if include_messages:
+        messages_list = _arrival_messages(db, session.id, scrub_phones=is_restricted)
+
+    if has_client_message is not _UNSET:
+        has_client_msg = bool(has_client_message)
+    elif messages_list is not None:
+        has_client_msg = any(
+            m["sender"] == "client"
+            and (bool((m.get("text") or "").strip()) or bool((m.get("imageUrl") or "").strip()))
+            for m in messages_list
+        )
+    elif session.activated_at is None:
+        has_client_msg = False
+    else:
+        has_client_msg = session.id in session_ids_with_client_messages(db, [session.id])
+
+    confirmed_arrived = bool(session.activated_at is not None and has_client_msg)
+
     payload: Dict[str, Any] = {
         "id": session.id,
         "bookingId": session.booking_id,
@@ -759,6 +803,7 @@ def _arrival_payload(
         "clientOnline": client_online,
         "expiresAt": session.expires_at.isoformat() + "Z",
         "activatedAt": session.activated_at.isoformat() + "Z" if session.activated_at else None,
+        "confirmedArrived": confirmed_arrived,
         "roomDetailsSentAt": session.room_details_sent_at.isoformat() + "Z" if session.room_details_sent_at else None,
         "acknowledgedAt": session.acknowledged_at.isoformat() + "Z" if session.acknowledged_at else None,
         "lastAlertAt": session.last_alert_at.isoformat() + "Z" if session.last_alert_at else None,
@@ -781,8 +826,8 @@ def _arrival_payload(
     if not is_restricted:
         payload["threadId"] = session.thread_id
         payload["smsAccountKey"] = session.sms_account_key
-    if include_messages:
-        payload["messages"] = _arrival_messages(db, session.id, scrub_phones=is_restricted)
+    if messages_list is not None:
+        payload["messages"] = messages_list
     return payload
 
 
@@ -2679,6 +2724,7 @@ __all__ = [
     "_arrival_booking",
     "_resolve_booking_show_duration",
     "_arrival_messages",
+    "session_ids_with_client_messages",
     "_arrival_payload",
     "_arrival_public_link",
     "_arrival_call_link",

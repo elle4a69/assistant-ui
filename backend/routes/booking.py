@@ -12,6 +12,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 try:
@@ -27,7 +28,7 @@ try:
         publish_user_event,
         redact_phone_numbers,
     )
-    from backend.models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
+    from backend.models.domain import ArrivalChatMessage, ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
     from backend.schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from backend.services.booking_service import (
         BOOKING_PROVIDERS,
@@ -65,7 +66,7 @@ except ImportError:
         publish_user_event,
         redact_phone_numbers,
     )
-    from models.domain import ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
+    from models.domain import ArrivalChatMessage, ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
     from schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
     from services.booking_service import (
         BOOKING_PROVIDERS,
@@ -277,9 +278,18 @@ def get_bookings(
             row[0]
             for row in (
                 db.query(ArrivalSession.booking_id)
+                .join(
+                    ArrivalChatMessage,
+                    ArrivalChatMessage.session_id == ArrivalSession.id,
+                )
                 .filter(
                     ArrivalSession.booking_id.in_(booking_ids),
                     ArrivalSession.activated_at.isnot(None),
+                    ArrivalChatMessage.sender == "client",
+                    or_(
+                        func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
+                        func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
+                    ),
                 )
                 .distinct()
                 .all()

@@ -87,6 +87,7 @@ try:
         send_arrival_push_notifications,
         send_deferred_arrival_wait_sms,
         serialize_arrival_call,
+        session_ids_with_client_messages,
     )
     from backend.services.booking_service import (
         _booking_reminder_parts,
@@ -192,6 +193,7 @@ except ImportError:
         send_arrival_push_notifications,
         send_deferred_arrival_wait_sms,
         serialize_arrival_call,
+        session_ids_with_client_messages,
     )
     from services.booking_service import (
         _booking_reminder_parts,
@@ -1300,6 +1302,8 @@ def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
         )
         for call in active_calls:
             calls_by_session_id.setdefault(call.arrival_session_id, call)
+    activated_session_ids = [s.id for s in sessions if s.activated_at is not None]
+    client_msg_session_ids = session_ids_with_client_messages(db, activated_session_ids)
     return [
         _arrival_payload(
             db,
@@ -1308,6 +1312,7 @@ def list_arrival_sessions(request: Request, db: Session = Depends(get_db)):
             viewer_role=viewer,
             booking=bookings_by_id.get(session.booking_id),
             active_call=calls_by_session_id.get(session.id),
+            has_client_message=(session.id in client_msg_session_ids),
             cfg=cfg,
             line_services_cache=line_services_cache,
         )

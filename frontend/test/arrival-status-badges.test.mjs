@@ -128,6 +128,73 @@ test('never arrived + expired shows only EXPIRED', () => {
   });
 });
 
+test('activated + closed with confirmedArrived false (blank messages) shows only CLOSED', () => {
+  const result = getArrivalStatusBadges({
+    status: 'closed',
+    activatedAt: '2026-12-15T01:00:00Z',
+    confirmedArrived: false,
+    acknowledgedAt: null,
+    isDeferred: false,
+  });
+
+  assert.equal(result.arrivedBadge, null);
+  assert.deepEqual(result.lifecycleBadge, {
+    label: 'CLOSED',
+    className: 'bg-slate-100 text-slate-500',
+  });
+});
+
+test('activated + expired with confirmedArrived false (blank messages) shows only EXPIRED', () => {
+  const result = getArrivalStatusBadges({
+    status: 'expired',
+    activatedAt: '2026-12-15T01:00:00Z',
+    confirmedArrived: false,
+    acknowledgedAt: null,
+    isDeferred: false,
+  });
+
+  assert.equal(result.arrivedBadge, null);
+  assert.deepEqual(result.lifecycleBadge, {
+    label: 'EXPIRED',
+    className: 'bg-slate-100 text-slate-500',
+  });
+});
+
+test('activated + active with confirmedArrived false shows ACTIVE instead of ARRIVED', () => {
+  const result = getArrivalStatusBadges({
+    status: 'active',
+    activatedAt: '2026-12-15T01:00:00Z',
+    confirmedArrived: false,
+    acknowledgedAt: null,
+    isDeferred: false,
+  });
+
+  assert.equal(result.arrivedBadge, null);
+  assert.deepEqual(result.lifecycleBadge, {
+    label: 'ACTIVE',
+    className: 'bg-sky-100 text-sky-700',
+  });
+});
+
+test('activated + closed with confirmedArrived true shows ARRIVED and CLOSED', () => {
+  const result = getArrivalStatusBadges({
+    status: 'closed',
+    activatedAt: '2026-12-15T01:00:00Z',
+    confirmedArrived: true,
+    acknowledgedAt: '2026-12-15T01:01:00Z',
+    isDeferred: false,
+  });
+
+  assert.deepEqual(result.arrivedBadge, {
+    label: 'ARRIVED',
+    className: 'bg-emerald-100 text-emerald-700',
+  });
+  assert.deepEqual(result.lifecycleBadge, {
+    label: 'CLOSED',
+    className: 'bg-slate-100 text-slate-500',
+  });
+});
+
 test('ArrivalProviderView renders arrived and lifecycle badge test ids in list and header', async () => {
   const viewSource = await readFile(new URL('../src/ArrivalProviderView.tsx', import.meta.url), 'utf8');
   assert.ok(viewSource.includes("import { getArrivalStatusBadges } from './arrivalStatusBadges';"));
