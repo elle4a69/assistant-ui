@@ -6,14 +6,21 @@ import {
   deleteBooking,
   listThreads,
   getWorkingHours,
+  getServiceAddons,
   createArrivalInvite,
   ensureBookingArrivalSession,
   getUserAppConfig,
   computeArrivalWindow,
   parseBookingSummaryParts,
   CalendarBooking,
+  ServiceAddon,
   WorkingHourEntry
 } from './api';
+import {
+  calculateBookingAmounts,
+  calculateCompletedBookingTotals,
+  formatAudAmount,
+} from './bookingTotals';
 import {
   Calendar,
   Trash2,
@@ -367,6 +374,8 @@ export default function BookingsView({
   const isUser = role === 'user';
   const [bookings, setBookings] = useState<CalendarBooking[]>([]);
   const [workingHours, setWorkingHours] = useState<WorkingHourEntry[]>([]);
+  const [serviceAddons, setServiceAddons] = useState<ServiceAddon[]>([]);
+  const [serviceAddonsError, setServiceAddonsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -445,14 +454,30 @@ export default function BookingsView({
       controller.abort();
     }, 12_000);
     try {
-      const [bookingsData, whData] = await Promise.all([
+      const addonsPromise: Promise<{ ok: true; addons: ServiceAddon[] } | { ok: false; err: unknown } | null> = !isUser
+        ? getServiceAddons()
+            .then(addons => ({ ok: true as const, addons }))
+            .catch(err => ({ ok: false as const, err }))
+        : Promise.resolve(null);
+      const [bookingsData, whData, addonsResult] = await Promise.all([
         listBookings({ includePast: true, signal: controller.signal }),
         getWorkingHours({ signal: controller.signal }).catch(() => []),
+        addonsPromise,
       ]);
       if (seq !== fetchSeqRef.current) return;
       bookingsData.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
       setBookings(bookingsData);
       if (whData && whData.length > 0) setWorkingHours(whData);
+      if (addonsResult) {
+        if (addonsResult.ok) {
+          setServiceAddons(addonsResult.addons);
+          setServiceAddonsError(null);
+        } else {
+          console.error('Failed to load service add-ons for natural service deductions:', addonsResult.err);
+          setServiceAddons([]);
+          setServiceAddonsError('Could not load service add-ons — natural service deductions are unavailable.');
+        }
+      }
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       setError(
@@ -469,7 +494,7 @@ export default function BookingsView({
         setLoading(false);
       }
     }
-  }, []);
+  }, [isUser]);
 
   useEffect(() => {
     fetchAllData();
@@ -712,19 +737,10 @@ export default function BookingsView({
     });
   }, [bookings, selectedDate]);
 
-  const completedTotals = useMemo(() => {
-    const providerTotals = new Map<string, number>();
-    dayFilteredBookings.forEach(booking => {
-      if (booking.status !== 'completed' || typeof booking.amount !== 'number') return;
-      const provider = booking.providerName || 'Tori';
-      providerTotals.set(provider, (providerTotals.get(provider) || 0) + booking.amount);
-    });
-    const rows = [...providerTotals.entries()].sort(([left], [right]) => left.localeCompare(right));
-    return {
-      rows,
-      grandTotal: rows.reduce((total, [, amount]) => total + amount, 0),
-    };
-  }, [dayFilteredBookings]);
+  const completedTotals = useMemo(
+    () => calculateCompletedBookingTotals(dayFilteredBookings, serviceAddons),
+    [dayFilteredBookings, serviceAddons],
+  );
 
   const isSelectedDateToday = useMemo(() =>
     formatLocalDateISO(selectedDate) === formatLocalDateISO(now),
@@ -1181,6 +1197,8 @@ export default function BookingsView({
                   );
                 }
 
+                const bookingAmounts = calculateBookingAmounts(booking, serviceAddons);
+
                 return (
                   <div
                     key={booking.id}
@@ -1215,8 +1233,18 @@ export default function BookingsView({
                             +{booking.bufferMinutes}m buffer
                           </span>
                         )}
-                        <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
-                          {typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : 'Amount unavailable'}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="rounded-lg border border-emerald-100 bg-emerald-50 px-2 py-1 font-black text-emerald-700">
+                            {bookingAmounts.total !== null ? formatAudAmount(bookingAmounts.total) : 'Amount unavailable'}
+                          </span>
+                          {bookingAmounts.total !== null && bookingAmounts.naturalDeduction > 0 && bookingAmounts.net !== null && (
+                            <span
+                              data-testid={`booking-net-amount-${booking.id}`}
+                              className="rounded-lg border border-sky-100 bg-sky-50 px-2 py-1 font-black text-sky-700"
+                            >
+                              Net {formatAudAmount(bookingAmounts.net)}
+                            </span>
+                          )}
                         </span>
                         {booking.notes && (
                           <span className="flex items-center gap-1 text-slate-400">
@@ -1267,20 +1295,45 @@ export default function BookingsView({
                 );
               })}
               {!isUser && (
-                <div className="mt-2 w-full max-w-sm self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
+                <div className="mt-2 w-full max-w-md self-end rounded-2xl border border-slate-200 bg-slate-50 p-4 shadow-2xs">
                   <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-slate-400">Completed bookings only</p>
                   {completedTotals.rows.length > 0 ? completedTotals.rows.map(([provider, amount]) => (
                     <div key={provider} className="flex items-center justify-between py-1.5 text-sm font-bold text-slate-600">
                       <span>{provider} total</span>
-                      <span>${amount.toLocaleString('en-AU')}</span>
+                      <span>{formatAudAmount(amount)}</span>
                     </div>
                   )) : (
                     <p className="py-1 text-xs font-semibold text-slate-400">No completed bookings for this day.</p>
                   )}
-                  <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-3 text-base font-black text-slate-900">
-                    <span>Grand total</span>
-                    <span>${completedTotals.grandTotal.toLocaleString('en-AU')}</span>
+                  <div className="mt-2 grid grid-cols-3 gap-2 border-t border-slate-200 pt-3">
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total</span>
+                      <span data-testid="bookings-totals-total" className="text-base font-black text-slate-900">
+                        {formatAudAmount(completedTotals.grandTotal)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Net (less Natural)</span>
+                      <span data-testid="bookings-totals-net" className="text-base font-black text-sky-700">
+                        {formatAudAmount(completedTotals.grandNet)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">40% of Net</span>
+                      <span data-testid="bookings-totals-net-40" className="text-base font-black text-emerald-700">
+                        {formatAudAmount(completedTotals.grandNetShare40)}
+                      </span>
+                    </div>
                   </div>
+                  {serviceAddonsError && (
+                    <p
+                      data-testid="bookings-totals-addons-warning"
+                      className="mt-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-700"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      {serviceAddonsError}
+                    </p>
+                  )}
                 </div>
               )}
               </>
