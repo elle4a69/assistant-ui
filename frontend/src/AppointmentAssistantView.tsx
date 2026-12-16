@@ -115,6 +115,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [cases, setCases] = useState<AppointmentWorkflowCase[]>([]);
   const [activeAlerts, setActiveAlerts] = useState<AppointmentAssistantAlert[]>([]);
   const [settings, setSettings] = useState<AppointmentWorkflowSettings | null>(null);
+  const isUserAiDisabled = role === 'user' && settings?.userAssistantAiEnabled === false;
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -203,7 +204,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || isUserAiDisabled) return;
     setSending(true);
     setError(null);
     try {
@@ -238,7 +239,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     proposedStartTime?: string | null,
   ) => {
     const key = `${caseId}:${action}`;
-    if (runningActionKey) return;
+    if (runningActionKey || (isUserAiDisabled && action === 'send_followup')) return;
     setRunningActionKey(key);
     setError(null);
     try {
@@ -314,6 +315,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     if (!targetCaseId) return null;
     const key = `${targetCaseId}:${option.action}`;
     const busy = runningActionKey === key;
+    const aiBlocked = isUserAiDisabled && option.action === 'send_followup';
     const styleClass =
       option.style === 'danger'
         ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
@@ -325,7 +327,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       <button
         key={`${msg.id}-action-${idx}-${option.action}`}
         type="button"
-        disabled={Boolean(runningActionKey)}
+        disabled={Boolean(runningActionKey) || aiBlocked}
+        title={aiBlocked ? 'Assistant AI responses are turned off by Admin' : undefined}
         onClick={() => void handleCaseAction(targetCaseId, option.action, option.proposedStartTime)}
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer ${styleClass}`}
       >
@@ -364,6 +367,15 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                     }`}
                   />
                   {settings.appointmentWorkflowEnabled ? 'Autonomous Active' : 'Paused'}
+                </span>
+              )}
+              {isUserAiDisabled && (
+                <span
+                  data-testid="user-assistant-ai-off-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  AI Off
                 </span>
               )}
               {activeAlerts.length > 0 && (
@@ -554,7 +566,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                         </button>
                         <button
                           type="button"
-                          disabled={Boolean(runningActionKey)}
+                          disabled={Boolean(runningActionKey) || isUserAiDisabled}
+                          title={isUserAiDisabled ? 'Assistant AI responses are turned off by Admin' : undefined}
                           onClick={() => void handleCaseAction(item.id, 'send_followup')}
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer"
                         >
@@ -574,7 +587,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                       <>
                         <button
                           type="button"
-                          disabled={Boolean(runningActionKey)}
+                          disabled={Boolean(runningActionKey) || isUserAiDisabled}
+                          title={isUserAiDisabled ? 'Assistant AI responses are turned off by Admin' : undefined}
                           onClick={() => void handleCaseAction(item.id, 'send_followup')}
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer"
                         >
@@ -767,6 +781,18 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         className="border-t border-slate-800/90 bg-slate-900/90 px-4 py-3 shrink-0"
       >
         <div className="mx-auto flex max-w-4xl flex-col gap-2">
+          {isUserAiDisabled && (
+            <div
+              role="status"
+              data-testid="user-assistant-ai-disabled-banner"
+              className="flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-950/40 px-3.5 py-2.5 text-xs font-medium text-amber-200"
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                Assistant AI responses are currently turned off by Admin. Past messages and monitored bookings remain visible here.
+              </span>
+            </div>
+          )}
           {sortedCases.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
@@ -811,14 +837,18 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               data-testid="appointment-assistant-input"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder='Ask about a booking, e.g. "Have you heard from the 11am booking?"'
-              disabled={sending}
+              placeholder={
+                isUserAiDisabled
+                  ? 'Assistant AI responses are turned off by Admin.'
+                  : 'Ask about a booking, e.g. "Have you heard from the 11am booking?"'
+              }
+              disabled={sending || isUserAiDisabled}
               className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
             />
             <button
               type="submit"
               data-testid="appointment-assistant-send"
-              disabled={sending || !draft.trim()}
+              disabled={sending || isUserAiDisabled || !draft.trim()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
             >
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

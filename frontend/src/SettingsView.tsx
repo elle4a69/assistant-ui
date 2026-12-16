@@ -376,6 +376,7 @@ export default function SettingsView() {
   const [voiceTriggerMessage1, setVoiceTriggerMessage1] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_1);
   const [voiceTriggerMessage2, setVoiceTriggerMessage2] = useState(DEFAULT_VOICE_TRIGGER_MESSAGE_2);
   const [appointmentWorkflowEnabled, setAppointmentWorkflowEnabled] = useState(false);
+  const [userAssistantAiEnabled, setUserAssistantAiEnabled] = useState(true);
   const [appointmentGraceMinutes, setAppointmentGraceMinutes] = useState(5);
   const [appointmentFollowupIntervalMinutes, setAppointmentFollowupIntervalMinutes] = useState(10);
   const [appointmentMaxFollowups, setAppointmentMaxFollowups] = useState(2);
@@ -710,6 +711,7 @@ export default function SettingsView() {
       setVoiceTriggerMessage1(emp.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(emp.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
       setAppointmentWorkflowEnabled(Boolean(emp.appointmentWorkflowEnabled));
+      setUserAssistantAiEnabled(emp.userAssistantAiEnabled !== false);
       setAppointmentGraceMinutes(Number(emp.appointmentGraceMinutes ?? 5));
       setAppointmentFollowupIntervalMinutes(Number(emp.appointmentFollowupIntervalMinutes ?? 10));
       setAppointmentMaxFollowups(Number(emp.appointmentMaxFollowups ?? 2));
@@ -2186,6 +2188,7 @@ export default function SettingsView() {
         voiceTriggerMessage1: voiceTriggerMessage1.trim(),
         voiceTriggerMessage2: voiceTriggerMessage2.trim(),
         appointmentWorkflowEnabled,
+        userAssistantAiEnabled,
         appointmentGraceMinutes: Math.max(1, Math.min(60, Number(appointmentGraceMinutes) || 5)),
         appointmentFollowupIntervalMinutes: Math.max(2, Math.min(60, Number(appointmentFollowupIntervalMinutes) || 10)),
         appointmentMaxFollowups: Math.max(1, Math.min(5, Number(appointmentMaxFollowups) || 2)),
@@ -2214,6 +2217,7 @@ export default function SettingsView() {
       setVoiceTriggerMessage1(saved.voiceTriggerMessage1 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_1);
       setVoiceTriggerMessage2(saved.voiceTriggerMessage2 ?? DEFAULT_VOICE_TRIGGER_MESSAGE_2);
       setAppointmentWorkflowEnabled(Boolean(saved.appointmentWorkflowEnabled));
+      setUserAssistantAiEnabled(saved.userAssistantAiEnabled !== false);
       setAppointmentGraceMinutes(Number(saved.appointmentGraceMinutes ?? 5));
       setAppointmentFollowupIntervalMinutes(Number(saved.appointmentFollowupIntervalMinutes ?? 10));
       setAppointmentMaxFollowups(Number(saved.appointmentMaxFollowups ?? 2));
@@ -5471,6 +5475,26 @@ export default function SettingsView() {
                   className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${appointmentWorkflowEnabled ? 'bg-amber-500' : 'bg-slate-300'}`}
                 >
                   <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${appointmentWorkflowEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200/80 bg-white px-3 py-2.5">
+                <div>
+                  <h4 className="font-bold text-slate-800 text-xs">User Assistant AI Responses</h4>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Allow the User App to receive AI replies on the Assistant page. When off, the Assistant page stays visible but AI responses are disabled.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={userAssistantAiEnabled}
+                  aria-label="User Assistant AI Responses"
+                  data-testid="settings-user-assistant-ai-enabled"
+                  onClick={() => setUserAssistantAiEnabled(prev => !prev)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer ${userAssistantAiEnabled ? 'bg-amber-500' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${userAssistantAiEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
               </div>
 

@@ -312,6 +312,7 @@ def _default_user_config() -> Dict[str, Any]:
         "voiceTriggerMessage1": DEFAULT_VOICE_TRIGGER_MESSAGE_1,
         "voiceTriggerMessage2": DEFAULT_VOICE_TRIGGER_MESSAGE_2,
         "appointmentWorkflowEnabled": False,
+        "userAssistantAiEnabled": True,
         "appointmentGraceMinutes": 5,
         "appointmentFollowupIntervalMinutes": 10,
         "appointmentMaxFollowups": 2,
@@ -496,6 +497,11 @@ def load_user_app_config() -> Dict[str, Any]:
     raw_vt_msg2 = str(cfg.get("voiceTriggerMessage2") or "").strip()[:300]
     cfg["voiceTriggerMessage2"] = raw_vt_msg2 or DEFAULT_VOICE_TRIGGER_MESSAGE_2
     cfg["appointmentWorkflowEnabled"] = bool(cfg.get("appointmentWorkflowEnabled", False))
+    cfg["userAssistantAiEnabled"] = bool(
+        True
+        if cfg.get("userAssistantAiEnabled") is None
+        else cfg.get("userAssistantAiEnabled")
+    )
     cfg["appointmentGraceMinutes"] = max(
         1, min(60, int(cfg["appointmentGraceMinutes"]) if cfg.get("appointmentGraceMinutes") is not None else 5)
     )
@@ -689,6 +695,7 @@ def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
         "voiceTriggerMessage1": resolved["voiceTriggerMessage1"],
         "voiceTriggerMessage2": resolved["voiceTriggerMessage2"],
         "appointmentWorkflowEnabled": bool(resolved["appointmentWorkflowEnabled"]),
+        "userAssistantAiEnabled": bool(resolved["userAssistantAiEnabled"]),
         "appointmentGraceMinutes": resolved["appointmentGraceMinutes"],
         "appointmentFollowupIntervalMinutes": resolved["appointmentFollowupIntervalMinutes"],
         "appointmentMaxFollowups": resolved["appointmentMaxFollowups"],
@@ -868,6 +875,11 @@ def save_user_app_config(
                 current["appointmentWorkflowEnabled"]
                 if updates.get("appointmentWorkflowEnabled") is None
                 else bool(updates.get("appointmentWorkflowEnabled"))
+            ),
+            "userAssistantAiEnabled": (
+                current["userAssistantAiEnabled"]
+                if updates.get("userAssistantAiEnabled") is None
+                else bool(updates.get("userAssistantAiEnabled"))
             ),
             "appointmentGraceMinutes": (
                 current["appointmentGraceMinutes"]
@@ -1258,6 +1270,7 @@ def build_user_app_config_response(db: Optional[Session] = None) -> Dict[str, An
         "arrivalWindowAfterMinutes": cfg["arrivalWindowAfterMinutes"],
         "voiceCallEnabled": bool(cfg["voiceCallEnabled"]),
         "arrivalChatEnabled": bool(cfg["arrivalChatEnabled"]),
+        "userAssistantAiEnabled": bool(cfg["userAssistantAiEnabled"]),
         "allowCallBeforeCheckin": False,
         "requireCheckinForChatAndCall": True,
         "webrtcIceServers": build_webrtc_ice_servers(cfg),

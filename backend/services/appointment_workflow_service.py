@@ -117,6 +117,10 @@ TZ_HOBART = ZoneInfo("Australia/Hobart")
 APPOINTMENT_WORKFLOW_POLL_SECONDS = 15
 CASE_LEASE_SECONDS = 45
 
+
+class UserAssistantDisabledError(PermissionError):
+    """Raised when User App Assistant AI responses are turned off by admin."""
+
 ACTIVE_WORKFLOW_STATES = frozenset({
     "monitoring",
     "awaiting_client_reply",
@@ -187,6 +191,7 @@ def _extract_workflow_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str
     resolved = cfg if cfg is not None else _dyn("load_user_app_config", load_user_app_config)()
     return {
         "appointmentWorkflowEnabled": bool(resolved.get("appointmentWorkflowEnabled", False)),
+        "userAssistantAiEnabled": bool(resolved.get("userAssistantAiEnabled", True)),
         "appointmentGraceMinutes": int(resolved.get("appointmentGraceMinutes", 5)),
         "appointmentFollowupIntervalMinutes": int(resolved.get("appointmentFollowupIntervalMinutes", 10)),
         "appointmentMaxFollowups": int(resolved.get("appointmentMaxFollowups", 2)),
@@ -2081,6 +2086,8 @@ def handle_user_enquiry_message(
     now_utc = _now_utc()
     now_hobart = to_hobart_naive(now_utc.replace(tzinfo=timezone.utc))
     cfg = _dyn("load_user_app_config", load_user_app_config)()
+    if sender_role == "user" and not bool(cfg.get("userAssistantAiEnabled", True)):
+        raise UserAssistantDisabledError("Assistant AI responses are currently turned off by admin.")
     settings = _extract_workflow_settings(cfg)
 
     user_msg, _ = post_assistant_message(
@@ -2325,6 +2332,12 @@ def execute_user_case_action(
 
     now_utc = _now_utc()
     cfg = _dyn("load_user_app_config", load_user_app_config)()
+    if (
+        actor_role == "user"
+        and normalized_action == "send_followup"
+        and not bool(cfg.get("userAssistantAiEnabled", True))
+    ):
+        raise UserAssistantDisabledError("Assistant AI responses are currently turned off by admin.")
     label = _scrub_text(booking.summary or f"Booking {booking.id}")
     account_key = booking.sms_account_key or case.sms_account_key or "primary"
     scrubbed_note = _scrub_text(note) if note else None
@@ -2664,6 +2677,7 @@ def get_booking_audit_trail(db: Session, *, booking_id: str) -> Dict[str, Any]:
 
 
 __all__ = [
+    "UserAssistantDisabledError",
     "ACTIVE_WORKFLOW_STATES",
     "TERMINAL_WORKFLOW_STATES",
     "SUPPORTED_CASE_ACTIONS",

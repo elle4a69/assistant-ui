@@ -4246,6 +4246,7 @@ export interface UserAppSettings {
   voiceTriggerMessage1?: string;
   voiceTriggerMessage2?: string;
   appointmentWorkflowEnabled?: boolean;
+  userAssistantAiEnabled: boolean;
   appointmentGraceMinutes?: number;
   appointmentFollowupIntervalMinutes?: number;
   appointmentMaxFollowups?: number;
@@ -4332,6 +4333,7 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
         : String(raw.arrivalWelcomeMessage),
     ...voiceTrigger,
     appointmentWorkflowEnabled: Boolean(raw.appointmentWorkflowEnabled),
+    userAssistantAiEnabled: raw.userAssistantAiEnabled !== false,
     appointmentGraceMinutes: Number(raw.appointmentGraceMinutes ?? 5),
     appointmentFollowupIntervalMinutes: Number(raw.appointmentFollowupIntervalMinutes ?? 10),
     appointmentMaxFollowups: Number(raw.appointmentMaxFollowups ?? 2),
@@ -4433,6 +4435,7 @@ export interface UserRuntimeConfig {
   arrivalWindowAfterMinutes: number;
   voiceCallEnabled: boolean;
   arrivalChatEnabled?: boolean;
+  userAssistantAiEnabled: boolean;
   allowCallBeforeCheckin: boolean;
   requireCheckinForChatAndCall?: boolean;
   webrtcIceServers: RTCIceServer[];
@@ -5360,6 +5363,7 @@ export interface AppointmentAuditLogEntry {
 
 export interface AppointmentWorkflowSettings {
   appointmentWorkflowEnabled: boolean;
+  userAssistantAiEnabled: boolean;
   appointmentGraceMinutes: number;
   appointmentFollowupIntervalMinutes: number;
   appointmentMaxFollowups: number;

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 try:
@@ -68,12 +68,15 @@ def send_appointment_assistant_message(
     db: Session = Depends(get_db),
 ):
     role = _viewer_role(request)
-    result = handle_user_enquiry_message(
-        db,
-        message=payload.message,
-        booking_id=payload.bookingId,
-        sender_role=role,
-    )
+    try:
+        result = handle_user_enquiry_message(
+            db,
+            message=payload.message,
+            booking_id=payload.bookingId,
+            sender_role=role,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return _maybe_sanitize_for_role(request, result)
 
 
@@ -85,14 +88,17 @@ def run_appointment_workflow_case_action(
     db: Session = Depends(get_db),
 ):
     role = _viewer_role(request)
-    result = execute_user_case_action(
-        db,
-        case_id=case_id,
-        action=payload.action,
-        proposed_start_time=payload.proposedStartTime,
-        note=payload.note,
-        actor_role=role,
-    )
+    try:
+        result = execute_user_case_action(
+            db,
+            case_id=case_id,
+            action=payload.action,
+            proposed_start_time=payload.proposedStartTime,
+            note=payload.note,
+            actor_role=role,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return _maybe_sanitize_for_role(request, result)
 
 

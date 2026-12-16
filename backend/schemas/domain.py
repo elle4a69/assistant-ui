@@ -720,6 +720,7 @@ class UserAppSettingsInput(BaseModel):
     voiceTriggerMessage1: Optional[str] = None
     voiceTriggerMessage2: Optional[str] = None
     appointmentWorkflowEnabled: Optional[bool] = None
+    userAssistantAiEnabled: Optional[bool] = None
     appointmentGraceMinutes: Optional[int] = Field(default=None, ge=1, le=60)
     appointmentFollowupIntervalMinutes: Optional[int] = Field(default=None, ge=2, le=60)
     appointmentMaxFollowups: Optional[int] = Field(default=None, ge=1, le=5)
