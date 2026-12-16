@@ -822,14 +822,16 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       {/* Top Portal Header (Desktop) */}
       {!isStandalone && (
         <header className="hidden sm:flex bg-slate-900 text-white px-4 py-2.5 justify-between items-center gap-3 shadow-md select-none z-30 shrink-0">
-          <div className="flex items-center gap-2">
-            <div className="bg-indigo-600 p-1.5 rounded-lg shrink-0">
-              <Smartphone className="w-4 h-4" />
+          {isUser && (
+            <div className="flex items-center gap-2">
+              <div className="bg-indigo-600 p-1.5 rounded-lg shrink-0">
+                <Smartphone className="w-4 h-4" />
+              </div>
+              <span className="font-extrabold text-xs sm:text-sm tracking-wider uppercase whitespace-nowrap">
+                User Workspace
+              </span>
             </div>
-            <span className="font-extrabold text-xs sm:text-sm tracking-wider uppercase whitespace-nowrap">
-              {isUser ? 'User Workspace' : 'SMS Triage Portal'}
-            </span>
-          </div>
+          )}
 
           {isUser ? (
             <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
@@ -889,7 +891,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </button>
             </div>
           ) : (
-            <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
+            <div className="flex min-w-0 bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full">
               <button
                 onClick={() => navigateTo('agent', '/')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
@@ -1020,7 +1022,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {!isUser && (
               <div className="flex items-center gap-1.5">
                 {userAlarmStatus && (
