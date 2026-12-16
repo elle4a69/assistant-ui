@@ -241,6 +241,8 @@ def test_sse_events_stream_snapshot_replay_phone_scrubbing_and_retention(isolate
             "userEnabled": True,
             "userUsername": "staff",
             "userPassword": "staff-password-999",
+            "notifyOnlyDuringScheduledHours": False,
+            "muteAudioDuringActiveBooking": False,
         },
     )
     emp_client = TestClient(main.app)
@@ -339,6 +341,8 @@ def test_sse_replay_skips_stale_booking_end_warning_and_keeps_recent(isolated_en
             "userEnabled": True,
             "userUsername": "staff",
             "userPassword": "staff-password-999",
+            "notifyOnlyDuringScheduledHours": False,
+            "muteAudioDuringActiveBooking": False,
         },
     )
     emp_client = TestClient(main.app)
@@ -792,11 +796,12 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     initial_settings = admin_client.get("/api/settings/user-app").json()
     assert initial_settings["lastUserLoginAt"] is None
     assert initial_settings["lastUserLoginDevice"] is None
+    assert initial_settings["lastUserLogoutAt"] is None
     assert initial_settings["userLoginHistory"] == []
     assert initial_settings["userOnline"] is False
     assert initial_settings["activeUserConnections"] == 0
 
-    # 1. User login persists lastUserLoginAt, lastUserLoginDevice, userLoginHistory, and queues user_login notification
+    # 1. User login persists lastUserLoginAt, lastUserLoginDevice, userLoginHistory (with event="login"), and queues user_login notification
     user_client = TestClient(main.app)
     login_res = user_client.post(
         "/api/auth/login",
@@ -810,8 +815,10 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     first_login_at = settings_after_login["lastUserLoginAt"]
     assert isinstance(first_login_at, str) and first_login_at
     assert settings_after_login["lastUserLoginDevice"] == "Android App"
+    assert settings_after_login["lastUserLogoutAt"] is None
     assert len(settings_after_login["userLoginHistory"]) == 1
     assert settings_after_login["userLoginHistory"][0] == {
+        "event": "login",
         "at": first_login_at,
         "username": "staff",
         "device": "Android App",
@@ -826,7 +833,7 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     assert notif["priority"] == 2
     assert notif["dedupe_key"] == f"user-login:{first_login_at}"
 
-    # 2. Admin login does NOT overwrite lastUserLoginAt or userLoginHistory
+    # 2. Admin login and admin logout do NOT pollute lastUserLoginAt, lastUserLogoutAt, or userLoginHistory
     admin_relogin = admin_client.post(
         "/api/auth/login",
         json={"username": "admin", "password": "super-secret-admin"},
@@ -834,28 +841,83 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     )
     assert admin_relogin.status_code == 200
     assert len(sent_notifications) == 1
+    admin_logout_res = admin_client.post(
+        "/api/auth/logout",
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    assert admin_logout_res.status_code == 200
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).status_code == 200
+
     settings_after_admin = admin_client.get("/api/settings/user-app").json()
     assert settings_after_admin["lastUserLoginAt"] == first_login_at
     assert settings_after_admin["lastUserLoginDevice"] == "Android App"
+    assert settings_after_admin["lastUserLogoutAt"] is None
     assert settings_after_admin["userLoginHistory"] == [
-        {"at": first_login_at, "username": "staff", "device": "Android App"}
+        {"event": "login", "at": first_login_at, "username": "staff", "device": "Android App"}
     ]
 
-    # 3. Saving settings via POST /api/settings/user-app preserves lastUserLoginAt and userLoginHistory
+    # 3. User logout records event="logout" and persists lastUserLogoutAt
+    user_logout_res = user_client.post(
+        "/api/auth/logout",
+        headers={"User-Agent": "okhttp/4.12.0"},
+    )
+    assert user_logout_res.status_code == 200
+    assert user_logout_res.json() == {"authenticated": False, "role": None}
+
+    settings_after_logout = admin_client.get("/api/settings/user-app").json()
+    first_logout_at = settings_after_logout["lastUserLogoutAt"]
+    assert isinstance(first_logout_at, str) and first_logout_at
+    assert len(settings_after_logout["userLoginHistory"]) == 2
+    assert settings_after_logout["userLoginHistory"][0] == {
+        "event": "logout",
+        "at": first_logout_at,
+        "username": "staff",
+        "device": "Android App",
+    }
+    assert settings_after_logout["userLoginHistory"][1] == {
+        "event": "login",
+        "at": first_login_at,
+        "username": "staff",
+        "device": "Android App",
+    }
+
+    # 4. Saving settings via POST /api/settings/user-app preserves lastUserLoginAt, lastUserLogoutAt, and userLoginHistory
     update_res = admin_client.post(
         "/api/settings/user-app",
-        json={"newBookingChimeCount": 4},
+        json={"userEnabled": True, "userUsername": "staff", "newBookingChimeCount": 4},
     )
     assert update_res.status_code == 200
     updated_body = update_res.json()
     assert updated_body["newBookingChimeCount"] == 4
     assert updated_body["lastUserLoginAt"] == first_login_at
     assert updated_body["lastUserLoginDevice"] == "Android App"
+    assert updated_body["lastUserLogoutAt"] == first_logout_at
     assert updated_body["userLoginHistory"] == [
-        {"at": first_login_at, "username": "staff", "device": "Android App"}
+        {"event": "logout", "at": first_logout_at, "username": "staff", "device": "Android App"},
+        {"event": "login", "at": first_login_at, "username": "staff", "device": "Android App"},
     ]
 
-    # 4. userOnline / activeUserConnections reflects active _user_sse_waiters
+    # 5. SSE stream records online (0 -> 1) and offline (1 -> 0) transitions cleanly
+    assert user_client.post(
+        "/api/auth/login",
+        json={"username": "staff", "password": "staff-password-123"},
+        headers={"User-Agent": "okhttp/4.12.0"},
+    ).status_code == 200
+    sse_res = user_client.get(
+        "/api/user/events?streamTimeoutSeconds=0.05",
+        headers={"User-Agent": "okhttp/4.12.0"},
+    )
+    assert sse_res.status_code == 200
+    settings_after_sse = admin_client.get("/api/settings/user-app").json()
+    recent_events = [entry["event"] for entry in settings_after_sse["userLoginHistory"][:3]]
+    assert recent_events == ["offline", "online", "login"]
+    assert settings_after_sse["userOnline"] is False
+    assert settings_after_sse["activeUserConnections"] == 0
+
+    # 6. userOnline / activeUserConnections reflects active _user_sse_waiters
     fake_waiter = (object(), object())
     with core_state._user_sse_lock:
         core_state._user_sse_waiters.add(fake_waiter)
@@ -870,3 +932,46 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     offline_settings = admin_client.get("/api/settings/user-app").json()
     assert offline_settings["userOnline"] is False
     assert offline_settings["activeUserConnections"] == 0
+
+
+def test_user_session_history_legacy_default_and_50_entry_cap(isolated_env):
+    _, tmp_path = isolated_env
+    from backend.services.user_service import load_user_app_config, record_user_session_event
+
+    # Seed a legacy entry without "event" and confirm it defaults to "login"
+    cfg_path = tmp_path / "user_app_config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "userEnabled": True,
+                "userUsername": "tori",
+                "userLoginHistory": [
+                    {
+                        "at": "2026-12-01T10:00:00+11:00",
+                        "username": "tori",
+                        "device": "Android App",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_user_app_config()
+    assert loaded["userLoginHistory"] == [
+        {
+            "event": "login",
+            "at": "2026-12-01T10:00:00+11:00",
+            "username": "tori",
+            "device": "Android App",
+        }
+    ]
+
+    # Recording 55 events retains the 50 most recent
+    for idx in range(55):
+        ev = "login" if idx % 2 == 0 else "logout"
+        record_user_session_event(ev, "tori", f"Device {idx}")
+    capped = load_user_app_config()
+    assert len(capped["userLoginHistory"]) == 50
+    assert capped["userLoginHistory"][0]["device"] == "Device 54"
+    assert capped["userLoginHistory"][0]["event"] == "login"
+    assert capped["userLoginHistory"][-1]["device"] == "Device 5"

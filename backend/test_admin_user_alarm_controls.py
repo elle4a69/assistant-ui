@@ -99,6 +99,7 @@ def test_admin_trigger_user_phone_alarm_publishes_continuous_sse_event(isolated_
     assert body["ok"] is True
     assert body["action"] == "triggered"
     assert isinstance(body["alertId"], str) and body["alertId"].startswith("admin_alarm:")
+    assert body["message"] == "Admin needs your attention right now."
     assert isinstance(body["activeUserConnections"], int)
 
     with TestingSession() as db:
@@ -112,7 +113,42 @@ def test_admin_trigger_user_phone_alarm_publishes_continuous_sse_event(isolated_
         assert payload["behavior"] == "continuous_until_ack"
         assert payload["forceMaxAlarmVolume"] is True
         assert payload["allowAck"] is True
-        assert payload["title"] == "Admin Alarm Triggered"
+        assert payload["title"] == "Admin Alarm"
+        assert payload["bodyLines"] == ["Admin needs your attention right now."]
+        assert payload["message"] == "Admin needs your attention right now."
+
+
+def test_admin_trigger_user_phone_alarm_with_custom_message(isolated_env):
+    TestingSession, _ = isolated_env
+    admin_client = TestClient(main.app)
+    _login_admin(admin_client)
+
+    res = admin_client.post(
+        "/api/admin/user-alarm/trigger",
+        json={"message": "Client is at the front door!"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["action"] == "triggered"
+    assert isinstance(body["alertId"], str) and body["alertId"].startswith("admin_alarm:")
+    assert body["message"] == "Client is at the front door!"
+    assert isinstance(body["activeUserConnections"], int)
+
+    with TestingSession() as db:
+        events = db.query(UserAppEvent).order_by(UserAppEvent.id.asc()).all()
+        assert len(events) == 1
+        evt = events[0]
+        assert evt.event_type == "admin_manual_alarm"
+        assert evt.alert_id == body["alertId"]
+        payload = json.loads(evt.payload_json)
+        assert payload["category"] == "admin_alarm"
+        assert payload["behavior"] == "continuous_until_ack"
+        assert payload["forceMaxAlarmVolume"] is True
+        assert payload["allowAck"] is True
+        assert payload["title"] == "Admin Alarm"
+        assert payload["bodyLines"] == ["Client is at the front door!"]
+        assert payload["message"] == "Client is at the front door!"
 
 
 def test_admin_silence_user_phone_alarm_clears_db_flags_and_publishes_wildcard_silence(

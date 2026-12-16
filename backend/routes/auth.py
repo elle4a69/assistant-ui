@@ -20,7 +20,11 @@ try:
         resolve_request_role,
     )
     from backend.services.notification_service import build_notification_url, send_notification
-    from backend.services.user_service import record_user_login
+    from backend.services.user_service import (
+        load_user_app_config,
+        record_user_login,
+        record_user_logout,
+    )
 except ImportError:
     from core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
     from schemas.domain import AdminLoginInput
@@ -32,7 +36,11 @@ except ImportError:
         resolve_request_role,
     )
     from services.notification_service import build_notification_url, send_notification
-    from services.user_service import record_user_login
+    from services.user_service import (
+        load_user_app_config,
+        record_user_login,
+        record_user_logout,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +107,17 @@ def admin_auth_login(
 
 
 @router.post("/api/auth/logout")
-def admin_auth_logout(response: Response):
+def admin_auth_logout(request: Request, response: Response):
+    role = resolve_request_role(request)
+    if role == "user":
+        try:
+            cfg = load_user_app_config()
+            record_user_logout(
+                cfg.get("userUsername") or "user",
+                request.headers.get("user-agent"),
+            )
+        except Exception:
+            logger.exception("Failed to record user logout")
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     response.delete_cookie(cookie_name, path="/")
     return {"authenticated": False, "role": None}

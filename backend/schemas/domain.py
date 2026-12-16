@@ -692,6 +692,9 @@ class UserAppSettingsInput(BaseModel):
     arrivalTriggerSmsNumbers: List[str] = Field(default_factory=list, max_length=50)
     arrivalTriggerSmsKeywords: List[str] = Field(default_factory=list, max_length=50)
     newBookingChimeCount: int = Field(default=2, ge=1, le=10)
+    notifyOnlyDuringScheduledHours: Optional[bool] = None
+    audioNotifyBeforeShiftMinutes: Optional[int] = Field(default=None, ge=0, le=240)
+    muteAudioDuringActiveBooking: Optional[bool] = None
     voiceCallEnabled: bool = True
     arrivalChatEnabled: Optional[bool] = None
     allowCallBeforeCheckin: bool = False

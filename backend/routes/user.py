@@ -7,8 +7,9 @@ import logging
 from typing import List, Optional
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -116,10 +117,19 @@ def _require_admin_role(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Admin access required.")
 
 
+class TriggerUserAlarmInput(BaseModel):
+    message: Optional[str] = Field(default=None, max_length=240)
+
+
 @router.post("/api/admin/user-alarm/trigger")
-def trigger_user_phone_alarm(request: Request):
+def trigger_user_phone_alarm(
+    request: Request,
+    payload: Optional[TriggerUserAlarmInput] = Body(default=None),
+):
     """Admin-only remote trigger to sound a continuous loud alarm on the User App phone."""
     _require_admin_role(request)
+    custom_msg = (payload.message or "").strip() if payload else ""
+    body_line = custom_msg or "Admin needs your attention right now."
     alert_id = f"admin_alarm:{uuid.uuid4().hex[:12]}"
     event_id = publish_user_event(
         event_type="admin_manual_alarm",
@@ -129,8 +139,9 @@ def trigger_user_phone_alarm(request: Request):
             "behavior": "continuous_until_ack",
             "burstCount": 0,
             "forceMaxAlarmVolume": True,
-            "title": "Admin Alarm Triggered",
-            "bodyLines": ["Remote alarm triggered from Admin Desktop."],
+            "title": "Admin Alarm",
+            "bodyLines": [body_line],
+            "message": body_line,
             "deepLinkPath": "/arrivals",
             "allowAck": True,
         },
@@ -142,6 +153,7 @@ def trigger_user_phone_alarm(request: Request):
         "ok": True,
         "action": "triggered",
         "alertId": alert_id,
+        "message": body_line,
         "activeUserConnections": get_user_connection_count(),
     }
 
@@ -240,6 +252,7 @@ def silence_user_phone_alarm(
 
 __all__ = [
     "router",
+    "TriggerUserAlarmInput",
     "get_user_app_config",
     "get_user_events_stream",
     "get_user_voice_trigger_settings",

@@ -356,6 +356,9 @@ export default function SettingsView() {
   const [voiceCallEnabled, setVoiceCallEnabled] = useState(true);
   const [arrivalChatEnabled, setArrivalChatEnabled] = useState(true);
   const [newBookingChimeCount, setNewBookingChimeCount] = useState(2);
+  const [notifyOnlyDuringScheduledHours, setNotifyOnlyDuringScheduledHours] = useState(true);
+  const [audioNotifyBeforeShiftMinutes, setAudioNotifyBeforeShiftMinutes] = useState(30);
+  const [muteAudioDuringActiveBooking, setMuteAudioDuringActiveBooking] = useState(true);
   const [arrivalTriggerSmsNumbersText, setArrivalTriggerSmsNumbersText] = useState('');
   const [arrivalTriggerSmsKeywordsText, setArrivalTriggerSmsKeywordsText] = useState('');
   const [webrtcStunUrlsText, setWebrtcStunUrlsText] = useState('stun:stun.l.google.com:19302\nstun:stun.cloudflare.com:3478');
@@ -687,6 +690,9 @@ export default function SettingsView() {
       setVoiceCallEnabled(emp.voiceCallEnabled !== false);
       setArrivalChatEnabled(emp.arrivalChatEnabled !== false);
       setNewBookingChimeCount(Number(emp.newBookingChimeCount ?? 2));
+      setNotifyOnlyDuringScheduledHours(emp.notifyOnlyDuringScheduledHours !== false);
+      setAudioNotifyBeforeShiftMinutes(Number(emp.audioNotifyBeforeShiftMinutes ?? 30));
+      setMuteAudioDuringActiveBooking(emp.muteAudioDuringActiveBooking !== false);
       setArrivalTriggerSmsNumbersText((emp.arrivalTriggerSmsNumbers || []).join('\n'));
       setArrivalTriggerSmsKeywordsText((emp.arrivalTriggerSmsKeywords || []).join('\n'));
       setWebrtcStunUrlsText((emp.webrtcStunUrls || []).join('\n'));
@@ -2154,6 +2160,15 @@ export default function SettingsView() {
         voiceCallEnabled,
         arrivalChatEnabled,
         newBookingChimeCount: Math.max(0, Math.min(10, Number(newBookingChimeCount) ?? 2)),
+        notifyOnlyDuringScheduledHours,
+        audioNotifyBeforeShiftMinutes: Math.max(
+          0,
+          Math.min(
+            240,
+            Number.isFinite(Number(audioNotifyBeforeShiftMinutes)) ? Number(audioNotifyBeforeShiftMinutes) : 30,
+          ),
+        ),
+        muteAudioDuringActiveBooking,
         arrivalTriggerSmsNumbers: parseListLines(arrivalTriggerSmsNumbersText),
         arrivalTriggerSmsKeywords: parseListLines(arrivalTriggerSmsKeywordsText),
         webrtcStunUrls: parseListLines(webrtcStunUrlsText),
@@ -2185,6 +2200,9 @@ export default function SettingsView() {
       setHasUserPassword(Boolean(saved.hasUserPassword));
       setArrivalWindowBeforeMinutes(Number(saved.arrivalWindowBeforeMinutes ?? 30));
       setArrivalWindowAfterMinutes(Number(saved.arrivalWindowAfterMinutes ?? 30));
+      setNotifyOnlyDuringScheduledHours(saved.notifyOnlyDuringScheduledHours !== false);
+      setAudioNotifyBeforeShiftMinutes(Number(saved.audioNotifyBeforeShiftMinutes ?? 30));
+      setMuteAudioDuringActiveBooking(saved.muteAudioDuringActiveBooking !== false);
       setWebrtcTurnCredential('');
       setHasTurnCredential(Boolean(saved.hasTurnCredential ?? saved.hasWebrtcTurnPassword));
       setArrivalAddress(saved.arrivalAddress || '');
@@ -4943,18 +4961,32 @@ export default function SettingsView() {
               {userLoginHistory.length > 0 && (
                 <details className="text-[11px] text-slate-600">
                   <summary className="cursor-pointer select-none font-semibold text-slate-700 hover:text-slate-900">
-                    Recent logins ({Math.min(userLoginHistory.length, 10)})
+                    Recent session activity ({Math.min(userLoginHistory.length, 50)})
                   </summary>
-                  <ul className="mt-1.5 pl-3 border-l-2 border-slate-200 flex flex-col gap-1">
-                    {userLoginHistory.slice(0, 10).map((entry, idx) => (
-                      <li key={`${entry.at}-${idx}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                        <span className="font-medium text-slate-700">{formatLoginTimestamp(entry.at)}</span>
-                        <span className="text-slate-500">·</span>
-                        <span className="font-mono text-[10px] text-slate-700">{entry.username || 'user'}</span>
-                        <span className="text-slate-500">·</span>
-                        <span className="text-slate-600">{entry.device || 'Unknown device'}</span>
-                      </li>
-                    ))}
+                  <ul className="mt-1.5 pl-3 border-l-2 border-slate-200 flex flex-col gap-1 max-h-60 overflow-y-auto">
+                    {userLoginHistory.slice(0, 50).map((entry, idx) => {
+                      const eventType = entry.event || 'login';
+                      const eventBadge =
+                        eventType === 'logout'
+                          ? { label: 'Logged Out', cls: 'bg-rose-100 text-rose-700 border-rose-200' }
+                          : eventType === 'online'
+                            ? { label: 'Online', cls: 'bg-teal-100 text-teal-700 border-teal-200' }
+                            : eventType === 'offline'
+                              ? { label: 'Offline', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                              : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+                      return (
+                        <li key={`${entry.at}-${idx}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                          <span className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold ${eventBadge.cls}`}>
+                            {eventBadge.label}
+                          </span>
+                          <span className="font-medium text-slate-700">{formatLoginTimestamp(entry.at)}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="font-mono text-[10px] text-slate-700">{entry.username || 'user'}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-600">{entry.device || 'Unknown device'}</span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </details>
               )}
@@ -5052,6 +5084,62 @@ export default function SettingsView() {
                   onChange={(e) => setNewBookingChimeCount(Number(e.target.value))}
                   className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
+              </div>
+            </div>
+
+            {/* User Audio Notification Quiet Rules */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3">
+              <div>
+                <h3 className="font-bold text-slate-800 text-xs">User Audio Notification Quiet Rules</h3>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Control when audible User App notifications play. Booking end alarms and manual admin alarms always ring.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="notify-only-during-scheduled-hours-toggle"
+                    checked={notifyOnlyDuringScheduledHours}
+                    onChange={(e) => setNotifyOnlyDuringScheduledHours(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">
+                    Only send audio notifications during scheduled work hours
+                  </span>
+                </label>
+
+                <div className="flex flex-col gap-1 max-w-xs pl-6">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
+                    Start audio notifications before shift (mins)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    data-testid="audio-notify-before-shift-input"
+                    value={audioNotifyBeforeShiftMinutes}
+                    onChange={(e) => setAudioNotifyBeforeShiftMinutes(Number(e.target.value))}
+                    disabled={!notifyOnlyDuringScheduledHours}
+                    className="text-xs border border-slate-300 rounded-lg p-2 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-50"
+                  />
+                  <span className="text-[10px] text-slate-500">
+                    Starts this many minutes before scheduled work begins and stops when shift ends.
+                  </span>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="mute-audio-during-active-booking-toggle"
+                    checked={muteAudioDuringActiveBooking}
+                    onChange={(e) => setMuteAudioDuringActiveBooking(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">
+                    Mute audio notifications while with a client (except booking end alarm)
+                  </span>
+                </label>
               </div>
             </div>
 

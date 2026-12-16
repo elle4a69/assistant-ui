@@ -4200,7 +4200,10 @@ export async function saveMobileMessageConfig(config: MobileMessageConfig): Prom
   return response.json();
 }
 
+export type UserSessionEventType = 'login' | 'logout' | 'online' | 'offline';
+
 export interface UserLoginHistoryItem {
+  event?: UserSessionEventType;
   at: string;
   username: string;
   device: string;
@@ -4217,6 +4220,9 @@ export interface UserAppSettings {
   arrivalTriggerSmsNumbers: string[];
   arrivalTriggerSmsKeywords: string[];
   newBookingChimeCount: number;
+  notifyOnlyDuringScheduledHours?: boolean;
+  audioNotifyBeforeShiftMinutes?: number;
+  muteAudioDuringActiveBooking?: boolean;
   voiceCallEnabled: boolean;
   arrivalChatEnabled?: boolean;
   allowCallBeforeCheckin: boolean;
@@ -4251,6 +4257,7 @@ export interface UserAppSettings {
   activeUserConnections: number;
   lastUserLoginAt: string | null;
   lastUserLoginDevice: string | null;
+  lastUserLogoutAt?: string | null;
   userLoginHistory: UserLoginHistoryItem[];
   configVersion?: number;
 }
@@ -4300,6 +4307,9 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
     arrivalTriggerSmsNumbers: Array.isArray(raw.arrivalTriggerSmsNumbers) ? raw.arrivalTriggerSmsNumbers : [],
     arrivalTriggerSmsKeywords: Array.isArray(raw.arrivalTriggerSmsKeywords) ? raw.arrivalTriggerSmsKeywords : [],
     newBookingChimeCount: Number(raw.newBookingChimeCount ?? 2),
+    notifyOnlyDuringScheduledHours: raw.notifyOnlyDuringScheduledHours !== false,
+    audioNotifyBeforeShiftMinutes: Number(raw.audioNotifyBeforeShiftMinutes ?? 30),
+    muteAudioDuringActiveBooking: raw.muteAudioDuringActiveBooking !== false,
     voiceCallEnabled: raw.voiceCallEnabled !== false,
     arrivalChatEnabled: raw.arrivalChatEnabled !== false,
     allowCallBeforeCheckin: raw.allowCallBeforeCheckin === true,
@@ -4333,15 +4343,24 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
     activeUserConnections: Number(raw.activeUserConnections ?? 0),
     lastUserLoginAt: raw.lastUserLoginAt ? String(raw.lastUserLoginAt) : null,
     lastUserLoginDevice: raw.lastUserLoginDevice ? String(raw.lastUserLoginDevice) : null,
+    lastUserLogoutAt: raw.lastUserLogoutAt ? String(raw.lastUserLogoutAt) : null,
     userLoginHistory: Array.isArray(raw.userLoginHistory)
       ? raw.userLoginHistory
           .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && item.at))
-          .slice(0, 10)
-          .map((item) => ({
-            at: String(item.at),
-            username: String(item.username || ''),
-            device: String(item.device || 'Unknown device'),
-          }))
+          .slice(0, 50)
+          .map((item) => {
+            const rawEvent = typeof item.event === 'string' ? item.event.trim().toLowerCase() : 'login';
+            const event: UserSessionEventType =
+              rawEvent === 'login' || rawEvent === 'logout' || rawEvent === 'online' || rawEvent === 'offline'
+                ? rawEvent
+                : 'login';
+            return {
+              event,
+              at: String(item.at),
+              username: String(item.username || ''),
+              device: String(item.device || 'Unknown device'),
+            };
+          })
       : [],
     configVersion: Number(raw.configVersion ?? 1),
   };
@@ -5512,6 +5531,7 @@ export interface UserPhoneAlarmTriggerResponse {
   ok: boolean;
   action: 'triggered';
   alertId: string;
+  message?: string;
   activeUserConnections: number;
 }
 
@@ -5522,10 +5542,13 @@ export interface UserPhoneAlarmSilenceResponse {
   activeUserConnections: number;
 }
 
-export async function triggerUserPhoneAlarm(): Promise<UserPhoneAlarmTriggerResponse> {
+export async function triggerUserPhoneAlarm(message?: string): Promise<UserPhoneAlarmTriggerResponse> {
+  const trimmed = message?.trim() || undefined;
   const response = await apiFetch(`${API_BASE}/api/admin/user-alarm/trigger`, {
     method: 'POST',
     credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: trimmed }),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);

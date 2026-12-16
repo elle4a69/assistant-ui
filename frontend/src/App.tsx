@@ -20,6 +20,7 @@ import {
   DEFAULT_VOICE_TRIGGER_PHRASE,
   getAdminAuthStatus,
   getAppointmentAssistantThread,
+  getUserAppSettings,
   getVoiceTriggerSettings,
   listArrivalSessions,
   listBookings,
@@ -35,6 +36,8 @@ import {
   type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
+  type UserAppSettings,
+  type UserSessionEventType,
   type VoiceTriggerSettings,
 } from './api'
 import {
@@ -75,6 +78,7 @@ import {
   ShieldAlert,
   Sparkles,
   Mic,
+  RefreshCw,
   X,
   ReceiptText,
 } from 'lucide-react'
@@ -172,6 +176,18 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [userAlarmBusy, setUserAlarmBusy] = useState<'trigger' | 'silence' | null>(null);
   const [userAlarmStatus, setUserAlarmStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const userAlarmStatusTimerRef = useRef<number | null>(null);
+  const [userAlarmModalOpen, setUserAlarmModalOpen] = useState(false);
+  const [userAlarmMessage, setUserAlarmMessage] = useState('');
+  const [userAlarmModalError, setUserAlarmModalError] = useState<string | null>(null);
+  const [userAdminAlarmMessage, setUserAdminAlarmMessage] = useState<string | null>(null);
+  const [adminUserStatus, setAdminUserStatus] = useState<Pick<
+    UserAppSettings,
+    'userOnline' | 'activeUserConnections' | 'lastUserLoginAt' | 'lastUserLoginDevice' | 'lastUserLogoutAt' | 'userLoginHistory'
+  > | null>(null);
+  const [adminUserStatusRefreshing, setAdminUserStatusRefreshing] = useState(false);
+  const [adminUserStatusError, setAdminUserStatusError] = useState<string | null>(null);
+  const [adminUserLogOpen, setAdminUserLogOpen] = useState(false);
+  const adminUserLogRef = useRef<HTMLDivElement | null>(null);
   const [bookingEndWarnings, setBookingEndWarnings] = useState<ArrivalSession[]>([]);
   const [acknowledgingBookingEndWarning, setAcknowledgingBookingEndWarning] = useState(false);
   const [bookingEndWarningError, setBookingEndWarningError] = useState<string | null>(null);
@@ -202,6 +218,129 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     };
   }, []);
 
+  const refreshAdminUserStatus = async () => {
+    if (isUser || isStandaloneBooking || isStandaloneArrival) return;
+    setAdminUserStatusRefreshing(true);
+    try {
+      const data = await getUserAppSettings();
+      setAdminUserStatus({
+        userOnline: data.userOnline,
+        activeUserConnections: data.activeUserConnections,
+        lastUserLoginAt: data.lastUserLoginAt,
+        lastUserLoginDevice: data.lastUserLoginDevice,
+        lastUserLogoutAt: data.lastUserLogoutAt ?? null,
+        userLoginHistory: data.userLoginHistory,
+      });
+      setAdminUserStatusError(null);
+    } catch (err) {
+      console.error('Failed to load user online status:', err);
+      setAdminUserStatusError(err instanceof Error ? err.message : 'Failed to load user status');
+    } finally {
+      setAdminUserStatusRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isUser || isStandaloneBooking || isStandaloneArrival) return;
+    let active = true;
+    const poll = async () => {
+      if (!active) return;
+      try {
+        const data = await getUserAppSettings();
+        if (!active) return;
+        setAdminUserStatus({
+          userOnline: data.userOnline,
+          activeUserConnections: data.activeUserConnections,
+          lastUserLoginAt: data.lastUserLoginAt,
+          lastUserLoginDevice: data.lastUserLoginDevice,
+          lastUserLogoutAt: data.lastUserLogoutAt ?? null,
+          userLoginHistory: data.userLoginHistory,
+        });
+        setAdminUserStatusError(null);
+      } catch (err) {
+        if (!active) return;
+        console.error('Failed to poll user online status:', err);
+        setAdminUserStatusError(err instanceof Error ? err.message : 'Failed to load user status');
+      }
+    };
+    void poll();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void poll();
+      }
+    }, 15000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isUser, isStandaloneBooking, isStandaloneArrival]);
+
+  useEffect(() => {
+    if (!adminUserLogOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (adminUserLogRef.current && !adminUserLogRef.current.contains(event.target as Node)) {
+        setAdminUserLogOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAdminUserLogOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [adminUserLogOpen]);
+
+  const formatHobartSessionTime = (iso: string): string => {
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return iso;
+    return parsed.toLocaleString('en-AU', {
+      timeZone: 'Australia/Hobart',
+      day: '2-digit',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+  };
+
+  const sessionEventPill = (eventType?: UserSessionEventType) => {
+    if (eventType === 'logout') {
+      return {
+        label: 'Logged Out',
+        cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+      };
+    }
+    if (eventType === 'online') {
+      return {
+        label: 'Online',
+        cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+      };
+    }
+    if (eventType === 'offline') {
+      return {
+        label: 'Offline',
+        cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+      };
+    }
+    return {
+      label: 'Logged In',
+      cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    };
+  };
+
   const showUserAlarmFeedback = (tone: 'success' | 'error', message: string) => {
     if (userAlarmStatusTimerRef.current !== null) {
       window.clearTimeout(userAlarmStatusTimerRef.current);
@@ -216,19 +355,33 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     }
   };
 
-  const handleTriggerUserPhoneAlarm = async () => {
+  const openUserAlarmModal = () => {
+    if (userAlarmBusy) return;
+    setUserAlarmModalError(null);
+    setUserAlarmModalOpen(true);
+  };
+
+  const closeUserAlarmModal = () => {
+    if (userAlarmBusy === 'trigger') return;
+    setUserAlarmModalOpen(false);
+    setUserAlarmModalError(null);
+  };
+
+  const handleTriggerUserPhoneAlarm = async (customMessage?: string) => {
     if (userAlarmBusy) return;
     setUserAlarmBusy('trigger');
     setUserAlarmStatus(null);
+    setUserAlarmModalError(null);
     try {
-      const result = await triggerUserPhoneAlarm();
+      const result = await triggerUserPhoneAlarm(customMessage);
       const offlineNote = result.activeUserConnections === 0 ? ' (phone offline)' : '';
+      setUserAlarmModalOpen(false);
+      setUserAlarmMessage('');
       showUserAlarmFeedback('success', `Alarm ON sent${offlineNote}`);
     } catch (err) {
-      showUserAlarmFeedback(
-        'error',
-        err instanceof Error ? err.message : 'Failed to turn on user phone alarm.',
-      );
+      const errMsg = err instanceof Error ? err.message : 'Failed to turn on user phone alarm.';
+      setUserAlarmModalError(errMsg);
+      showUserAlarmFeedback('error', errMsg);
     } finally {
       setUserAlarmBusy(null);
     }
@@ -470,15 +623,28 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
     const handleNativeSse = (event: Event) => {
       if (!active) return;
-      const detail = (event as CustomEvent<{ type?: string } | undefined>)?.detail;
+      const detail = (event as CustomEvent<{
+        type?: string;
+        message?: string;
+        bodyLines?: string[];
+        payload?: { message?: string; bodyLines?: string[] };
+      } | undefined>)?.detail;
       if (detail?.type === 'admin_manual_alarm') {
         startManualWakeupAlarm();
+        const alarmMsg =
+          detail?.message ||
+          detail?.bodyLines?.[0] ||
+          detail?.payload?.message ||
+          detail?.payload?.bodyLines?.[0] ||
+          'Admin needs your attention right now.';
+        setUserAdminAlarmMessage(alarmMsg);
         return;
       }
       if (detail?.type === 'alert_silenced') {
         stopIncomingAlarm();
         stopManualWakeupAlarm();
         stopBookingEndRingtone();
+        setUserAdminAlarmMessage(null);
         setCustomerArrivalAlerts([]);
         setBookingEndWarnings([]);
         void pollOnce();
@@ -1032,6 +1198,120 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
           <div className="flex items-center gap-2 shrink-0">
             {!isUser && (
               <div className="flex items-center gap-1.5">
+                <div className="relative" ref={adminUserLogRef}>
+                  <button
+                    type="button"
+                    data-testid="admin-user-status-light"
+                    aria-expanded={adminUserLogOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => {
+                      setAdminUserLogOpen((prev) => {
+                        const next = !prev;
+                        if (next) void refreshAdminUserStatus();
+                        return next;
+                      });
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-2 text-[11px] font-bold text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    title={
+                      adminUserStatus?.userOnline
+                        ? `User Online (${adminUserStatus.activeUserConnections} active) — click for login/logout log`
+                        : 'User Offline — click for login/logout log'
+                    }
+                  >
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                        adminUserStatus?.userOnline === true
+                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                          : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'
+                      }`}
+                    />
+                    <span>User</span>
+                  </button>
+                  {adminUserLogOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="User online status and session log"
+                      data-testid="admin-user-session-log-popover"
+                      className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl z-50 overflow-hidden"
+                    >
+                      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-800 bg-slate-950/70">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                              adminUserStatus?.userOnline === true
+                                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                                : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'
+                            }`}
+                          />
+                          <span
+                            className={`text-xs font-bold truncate ${
+                              adminUserStatus?.userOnline === true ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {adminUserStatus?.userOnline === true
+                              ? `User Online (${adminUserStatus.activeUserConnections} active)`
+                              : 'User Offline'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshAdminUserStatus()}
+                          disabled={adminUserStatusRefreshing}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${adminUserStatusRefreshing ? 'animate-spin' : ''}`} />
+                          Refresh
+                        </button>
+                      </div>
+                      {adminUserStatusError && (
+                        <div className="px-3.5 py-2 text-[11px] text-rose-300 bg-rose-950/60 border-b border-rose-800/60">
+                          {adminUserStatusError}
+                        </div>
+                      )}
+                      <div className="px-3.5 py-2 border-b border-slate-800/80 text-[11px] text-slate-400 flex flex-col gap-0.5">
+                        <div>
+                          <span className="font-semibold text-slate-300">Last login:</span>{' '}
+                          {adminUserStatus?.lastUserLoginAt
+                            ? `${formatHobartSessionTime(adminUserStatus.lastUserLoginAt)}${adminUserStatus.lastUserLoginDevice ? ` · ${adminUserStatus.lastUserLoginDevice}` : ''}`
+                            : 'Never'}
+                        </div>
+                        {adminUserStatus?.lastUserLogoutAt && (
+                          <div>
+                            <span className="font-semibold text-slate-300">Last logout:</span>{' '}
+                            {formatHobartSessionTime(adminUserStatus.lastUserLogoutAt)}
+                          </div>
+                        )}
+                      </div>
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/80">
+                        {!adminUserStatus || adminUserStatus.userLoginHistory.length === 0 ? (
+                          <div className="px-3.5 py-6 text-center text-xs text-slate-400">
+                            No user login/logout activity recorded yet.
+                          </div>
+                        ) : (
+                          adminUserStatus.userLoginHistory.map((entry, idx) => {
+                            const pill = sessionEventPill(entry.event);
+                            return (
+                              <div key={`${entry.at}-${entry.event || 'login'}-${idx}`} className="px-3.5 py-2 flex flex-col gap-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold ${pill.cls}`}>
+                                    {pill.label}
+                                  </span>
+                                  <span className="text-[11px] text-slate-300 font-medium tabular-nums">
+                                    {formatHobartSessionTime(entry.at)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                  <span className="font-mono text-slate-300 truncate">{entry.username || 'user'}</span>
+                                  <span className="truncate">{entry.device || 'Unknown device'}</span>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {userAlarmStatus && (
                   <span
                     role={userAlarmStatus.tone === 'error' ? 'alert' : 'status'}
@@ -1050,7 +1330,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                   type="button"
                   data-testid="admin-user-alarm-on-button"
                   disabled={userAlarmBusy !== null}
-                  onClick={() => void handleTriggerUserPhoneAlarm()}
+                  onClick={openUserAlarmModal}
                   className="flex items-center gap-1.5 rounded-lg border border-amber-500/80 bg-amber-950/70 px-2.5 py-2 text-[11px] font-bold text-amber-200 hover:bg-amber-900/90 hover:text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   title="Remotely sound continuous alarm on the User App phone"
                 >
@@ -1618,6 +1898,134 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 className="rounded-xl bg-rose-600 px-4 py-3 text-sm font-black text-white hover:bg-rose-700 disabled:opacity-60"
               >
                 {acknowledgingBookingEndWarning ? 'Saving...' : 'OK'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!isUser && userAlarmModalOpen && (
+        <div
+          data-testid="admin-user-alarm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-user-alarm-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeUserAlarmModal();
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleTriggerUserPhoneAlarm(userAlarmMessage);
+            }}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-rose-500/50 bg-slate-900 text-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 bg-rose-950/70 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <BellRing className="h-5 w-5 text-rose-400" />
+                <h2 id="admin-user-alarm-modal-title" className="text-base font-black tracking-tight text-white">
+                  Sound User Phone Alarm
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeUserAlarmModal}
+                disabled={userAlarmBusy === 'trigger'}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 px-5 py-4">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-bold text-slate-300">
+                  Alert message shown on the phone pop-up (optional)
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="admin-user-alarm-message-input"
+                  value={userAlarmMessage}
+                  onChange={(e) => setUserAlarmMessage(e.target.value)}
+                  maxLength={240}
+                  placeholder="Optional message (e.g., Check your phone — client is outside!)"
+                  disabled={userAlarmBusy === 'trigger'}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/40 disabled:opacity-60"
+                />
+              </label>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>Press Enter to sound alarm immediately.</span>
+                <span>{userAlarmMessage.length}/240</span>
+              </div>
+              {userAlarmModalError && (
+                <p
+                  role="alert"
+                  data-testid="admin-user-alarm-modal-error"
+                  className="rounded-lg border border-rose-500/60 bg-rose-950/80 px-3 py-2 text-xs font-bold text-rose-200"
+                >
+                  {userAlarmModalError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 bg-slate-950/60 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={closeUserAlarmModal}
+                disabled={userAlarmBusy === 'trigger'}
+                className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="admin-user-alarm-confirm-button"
+                disabled={userAlarmBusy !== null}
+                className="flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow-lg shadow-rose-950/60 hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+              >
+                <BellRing className="h-4 w-4" />
+                {userAlarmBusy === 'trigger' ? 'Sounding Alarm…' : 'Sound Alarm Now'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isUser && userAdminAlarmMessage !== null && (
+        <div
+          data-testid="user-admin-alarm-modal"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-rose-950/90 p-5 backdrop-blur-sm"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="user-admin-alarm-title"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-3xl border-4 border-rose-400 bg-rose-900 text-center text-white shadow-2xl">
+            <div className="bg-rose-600 px-6 py-7">
+              <BellRing className="mx-auto h-14 w-14 animate-bounce text-white" />
+              <h2 id="user-admin-alarm-title" className="mt-3 text-3xl font-black uppercase tracking-tight">
+                Admin Alarm
+              </h2>
+            </div>
+            <div className="px-6 py-7">
+              <p className="text-xl font-black leading-snug text-white break-words">
+                {userAdminAlarmMessage}
+              </p>
+            </div>
+            <div className="px-6 pb-7">
+              <button
+                type="button"
+                data-testid="user-admin-alarm-dismiss-button"
+                onClick={() => {
+                  stopManualWakeupAlarm();
+                  setUserAdminAlarmMessage(null);
+                }}
+                className="w-full rounded-2xl bg-white px-6 py-4 text-base font-black uppercase tracking-wide text-rose-700 shadow-lg hover:bg-rose-50 cursor-pointer"
+              >
+                Silence / Dismiss
               </button>
             </div>
           </div>

@@ -34,6 +34,7 @@ try:
         DATA_DIR,
         USER_APP_CONFIG_PATH,
     )
+    from backend.core.constants import DAY_NAMES
     from backend.core.database import db_session
     from backend.core.state import (
         USER_EVENT_WAKEUP,
@@ -61,6 +62,7 @@ except ImportError:
         DATA_DIR,
         USER_APP_CONFIG_PATH,
     )
+    from core.constants import DAY_NAMES
     from core.database import db_session
     from core.state import (
         USER_EVENT_WAKEUP,
@@ -79,10 +81,32 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 USER_EVENT_RETENTION_DAYS = 7
+USER_SESSION_HISTORY_LIMIT = 50
+VALID_USER_SESSION_EVENTS = frozenset({"login", "logout", "online", "offline"})
 SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
 CALL_RING_TIMEOUT_SECONDS = 60
 BOOKING_END_ALARM_GRACE_MINUTES = 15
+
+AUDIBLE_USER_ALERT_EVENT_TYPES = frozenset({
+    "new_booking",
+    "booking_rescheduled",
+    "customer_arrival",
+    "customer_arrival_deferred",
+    "arrival_message",
+    "appointment_assistant_alert",
+    "incoming_call",
+})
+
+EXEMPT_USER_ALERT_EVENT_TYPES = frozenset({
+    "booking_end_warning",
+    "admin_manual_alarm",
+    "alert_silenced",
+    "config_updated",
+    "calendar_refresh",
+    "call_ended",
+    "call_updated",
+})
 
 ANDROID_MANIFEST_POSITIVE_TTL_SECONDS = 300.0
 ANDROID_MANIFEST_NEGATIVE_TTL_SECONDS = 60.0
@@ -266,6 +290,9 @@ def _default_user_config() -> Dict[str, Any]:
         "arrivalTriggerSmsNumbers": [],
         "arrivalTriggerSmsKeywords": [],
         "newBookingChimeCount": 2,
+        "notifyOnlyDuringScheduledHours": True,
+        "audioNotifyBeforeShiftMinutes": 30,
+        "muteAudioDuringActiveBooking": True,
         "voiceCallEnabled": True,
         "arrivalChatEnabled": True,
         "allowCallBeforeCheckin": False,
@@ -294,6 +321,7 @@ def _default_user_config() -> Dict[str, Any]:
         "appointmentEscalateOnConflict": True,
         "lastUserLoginAt": None,
         "lastUserLoginDevice": None,
+        "lastUserLogoutAt": None,
         "userLoginHistory": [],
         "configVersion": 1,
     }
@@ -418,6 +446,25 @@ def load_user_app_config() -> Dict[str, Any]:
     cfg["arrivalTriggerSmsNumbers"] = _clean_string_list(cfg.get("arrivalTriggerSmsNumbers"))
     cfg["arrivalTriggerSmsKeywords"] = _clean_string_list(cfg.get("arrivalTriggerSmsKeywords"))
     cfg["newBookingChimeCount"] = max(1, min(10, int(cfg.get("newBookingChimeCount", 2))))
+    cfg["notifyOnlyDuringScheduledHours"] = bool(
+        True
+        if cfg.get("notifyOnlyDuringScheduledHours") is None
+        else cfg.get("notifyOnlyDuringScheduledHours")
+    )
+    cfg["audioNotifyBeforeShiftMinutes"] = max(
+        0,
+        min(
+            240,
+            int(cfg["audioNotifyBeforeShiftMinutes"])
+            if cfg.get("audioNotifyBeforeShiftMinutes") is not None
+            else 30,
+        ),
+    )
+    cfg["muteAudioDuringActiveBooking"] = bool(
+        True
+        if cfg.get("muteAudioDuringActiveBooking") is None
+        else cfg.get("muteAudioDuringActiveBooking")
+    )
     cfg["voiceCallEnabled"] = bool(cfg.get("voiceCallEnabled", True))
     cfg["arrivalChatEnabled"] = bool(cfg.get("arrivalChatEnabled", True))
     cfg["allowCallBeforeCheckin"] = False
@@ -492,6 +539,8 @@ def load_user_app_config() -> Dict[str, Any]:
     cfg["lastUserLoginAt"] = str(raw_last_at).strip()[:100] if raw_last_at else None
     raw_last_dev = cfg.get("lastUserLoginDevice")
     cfg["lastUserLoginDevice"] = str(raw_last_dev).strip()[:120] if raw_last_dev else None
+    raw_last_logout_at = cfg.get("lastUserLogoutAt")
+    cfg["lastUserLogoutAt"] = str(raw_last_logout_at).strip()[:100] if raw_last_logout_at else None
     raw_history = cfg.get("userLoginHistory")
     normalized_history: List[Dict[str, str]] = []
     if isinstance(raw_history, list):
@@ -501,12 +550,15 @@ def load_user_app_config() -> Dict[str, Any]:
             at_val = str(entry.get("at") or "").strip()[:100]
             if not at_val:
                 continue
+            raw_event = str(entry.get("event") or "login").strip().lower()
+            event_val = raw_event if raw_event in VALID_USER_SESSION_EVENTS else "login"
             normalized_history.append({
+                "event": event_val,
                 "at": at_val,
                 "username": str(entry.get("username") or "").strip()[:100],
                 "device": str(entry.get("device") or "Unknown device").strip()[:120] or "Unknown device",
             })
-            if len(normalized_history) >= 10:
+            if len(normalized_history) >= USER_SESSION_HISTORY_LIMIT:
                 break
     cfg["userLoginHistory"] = normalized_history
     cfg["configVersion"] = max(1, int(cfg.get("configVersion") or 1))
@@ -554,22 +606,30 @@ def _summarize_user_agent(user_agent: Optional[str]) -> str:
     return raw[:120]
 
 
-def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[str, Any]:
-    """Record a User App login timestamp, device summary, and capped history entry."""
+def record_user_session_event(event: str, username: str, device: str) -> Dict[str, Any]:
+    """Record a User App session lifecycle event (login/logout/online/offline) in capped history."""
+    clean_event = str(event or "").strip().lower()
+    if clean_event not in VALID_USER_SESSION_EVENTS:
+        raise ValueError(f"Unsupported user session event: {event!r}")
     now_iso = datetime.now(ZoneInfo("Australia/Hobart")).isoformat()
-    device = _summarize_user_agent(user_agent)
-    entry: Dict[str, Any] = {
-        "at": now_iso,
-        "username": str(username),
-        "device": device,
-    }
+    clean_device = str(device or "").strip()[:120] or "Unknown device"
     with _user_config_lock:
         current = load_user_app_config()
+        clean_username = str(username or current.get("userUsername") or "user").strip()[:100] or "user"
+        entry: Dict[str, Any] = {
+            "event": clean_event,
+            "at": now_iso,
+            "username": clean_username,
+            "device": clean_device,
+        }
         history = [dict(item) for item in (current.get("userLoginHistory") or []) if isinstance(item, dict)]
-        history = [entry, *history][:10]
+        history = [entry, *history][:USER_SESSION_HISTORY_LIMIT]
         saved_payload = dict(current)
-        saved_payload["lastUserLoginAt"] = now_iso
-        saved_payload["lastUserLoginDevice"] = device
+        if clean_event == "login":
+            saved_payload["lastUserLoginAt"] = now_iso
+            saved_payload["lastUserLoginDevice"] = clean_device
+        elif clean_event == "logout":
+            saved_payload["lastUserLogoutAt"] = now_iso
         saved_payload["userLoginHistory"] = history
 
         path = _resolve_user_config_path()
@@ -579,8 +639,18 @@ def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[s
             json.dump(saved_payload, handle, indent=2)
         os.replace(tmp_path, path)
 
-    logger.info("User login recorded: username=%s device=%s", username, device)
+    logger.info("User session event recorded: event=%s username=%s device=%s", clean_event, clean_username, clean_device)
     return dict(entry)
+
+
+def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[str, Any]:
+    """Record a User App login timestamp, device summary, and capped history entry."""
+    return record_user_session_event("login", username, _summarize_user_agent(user_agent))
+
+
+def record_user_logout(username: Optional[str] = None, user_agent: Optional[str] = None) -> Dict[str, Any]:
+    """Record a User App logout timestamp, device summary, and capped history entry."""
+    return record_user_session_event("logout", username or "", _summarize_user_agent(user_agent))
 
 
 def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -597,6 +667,9 @@ def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
         "arrivalTriggerSmsNumbers": list(resolved["arrivalTriggerSmsNumbers"]),
         "arrivalTriggerSmsKeywords": list(resolved["arrivalTriggerSmsKeywords"]),
         "newBookingChimeCount": resolved["newBookingChimeCount"],
+        "notifyOnlyDuringScheduledHours": bool(resolved["notifyOnlyDuringScheduledHours"]),
+        "audioNotifyBeforeShiftMinutes": resolved["audioNotifyBeforeShiftMinutes"],
+        "muteAudioDuringActiveBooking": bool(resolved["muteAudioDuringActiveBooking"]),
         "voiceCallEnabled": bool(resolved["voiceCallEnabled"]),
         "arrivalChatEnabled": bool(resolved["arrivalChatEnabled"]),
         "allowCallBeforeCheckin": False,
@@ -627,6 +700,7 @@ def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str,
         "activeUserConnections": active_count,
         "lastUserLoginAt": resolved.get("lastUserLoginAt"),
         "lastUserLoginDevice": resolved.get("lastUserLoginDevice"),
+        "lastUserLogoutAt": resolved.get("lastUserLogoutAt"),
         "userLoginHistory": [dict(item) for item in (resolved.get("userLoginHistory") or [])],
         "configVersion": resolved["configVersion"],
     }
@@ -753,6 +827,21 @@ def save_user_app_config(
             "arrivalTriggerSmsNumbers": _clean_string_list(updates.get("arrivalTriggerSmsNumbers", current["arrivalTriggerSmsNumbers"])),
             "arrivalTriggerSmsKeywords": _clean_string_list(updates.get("arrivalTriggerSmsKeywords", current["arrivalTriggerSmsKeywords"])),
             "newBookingChimeCount": max(1, min(10, int(updates.get("newBookingChimeCount", current["newBookingChimeCount"])))),
+            "notifyOnlyDuringScheduledHours": (
+                current["notifyOnlyDuringScheduledHours"]
+                if updates.get("notifyOnlyDuringScheduledHours") is None
+                else bool(updates.get("notifyOnlyDuringScheduledHours"))
+            ),
+            "audioNotifyBeforeShiftMinutes": (
+                current["audioNotifyBeforeShiftMinutes"]
+                if updates.get("audioNotifyBeforeShiftMinutes") is None
+                else max(0, min(240, int(updates.get("audioNotifyBeforeShiftMinutes"))))
+            ),
+            "muteAudioDuringActiveBooking": (
+                current["muteAudioDuringActiveBooking"]
+                if updates.get("muteAudioDuringActiveBooking") is None
+                else bool(updates.get("muteAudioDuringActiveBooking"))
+            ),
             "voiceCallEnabled": bool(updates.get("voiceCallEnabled", current["voiceCallEnabled"])),
             "arrivalChatEnabled": bool(
                 current["arrivalChatEnabled"]
@@ -817,6 +906,7 @@ def save_user_app_config(
             ),
             "lastUserLoginAt": current.get("lastUserLoginAt"),
             "lastUserLoginDevice": current.get("lastUserLoginDevice"),
+            "lastUserLogoutAt": current.get("lastUserLogoutAt"),
             "userLoginHistory": [dict(item) for item in (current.get("userLoginHistory") or [])],
             "configVersion": next_version,
         }
@@ -1208,6 +1298,183 @@ def _pulse_user_sse_waiters() -> None:
             pass
 
 
+def _parse_hhmm_minutes(value: Any) -> Optional[int]:
+    """Parse an HH:MM string into minutes since midnight (0..1440)."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hours = int(parts[0])
+        minutes = int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hours <= 24 and 0 <= minutes < 60):
+        return None
+    total = hours * 60 + minutes
+    if total > 1440:
+        return None
+    return total
+
+
+def _extract_scheduled_shift_blocks(day_cfg: Optional[Dict[str, Any]]) -> List[Tuple[int, int]]:
+    """Return sorted coalesced (start_min, end_min) shift blocks for an availability day entry."""
+    if not isinstance(day_cfg, dict) or not bool(day_cfg.get("enabled", False)):
+        return []
+
+    raw_slots = day_cfg.get("slots")
+    if raw_slots is not None:
+        if not isinstance(raw_slots, list) or not raw_slots:
+            return []
+        starts = sorted({
+            mins
+            for slot in raw_slots
+            if (mins := _parse_hhmm_minutes(slot)) is not None and mins < 1440
+        })
+        if not starts:
+            return []
+        blocks: List[Tuple[int, int]] = []
+        for slot_start in starts:
+            slot_end = min(1440, slot_start + 30)
+            if blocks and slot_start <= blocks[-1][1]:
+                blocks[-1] = (blocks[-1][0], max(blocks[-1][1], slot_end))
+            else:
+                blocks.append((slot_start, slot_end))
+        return blocks
+
+    open_min = _parse_hhmm_minutes(day_cfg.get("open"))
+    close_min = _parse_hhmm_minutes(day_cfg.get("close"))
+    if open_min is None or close_min is None or close_min <= open_min:
+        return []
+    return [(open_min, close_min)]
+
+
+def is_within_scheduled_audio_window(
+    now_hobart: datetime,
+    availability_cfg: Dict[str, Any],
+    before_shift_minutes: int = 30,
+) -> bool:
+    """Return True when now_hobart is inside [shift_start - before_shift_minutes, shift_end]."""
+    if not isinstance(availability_cfg, dict):
+        return False
+    weekly_hours = availability_cfg.get("weeklyHours")
+    if not isinstance(weekly_hours, list):
+        return False
+
+    by_day: Dict[str, Dict[str, Any]] = {}
+    for entry in weekly_hours:
+        if isinstance(entry, dict):
+            day_key = str(entry.get("day") or "").strip().lower()
+            if day_key:
+                by_day[day_key] = entry
+
+    lead_mins = max(0, min(240, int(before_shift_minutes)))
+    now_min = now_hobart.hour * 60 + now_hobart.minute + (now_hobart.second / 60.0)
+
+    today_idx = now_hobart.weekday()
+    today_name = DAY_NAMES[today_idx].lower()
+    for start_min, end_min in _extract_scheduled_shift_blocks(by_day.get(today_name)):
+        if (start_min - lead_mins) <= now_min <= end_min:
+            return True
+
+    if lead_mins > 0:
+        tomorrow_idx = (today_idx + 1) % 7
+        tomorrow_name = DAY_NAMES[tomorrow_idx].lower()
+        tomorrow_blocks = _extract_scheduled_shift_blocks(by_day.get(tomorrow_name))
+        if tomorrow_blocks:
+            tomorrow_start = tomorrow_blocks[0][0]
+            if (1440 + tomorrow_start - lead_mins) <= now_min:
+                return True
+
+    return False
+
+
+def _load_availability_config_for_policy() -> Dict[str, Any]:
+    try:
+        from backend.services.booking_service import load_availability_config
+    except ImportError:
+        from services.booking_service import load_availability_config
+    return load_availability_config()
+
+
+def is_user_currently_with_client(db: Session, now_utc: datetime) -> bool:
+    """Return True when the user is in-room with a client or inside an active non-cancelled booking."""
+    try:
+        from backend.services.arrival_service import find_in_room_arrival_session
+    except ImportError:
+        from services.arrival_service import find_in_room_arrival_session
+
+    if now_utc.tzinfo is None:
+        now_aware_utc = now_utc.replace(tzinfo=timezone.utc)
+        now_naive_utc = now_utc
+    else:
+        now_aware_utc = now_utc.astimezone(timezone.utc)
+        now_naive_utc = now_aware_utc.replace(tzinfo=None)
+
+    if find_in_room_arrival_session(db, exclude_session_id=None, now_utc=now_naive_utc) is not None:
+        return True
+
+    now_hobart_naive = now_aware_utc.astimezone(ZoneInfo("Australia/Hobart")).replace(tzinfo=None)
+    active_booking = (
+        db.query(CalendarEvent.id)
+        .filter(
+            CalendarEvent.start_time <= now_hobart_naive,
+            CalendarEvent.end_time > now_hobart_naive,
+            or_(
+                CalendarEvent.status.is_(None),
+                CalendarEvent.status.notin_(["cancelled", "canceled", "no_show"]),
+            ),
+        )
+        .first()
+    )
+    return active_booking is not None
+
+
+def get_user_audio_suppression_reason(
+    event_type: str,
+    *,
+    now_utc: Optional[datetime] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+    db: Optional[Session] = None,
+    availability_cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Return a suppression reason string if an audible user alert must be muted, else None."""
+    if str(event_type) not in AUDIBLE_USER_ALERT_EVENT_TYPES:
+        return None
+
+    resolved_cfg = cfg if cfg is not None else load_user_app_config()
+    eff_now_utc = now_utc if now_utc is not None else datetime.utcnow()
+    if eff_now_utc.tzinfo is None:
+        now_aware_utc = eff_now_utc.replace(tzinfo=timezone.utc)
+        now_naive_utc = eff_now_utc
+    else:
+        now_aware_utc = eff_now_utc.astimezone(timezone.utc)
+        now_naive_utc = now_aware_utc.replace(tzinfo=None)
+
+    if bool(resolved_cfg.get("notifyOnlyDuringScheduledHours", True)):
+        now_hobart = now_aware_utc.astimezone(ZoneInfo("Australia/Hobart"))
+        avail_cfg = availability_cfg if availability_cfg is not None else _load_availability_config_for_policy()
+        before_shift_mins = max(0, min(240, int(resolved_cfg.get("audioNotifyBeforeShiftMinutes", 30))))
+        if not is_within_scheduled_audio_window(
+            now_hobart,
+            avail_cfg,
+            before_shift_minutes=before_shift_mins,
+        ):
+            return "scheduled_off_hours"
+
+    if bool(resolved_cfg.get("muteAudioDuringActiveBooking", True)):
+        if db is not None:
+            if is_user_currently_with_client(db, now_naive_utc):
+                return "active_booking_in_progress"
+        else:
+            with db_session() as local_db:
+                if is_user_currently_with_client(local_db, now_naive_utc):
+                    return "active_booking_in_progress"
+
+    return None
+
+
 def publish_user_event(
     event_type: str,
     payload: Dict[str, Any],
@@ -1215,6 +1482,31 @@ def publish_user_event(
 ) -> Optional[int]:
     """Persist a phone-scrubbed declarative event to user_app_events and wake SSE listeners."""
     now = datetime.utcnow()
+    suppression_reason = get_user_audio_suppression_reason(event_type, now_utc=now)
+    if suppression_reason is not None:
+        logger.info("Suppressing user audio event %s (%s)", event_type, suppression_reason)
+        if event_type in ("new_booking", "booking_rescheduled"):
+            silent_payload: Dict[str, Any] = {
+                "category": "system",
+                "behavior": "none",
+                "burstCount": 0,
+                "forceMaxAlarmVolume": False,
+                "title": "Calendar Updated",
+                "bodyLines": [],
+                "ackEndpoint": None,
+                "deepLinkPath": "/bookings",
+                "suppressedEventType": str(event_type),
+                "suppressionReason": suppression_reason,
+            }
+            if isinstance(payload, dict) and payload.get("bookingId"):
+                silent_payload["bookingId"] = payload["bookingId"]
+            publish_user_event(
+                event_type="calendar_refresh",
+                payload=silent_payload,
+                alert_id=None,
+            )
+        return None
+
     scrubbed_payload = sanitize_user_payload(dict(payload or {}))
     scrubbed_alert_id = redact_phone_numbers(alert_id) if alert_id else None
     serialized = json.dumps(scrubbed_payload, ensure_ascii=False, separators=(",", ":"))
@@ -1301,28 +1593,42 @@ def build_user_active_snapshot() -> Dict[str, Any]:
     prune_old_user_events()
     now_utc = datetime.utcnow()
     call_cutoff = now_utc - timedelta(seconds=CALL_RING_TIMEOUT_SECONDS)
+    cfg = load_user_app_config()
 
     with db_session() as db:
         latest_row = db.query(UserAppEvent.id).order_by(UserAppEvent.id.desc()).first()
         latest_event_id = int(latest_row[0]) if latest_row else 0
 
-        active_sessions = (
-            db.query(ArrivalSession)
-            .filter(
-                ArrivalSession.status == "active",
-                or_(
-                    ArrivalSession.acknowledged_at.is_(None),
-                    ArrivalSession.followup_alert_active.is_(True),
-                ),
-                or_(
-                    ArrivalSession.deferred_loud_alert_at.is_(None),
-                    ArrivalSession.deferred_loud_alert_at <= now_utc,
-                ),
-                ArrivalSession.expires_at > now_utc,
+        suppress_arrival_audio = (
+            get_user_audio_suppression_reason(
+                "customer_arrival",
+                now_utc=now_utc,
+                cfg=cfg,
+                db=db,
             )
-            .order_by(ArrivalSession.activated_at.asc())
-            .limit(50)
-            .all()
+            is not None
+        )
+        active_sessions = (
+            []
+            if suppress_arrival_audio
+            else (
+                db.query(ArrivalSession)
+                .filter(
+                    ArrivalSession.status == "active",
+                    or_(
+                        ArrivalSession.acknowledged_at.is_(None),
+                        ArrivalSession.followup_alert_active.is_(True),
+                    ),
+                    or_(
+                        ArrivalSession.deferred_loud_alert_at.is_(None),
+                        ArrivalSession.deferred_loud_alert_at <= now_utc,
+                    ),
+                    ArrivalSession.expires_at > now_utc,
+                )
+                .order_by(ArrivalSession.activated_at.asc())
+                .limit(50)
+                .all()
+            )
         )
         active_arrivals: List[Dict[str, Any]] = []
         for sess in active_sessions:
@@ -1412,7 +1718,6 @@ def build_user_active_snapshot() -> Dict[str, Any]:
                 "callId": call.id,
             })
 
-    cfg = load_user_app_config()
     return {
         "latestEventId": latest_event_id,
         "configVersion": cfg["configVersion"],
@@ -1460,14 +1765,30 @@ async def stream_user_events(
     loop = asyncio.get_running_loop()
     waiter = asyncio.Event()
     waiter_entry = (loop, waiter)
+    user_agent: Optional[str] = None
+    if request is not None and hasattr(request, "headers") and request.headers is not None:
+        try:
+            user_agent = request.headers.get("user-agent")
+        except Exception:
+            user_agent = None
+    device_label = _summarize_user_agent(user_agent)
+
     with _user_sse_lock:
+        prev_count = len(_user_sse_waiters)
         _user_sse_waiters.add(waiter_entry)
+        became_online = prev_count == 0
 
     started_monotonic = time.monotonic()
     last_emit_monotonic = started_monotonic
     last_prune_monotonic = started_monotonic
 
     try:
+        if became_online:
+            try:
+                await asyncio.to_thread(record_user_session_event, "online", "", device_label)
+            except Exception:
+                logger.exception("Failed to record user online SSE transition")
+
         snapshot = await asyncio.to_thread(build_user_active_snapshot)
         cursor = int(last_event_id) if int(last_event_id) > 0 else int(snapshot["latestEventId"])
         yield _format_sse_frame("snapshot", snapshot, event_id=cursor if cursor > 0 else None)
@@ -1513,6 +1834,12 @@ async def stream_user_events(
     finally:
         with _user_sse_lock:
             _user_sse_waiters.discard(waiter_entry)
+            became_offline = len(_user_sse_waiters) == 0
+        if became_offline:
+            try:
+                record_user_session_event("offline", "", device_label)
+            except Exception:
+                logger.exception("Failed to record user offline SSE transition")
 
 
 __all__ = [
@@ -1520,6 +1847,8 @@ __all__ = [
     "SSE_KEEPALIVE_INTERVAL_SECONDS",
     "CALL_RING_TIMEOUT_SECONDS",
     "BOOKING_END_ALARM_GRACE_MINUTES",
+    "AUDIBLE_USER_ALERT_EVENT_TYPES",
+    "EXEMPT_USER_ALERT_EVENT_TYPES",
     "DEFAULT_STUN_URLS",
     "DEFAULT_VOICE_TRIGGER_PHRASE",
     "DEFAULT_VOICE_TRIGGER_MESSAGE_1",
@@ -1531,7 +1860,9 @@ __all__ = [
     "verify_user_password",
     "load_user_app_config",
     "get_user_connection_count",
+    "record_user_session_event",
     "record_user_login",
+    "record_user_logout",
     "public_user_settings_view",
     "save_user_app_config",
     "save_arrival_quick_replies",
@@ -1541,6 +1872,9 @@ __all__ = [
     "clear_android_update_manifest_cache",
     "get_android_update_metadata",
     "build_user_app_config_response",
+    "is_within_scheduled_audio_window",
+    "is_user_currently_with_client",
+    "get_user_audio_suppression_reason",
     "publish_user_event",
     "prune_old_user_events",
     "fetch_user_events_since",
