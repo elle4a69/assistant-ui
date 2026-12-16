@@ -50,8 +50,10 @@ import {
   rememberDismissedBooking,
   startBookingEndRingtone,
   startContinuousArrivalSiren,
+  startManualWakeupAlarm,
   stopBookingEndRingtone,
   stopIncomingAlarm,
+  stopManualWakeupAlarm,
   unlockIncomingAlarmAudio,
   type CustomerArrivalAlert,
 } from './incomingMessageAlarm'
@@ -469,8 +471,13 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     const handleNativeSse = (event: Event) => {
       if (!active) return;
       const detail = (event as CustomEvent<{ type?: string } | undefined>)?.detail;
+      if (detail?.type === 'admin_manual_alarm') {
+        startManualWakeupAlarm();
+        return;
+      }
       if (detail?.type === 'alert_silenced') {
         stopIncomingAlarm();
+        stopManualWakeupAlarm();
         stopBookingEndRingtone();
         setCustomerArrivalAlerts([]);
         setBookingEndWarnings([]);

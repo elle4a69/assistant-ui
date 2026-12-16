@@ -317,3 +317,135 @@ test('App.tsx openArrival acknowledges backend + stops siren + suppresses modal 
   assert.match(providerSrc, /className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4"/);
   assert.match(providerSrc, /className="min-w-0 shrink-0 border-t border-slate-200 bg-white"/);
 });
+
+test('startManualWakeupAlarm / stopManualWakeupAlarm layer air raid siren + high-pitched piezo squeal and are wired to admin_manual_alarm + alert_silenced in App.tsx', async () => {
+  const createdOscillators = [];
+  const createdGains = [];
+  const vibrateCalls = [];
+  let clearedIntervals = 0;
+  const originalWindow = globalThis.window;
+  const originalNavigator = globalThis.navigator;
+
+  class FakeAudioContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    async resume() {
+      this.state = 'running';
+    }
+    createGain() {
+      const gainNode = {
+        disconnected: false,
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+        disconnect() {
+          this.disconnected = true;
+        },
+      };
+      createdGains.push(gainNode);
+      return gainNode;
+    }
+    createOscillator() {
+      const freqCalls = [];
+      const osc = {
+        type: 'sine',
+        detune: { value: 0 },
+        frequency: {
+          value: 0,
+          setValueAtTime(val, t) { freqCalls.push({ kind: 'set', val, t }); },
+          exponentialRampToValueAtTime(val, t) { freqCalls.push({ kind: 'exp', val, t }); },
+        },
+        freqCalls,
+        startedAt: null,
+        stoppedCount: 0,
+        disconnected: false,
+        connect() {},
+        disconnect() {
+          this.disconnected = true;
+        },
+        start(t) { this.startedAt = t; },
+        stop() { this.stoppedCount += 1; },
+      };
+      createdOscillators.push(osc);
+      return osc;
+    }
+  }
+
+  globalThis.window = {
+    AudioContext: FakeAudioContext,
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: () => 4242,
+    clearInterval: () => { clearedIntervals += 1; },
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      vibrate(pattern) {
+        vibrateCalls.push(pattern);
+        return true;
+      },
+    },
+  });
+
+  try {
+    const alarm = await loadAlarmModule();
+    assert.equal(typeof alarm.startManualWakeupAlarm, 'function');
+    assert.equal(typeof alarm.stopManualWakeupAlarm, 'function');
+
+    alarm.startManualWakeupAlarm();
+    assert.equal(createdOscillators.length, 4);
+    const sawtoothOscs = createdOscillators.filter((osc) => osc.type === 'sawtooth');
+    const squareOscs = createdOscillators.filter((osc) => osc.type === 'square');
+    const lfoOscs = createdOscillators.filter((osc) => osc.type === 'sine');
+    assert.equal(sawtoothOscs.length, 2);
+    assert.equal(squareOscs.length, 1);
+    assert.equal(lfoOscs.length, 1);
+    assert.ok(sawtoothOscs.every((osc) => osc.freqCalls.some((c) => c.val === 480) && osc.freqCalls.some((c) => c.val === 1450)));
+    assert.ok(squareOscs[0].freqCalls.some((c) => c.val === 3475));
+    assert.ok(lfoOscs[0].freqCalls.some((c) => c.val === 14));
+    assert.equal(createdGains.length, 4);
+
+    // Calling stopManualWakeupAlarm stops and disconnects every oscillator and gain node
+    alarm.stopManualWakeupAlarm();
+    assert.equal(clearedIntervals, 1);
+    assert.ok(createdOscillators.every((osc) => osc.disconnected && osc.stoppedCount >= 2));
+    assert.ok(createdGains.every((gain) => gain.disconnected));
+    assert.equal(vibrateCalls.at(-1), 0);
+
+    // Calling stopIncomingAlarm also stops an active manual wakeup alarm
+    createdOscillators.length = 0;
+    createdGains.length = 0;
+    alarm.startManualWakeupAlarm();
+    assert.equal(createdOscillators.length, 4);
+    alarm.stopIncomingAlarm();
+    assert.equal(clearedIntervals, 2);
+    assert.ok(createdOscillators.every((osc) => osc.disconnected));
+    assert.ok(createdGains.every((gain) => gain.disconnected));
+  } finally {
+    if (originalWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    if (originalNavigator === undefined) {
+      delete globalThis.navigator;
+    } else {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: originalNavigator,
+      });
+    }
+  }
+
+  const appSrc = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSrc, /import\s*\{[\s\S]*startManualWakeupAlarm[\s\S]*stopManualWakeupAlarm[\s\S]*\}\s*from '\.\/incomingMessageAlarm'/);
+  const nativeSseBlock = appSrc.match(/const handleNativeSse = \(event: Event\) => \{[\s\S]*?\n    \};/);
+  assert.ok(nativeSseBlock, 'Expected handleNativeSse handler in App.tsx');
+  assert.match(nativeSseBlock[0], /detail\?\.type === 'admin_manual_alarm'[\s\S]*startManualWakeupAlarm\(\);/);
+  assert.match(nativeSseBlock[0], /detail\?\.type === 'alert_silenced'[\s\S]*stopManualWakeupAlarm\(\);/);
+});

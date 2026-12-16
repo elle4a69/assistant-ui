@@ -1016,7 +1016,65 @@ class AlarmEngine private constructor(context: Context) {
         return renderSegments(sampleRate, notes)
     }
 
+    private fun synthesizeAdminWakeupAlarmPcm(sampleRate: Int): ShortArray {
+        val durationMs = 2200
+        val totalSamples = (sampleRate * durationMs) / 1000
+        if (totalSamples <= 0) return ShortArray(0)
+        val buffer = ShortArray(totalSamples)
+        val cycleSec = durationMs.toDouble() / 1000.0
+        val fadeSamples = (sampleRate * 8) / 1000 // 8ms de-click envelope
+        val pulsePeriodSec = 0.22 // 10 sharp pulsing chirps per 2.2s cycle
+        var sirenPhase = 0.0
+        var squealPhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / sampleRate.toDouble()
+
+            // Layer 1: Sweeping air raid siren (520 Hz -> 1,450 Hz -> 520 Hz)
+            val sweep = 0.5 - 0.5 * cos(2.0 * PI * (t / cycleSec))
+            val sirenFreq = 520.0 + (1450.0 - 520.0) * sweep
+            sirenPhase += 2.0 * PI * sirenFreq / sampleRate.toDouble()
+            val sirenWave = 0.62 * sin(sirenPhase) +
+                0.26 * sin(2.0 * sirenPhase) +
+                0.12 * sin(3.0 * sirenPhase)
+
+            // Layer 2: Piercing high-pitched warbling piezo squeal (3,100-3,850 Hz, 14 Hz warble + sharp pulse)
+            val warble = 0.5 - 0.5 * cos(2.0 * PI * 14.0 * t)
+            val squealFreq = 3100.0 + (3850.0 - 3100.0) * warble
+            squealPhase += 2.0 * PI * squealFreq / sampleRate.toDouble()
+            val squealWave = (
+                sin(squealPhase) +
+                    0.33 * sin(3.0 * squealPhase) +
+                    0.15 * sin(5.0 * squealPhase)
+                ) / 1.48
+
+            val pulsePos = (t % pulsePeriodSec) / pulsePeriodSec
+            val pulseEnv = when {
+                pulsePos < 0.04 -> 0.15 + 0.85 * (pulsePos / 0.04)
+                pulsePos < 0.66 -> 1.0
+                pulsePos < 0.72 -> 1.0 - 0.85 * ((pulsePos - 0.66) / 0.06)
+                else -> 0.15
+            }
+
+            val mixed = (0.52 * sirenWave + 0.48 * squealWave * pulseEnv).coerceIn(-1.0, 1.0)
+            val env = when {
+                fadeSamples > 0 && i < fadeSamples -> i.toDouble() / fadeSamples.toDouble()
+                fadeSamples > 0 && i > totalSamples - fadeSamples -> (totalSamples - i).toDouble() / fadeSamples.toDouble()
+                else -> 1.0
+            }.coerceIn(0.0, 1.0)
+
+            val sampleVal = (mixed * 0.96 * env * Short.MAX_VALUE.toDouble())
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buffer[i] = sampleVal.toShort()
+        }
+        return buffer
+    }
+
     private fun synthesizeContinuousSirenPcm(sampleRate: Int, category: String): ShortArray {
+        if (category == "admin_alarm") {
+            return synthesizeAdminWakeupAlarmPcm(sampleRate)
+        }
         val segments = if (category == "incoming_call" || category == "booking_end_warning") {
             listOf(
                 ToneSegment(freqHz = 783.99, secondaryFreqHz = 987.77, durationMs = 380, amplitude = 0.90),

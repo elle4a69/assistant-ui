@@ -21,6 +21,7 @@ export interface CustomerArrivalAlert extends ArrivalSession {
 let audioContext: AudioContext | null = null;
 let activeSirens: Array<{ stop: () => void }> = [];
 let activeContinuousSiren: { stop: () => void } | null = null;
+let activeManualWakeupAlarm: { stop: () => void } | null = null;
 let activeBookingEndRingtoneStop: (() => void) | null = null;
 let activeBookingEndRingtoneTimer: number | null = null;
 
@@ -178,13 +179,142 @@ export function setArrivalSoundEnabled(_enabled: boolean) {
   setIncomingAlarmEnabled(true);
 }
 
+export function stopManualWakeupAlarm(): void {
+  if (activeManualWakeupAlarm) {
+    const alarm = activeManualWakeupAlarm;
+    activeManualWakeupAlarm = null;
+    alarm.stop();
+  }
+}
+
 export function stopIncomingAlarm() {
+  stopManualWakeupAlarm();
   if (activeContinuousSiren) {
     activeContinuousSiren.stop();
     activeContinuousSiren = null;
   }
   activeSirens.forEach((siren) => siren.stop());
   activeSirens = [];
+}
+
+export function startManualWakeupAlarm(volume?: number): void {
+  if (activeManualWakeupAlarm || typeof window === 'undefined') return;
+  let stopped = false;
+  let activeCycle: { oscillators: OscillatorNode[]; gains: GainNode[] } | null = null;
+
+  const stopActiveCycle = () => {
+    if (!activeCycle) return;
+    activeCycle.oscillators.forEach((oscillator) => {
+      try { oscillator.stop(); } catch { /* already stopped */ }
+      try { oscillator.disconnect(); } catch { /* already disconnected */ }
+    });
+    activeCycle.gains.forEach((gainNode) => {
+      try { gainNode.disconnect(); } catch { /* already disconnected */ }
+    });
+    activeCycle = null;
+  };
+
+  const playCycle = () => {
+    if (stopped) return;
+    navigator.vibrate?.([400, 120, 400, 120, 400]);
+    try {
+      const context = getAudioContext();
+      if (context.state === 'suspended') {
+        void context.resume().catch(() => {});
+      }
+      stopActiveCycle();
+
+      const selectedVolume = volume ?? Math.max(85, getIncomingAlarmSettings().volume);
+      const level = Math.min(1, Math.max(0, selectedVolume / 100));
+      if (level === 0) return;
+
+      const now = context.currentTime;
+      const duration = 2.2;
+
+      const master = context.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.36), now + 0.08);
+      master.gain.setValueAtTime(Math.max(0.0001, level * 0.36), now + duration - 0.1);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      master.connect(context.destination);
+
+      // Layer 1: Sweeping Air Raid Siren (480 Hz -> 1,450 Hz -> 480 Hz over 2.2s)
+      const sirenGain = context.createGain();
+      sirenGain.gain.setValueAtTime(0.55, now);
+      sirenGain.connect(master);
+
+      const sirenOscillators = [-9, 9].map((detune) => {
+        const oscillator = context.createOscillator();
+        oscillator.type = 'sawtooth';
+        oscillator.detune.value = detune;
+        oscillator.frequency.setValueAtTime(480, now);
+        oscillator.frequency.exponentialRampToValueAtTime(1450, now + 1.1);
+        oscillator.frequency.exponentialRampToValueAtTime(480, now + duration);
+        oscillator.connect(sirenGain);
+        oscillator.start(now);
+        oscillator.stop(now + duration + 0.05);
+        return oscillator;
+      });
+
+      // Layer 2: Piercing High-Pitched Piezo Squeal (3,100-3,850 Hz, 14 Hz rapid warble + pulsing chirp)
+      const squealGain = context.createGain();
+      squealGain.gain.setValueAtTime(0.0001, now);
+      const pulsePeriod = 0.22;
+      for (let offset = 0; offset < duration; offset += pulsePeriod) {
+        const pulseStart = now + offset;
+        const pulseHighEnd = Math.min(now + duration, pulseStart + 0.14);
+        const pulseEnd = Math.min(now + duration, pulseStart + pulsePeriod);
+        squealGain.gain.setValueAtTime(0.06, pulseStart);
+        squealGain.gain.linearRampToValueAtTime(0.48, Math.min(now + duration, pulseStart + 0.012));
+        squealGain.gain.setValueAtTime(0.48, pulseHighEnd);
+        squealGain.gain.linearRampToValueAtTime(0.06, pulseEnd);
+      }
+      squealGain.connect(master);
+
+      const squealOsc = context.createOscillator();
+      squealOsc.type = 'square';
+      squealOsc.frequency.setValueAtTime(3475, now);
+
+      const warbleLfo = context.createOscillator();
+      warbleLfo.type = 'sine';
+      warbleLfo.frequency.setValueAtTime(14, now);
+
+      const warbleDepth = context.createGain();
+      warbleDepth.gain.setValueAtTime(375, now);
+
+      warbleLfo.connect(warbleDepth);
+      warbleDepth.connect(squealOsc.frequency);
+      squealOsc.connect(squealGain);
+
+      squealOsc.start(now);
+      warbleLfo.start(now);
+      squealOsc.stop(now + duration + 0.05);
+      warbleLfo.stop(now + duration + 0.05);
+
+      activeCycle = {
+        oscillators: [...sirenOscillators, squealOsc, warbleLfo],
+        gains: [sirenGain, squealGain, warbleDepth, master],
+      };
+    } catch {
+      // Ignore Web Audio errors when autoplay is blocked before gesture unlock.
+    }
+  };
+
+  activeSirens.forEach((siren) => siren.stop());
+  activeSirens = [];
+
+  playCycle();
+  const intervalId = window.setInterval(playCycle, 2200);
+
+  activeManualWakeupAlarm = {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(intervalId);
+      stopActiveCycle();
+      navigator.vibrate?.(0);
+    },
+  };
 }
 
 export function startContinuousArrivalSiren(volume?: number): void {
