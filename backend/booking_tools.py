@@ -42,6 +42,7 @@ class BookingToolSuite:
         timezone_name: str | None = None,
         now_factory: Callable[[], datetime] | None = None,
         account_key: str | None = None,
+        min_notice_minutes_loader: Callable[[], int] | None = None,
     ) -> None:
         self.provider = provider
         if account_key is not None:
@@ -62,6 +63,7 @@ class BookingToolSuite:
             self.timezone = ZoneInfo(timezone_name)
 
         self.now_factory = now_factory or (lambda: datetime.now(self.timezone))
+        self.min_notice_minutes_loader = min_notice_minutes_loader
 
     def current_time(self) -> dict[str, Any]:
         now = self._now()
@@ -110,16 +112,20 @@ class BookingToolSuite:
         only to find alternatives after that exact result is known.
         """
         start = self._parse_requested_start(start_time)
-        checker = getattr(self.provider, "check_exact_time", None)
-        if callable(checker):
-            exact_slot = checker(service_id, start)
+        earliest = self._earliest()
+        if start < earliest:
+            exact_slot = None
         else:
-            exact_slot = next((
-                item for item in self.provider.search_availability(
-                    service_id, start, start + timedelta(minutes=1), 8,
-                )
-                if self._same_start(item.get("start_time"), start)
-            ), None)
+            checker = getattr(self.provider, "check_exact_time", None)
+            if callable(checker):
+                exact_slot = checker(service_id, start)
+            else:
+                exact_slot = next((
+                    item for item in self.provider.search_availability(
+                        service_id, start, start + timedelta(minutes=1), 8,
+                    )
+                    if self._same_start(item.get("start_time"), start)
+                ), None)
         before, after = self._nearest_alternatives(service_id, start)
         return {
             "status": "ok",
@@ -163,14 +169,26 @@ class BookingToolSuite:
             return value.replace(tzinfo=self.timezone)
         return value.astimezone(self.timezone)
 
+    def _min_notice_minutes(self) -> int:
+        if self.min_notice_minutes_loader is None:
+            return 0
+        try:
+            return max(0, int(self.min_notice_minutes_loader() or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _earliest(self) -> datetime:
+        return self._now() + timedelta(minutes=self._min_notice_minutes())
+
     def _parse_after(self, value: str | None) -> datetime:
+        earliest = self._earliest()
         if not value:
-            return self._now()
+            return earliest
         normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
         parsed = datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=self.timezone)
-        return max(parsed.astimezone(self.timezone), self._now())
+        return max(parsed.astimezone(self.timezone), earliest)
 
     def _parse_requested_start(self, value: str) -> datetime:
         normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
@@ -188,17 +206,30 @@ class BookingToolSuite:
     def _nearest_alternatives(self, service_id: str, requested: datetime) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         before = None
         after = None
+        earliest = self._earliest()
         for offset in range(31):
             if before is None:
                 day_start = datetime.combine(requested.date() - timedelta(days=offset), time.min, self.timezone)
-                candidates = [item for item in self.provider.search_availability(service_id, day_start, day_start + timedelta(days=1), 128) if self._slot_start(item) and self._slot_start(item) < requested]
-                if candidates:
-                    before = max(candidates, key=self._slot_start)
+                day_end = day_start + timedelta(days=1)
+                if day_end > earliest:
+                    search_start = max(day_start, earliest)
+                    candidates = [
+                        item for item in self.provider.search_availability(service_id, search_start, day_end, 128)
+                        if (slot_start := self._slot_start(item)) and earliest <= slot_start < requested
+                    ]
+                    if candidates:
+                        before = max(candidates, key=self._slot_start)
             if after is None:
                 day_start = datetime.combine(requested.date() + timedelta(days=offset), time.min, self.timezone)
-                candidates = [item for item in self.provider.search_availability(service_id, day_start, day_start + timedelta(days=1), 128) if self._slot_start(item) and self._slot_start(item) > requested]
-                if candidates:
-                    after = min(candidates, key=self._slot_start)
+                day_end = day_start + timedelta(days=1)
+                if day_end > earliest:
+                    search_start = max(day_start, earliest)
+                    candidates = [
+                        item for item in self.provider.search_availability(service_id, search_start, day_end, 128)
+                        if (slot_start := self._slot_start(item)) and slot_start >= earliest and slot_start > requested
+                    ]
+                    if candidates:
+                        after = min(candidates, key=self._slot_start)
             if before is not None and after is not None:
                 break
         return before, after
@@ -217,7 +248,7 @@ class BookingToolSuite:
     ) -> dict[str, Any]:
         day_start = datetime.combine(local_date, time.min, self.timezone)
         day_end = day_start + timedelta(days=1)
-        search_start = max(day_start, self._now())
+        search_start = max(day_start, self._earliest())
         slots = self.provider.search_availability(
             service_id,
             search_start,
@@ -366,6 +397,8 @@ class LegacyCalendarDiscoveryProvider:
 
     def _round_up(self, value: datetime) -> datetime:
         value = value.astimezone(self.timezone)
+        if value.second or value.microsecond:
+            value = value.replace(second=0, microsecond=0) + timedelta(minutes=1)
         interval = self.slot_interval_minutes
         minutes = interval * ((value.minute + interval - 1) // interval)
         rounded = value.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
@@ -560,11 +593,13 @@ def build_booking_tool_suite(
     account_key: str | None = None,
     now_factory: Callable[[], datetime] | None = None,
     timezone_name: str | None = None,
+    min_notice_minutes_loader: Callable[[], int] | None = None,
 ) -> BookingToolSuite:
     return BookingToolSuite(
         provider=provider,
         account_key=account_key,
         now_factory=now_factory,
         timezone_name=timezone_name,
+        min_notice_minutes_loader=min_notice_minutes_loader,
     )
 

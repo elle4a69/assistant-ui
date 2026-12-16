@@ -211,10 +211,13 @@ export default function ArrivalClientView() {
   } | null>(null);
   const [voiceCallActive, setVoiceCallActive] = useState(false);
 
+  const [rescheduleWarningOpen, setRescheduleWarningOpen] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelledBookingSnapshot, setCancelledBookingSnapshot] = useState<ArrivalClientBookingSummary | null>(null);
   const [arrivalConfirmOpen, setArrivalConfirmOpen] = useState(false);
+  const [tooEarlyModalOpen, setTooEarlyModalOpen] = useState(false);
+  const [windowClosedModalOpen, setWindowClosedModalOpen] = useState(false);
 
   const seenProviderMessages = useRef(new Set<string>());
   const unlockedRefreshTriggeredRef = useRef(false);
@@ -494,6 +497,7 @@ export default function ArrivalClientView() {
       !inviteToken
       || activating
       || isBookingCancelled
+      || effectiveWindow.windowState === 'too_early'
       || effectiveWindow.windowState === 'closed'
       || effectiveWindow.windowState === 'expired'
     ) {
@@ -670,6 +674,13 @@ export default function ArrivalClientView() {
   const safeMapsUrl = buildSafeGoogleMapsUrl(statusData?.arrivalGoogleMapsUrl, arrivalAddress);
   const parkingImageUrl = getParkingImageUrl(statusData?.parkingImageUrl);
   const arrivalWelcomeMessage = (statusData?.arrivalWelcomeMessage ?? '').trim();
+  const beforeMinutes = statusData?.arrivalWindowBeforeMinutes ?? 30;
+  const bookingTimeLabel = booking?.startTime
+    ? formatHobartDateTimeRange(booking.startTime)
+    : 'your scheduled time';
+  const earliestCheckInLabel = effectiveWindow.windowOpensAt
+    ? formatHobartSlotTime(effectiveWindow.windowOpensAt)
+    : null;
   const isBeforeCheckInWindow = Boolean(
     effectiveWindow.windowOpensAt
     && Number.isFinite(Date.parse(effectiveWindow.windowOpensAt))
@@ -847,7 +858,13 @@ export default function ArrivalClientView() {
               type="button"
               onClick={() => {
                 unlockVoiceRingtoneAudio();
-                setArrivalConfirmOpen(true);
+                if (effectiveWindow.windowState === 'too_early' || isBeforeCheckInWindow) {
+                  setTooEarlyModalOpen(true);
+                } else if (effectiveWindow.windowState === 'expired' || effectiveWindow.windowState === 'closed') {
+                  setWindowClosedModalOpen(true);
+                } else {
+                  setArrivalConfirmOpen(true);
+                }
               }}
               disabled={activating}
               data-testid="arrival-checkin-button"
@@ -857,60 +874,45 @@ export default function ArrivalClientView() {
               <span>{activating ? 'Checking in…' : "Once you've arrived, tap here"}</span>
             </button>
 
-            {Boolean((parkingImageUrl && !parkingImageLoadFailed) || arrivalParkingInstructions) && (
-              <div
-                data-testid="arrival-parking-card"
-                className="rounded-2xl border border-white/10 bg-black px-3 py-1.5"
-              >
-                <p className="text-xs font-black uppercase tracking-widest text-white">Parking Instructions</p>
-              </div>
-            )}
-
-            {parkingImageUrl && !parkingImageLoadFailed && (
-              <img
-                src={parkingImageUrl}
-                alt="Parking instructions"
-                data-testid="arrival-parking-image"
-                onError={() => setParkingImageLoadFailed(true)}
-                className="w-full max-w-sm mx-auto h-auto rounded-2xl object-contain shadow-sm"
-              />
-            )}
-
-            {/* Subtle Self-Service Reschedule & Cancel Links */}
+            {/* Self-Service Reschedule & Cancel Buttons */}
             {canSelfManage && (
-              <div className="rounded-2xl border border-white/15 bg-zinc-950 p-4 shadow-sm">
-                <div className="flex flex-col items-center gap-2 text-center text-xs text-zinc-400">
+              <div className="space-y-3">
+                <div className={`grid gap-2.5 ${!alreadyRescheduled ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   {!alreadyRescheduled && (
                     <button
                       type="button"
                       onClick={() => {
+                        unlockVoiceRingtoneAudio();
                         if (rescheduleOpen) {
                           setRescheduleOpen(false);
                         } else {
-                          void openReschedulePicker();
+                          setRescheduleWarningOpen(true);
                         }
                       }}
                       data-testid="arrival-reschedule-toggle"
-                      className="font-semibold text-zinc-200 underline underline-offset-2 hover:text-white"
+                      className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-white/20 bg-zinc-900 px-4 py-3 text-sm font-black text-white shadow-sm transition hover:bg-zinc-800 active:scale-[0.98]"
                     >
-                      {rescheduleOpen ? 'Close time picker' : 'If you need to reschedule your appointment, tap here.'}
+                      <CalendarClock className="h-4 w-4 shrink-0 text-amber-300" />
+                      <span>Reschedule</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => {
+                      unlockVoiceRingtoneAudio();
                       setRescheduleOpen(false);
-                      setCancelConfirmOpen(prev => !prev);
+                      setCancelConfirmOpen(true);
                     }}
                     data-testid="arrival-cancel-toggle"
-                    className="font-semibold text-rose-400 underline underline-offset-2 hover:text-rose-300"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-rose-500/40 bg-rose-950/60 px-4 py-3 text-sm font-black text-rose-200 shadow-sm transition hover:bg-rose-900/70 active:scale-[0.98]"
                   >
-                    If you need to cancel it, tap here.
+                    <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                    <span>Cancel</span>
                   </button>
                 </div>
 
                 {rescheduleOpen && (
-                  <div className="mt-4 rounded-2xl border border-white/15 bg-black p-4 text-left">
+                  <div className="rounded-2xl border border-white/15 bg-zinc-950 p-4 text-left shadow-sm">
                     {loadingSlots ? (
                       <div className="flex items-center justify-center gap-2 py-6 text-xs font-bold text-zinc-300">
                         <Loader2 className="h-4 w-4 animate-spin text-amber-300" />
@@ -988,38 +990,26 @@ export default function ArrivalClientView() {
                     )}
                   </div>
                 )}
-
-                {cancelConfirmOpen && (
-                  <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-950/40 p-4 text-left">
-                    <p className="text-xs font-black text-rose-200">
-                      Are you sure you want to cancel this appointment?
-                    </p>
-                    <p className="mt-1 text-xs text-rose-300">
-                      This immediately releases your booked time slot and cannot be undone.
-                    </p>
-                    <div className="mt-3 flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCancelConfirmOpen(false)}
-                        disabled={cancelling}
-                        className="rounded-xl border border-white/15 bg-zinc-900 px-3.5 py-2 text-xs font-bold text-zinc-200 hover:bg-zinc-800"
-                      >
-                        Keep Booking
-                      </button>
-                      <button
-                        type="button"
-                        disabled={cancelling}
-                        onClick={() => void handleConfirmCancel()}
-                        data-testid="arrival-cancel-confirm"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-500 disabled:opacity-50"
-                      >
-                        {cancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
+            )}
+
+            {Boolean((parkingImageUrl && !parkingImageLoadFailed) || arrivalParkingInstructions) && (
+              <div
+                data-testid="arrival-parking-card"
+                className="rounded-2xl border border-white/10 bg-black px-3 py-1.5"
+              >
+                <p className="text-xs font-black uppercase tracking-widest text-white">Parking Instructions</p>
+              </div>
+            )}
+
+            {parkingImageUrl && !parkingImageLoadFailed && (
+              <img
+                src={parkingImageUrl}
+                alt="Parking instructions"
+                data-testid="arrival-parking-image"
+                onError={() => setParkingImageLoadFailed(true)}
+                className="w-full max-w-sm mx-auto h-auto rounded-2xl object-contain shadow-sm"
+              />
             )}
           </div>
         )}
@@ -1213,6 +1203,166 @@ export default function ArrivalClientView() {
         )}
       </section>
 
+      {tooEarlyModalOpen && (
+        <div
+          data-testid="arrival-too-early-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arrival-too-early-title"
+          onClick={() => setTooEarlyModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-amber-400/30 bg-zinc-950 p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-300">
+              <Clock3 className="h-6 w-6" />
+            </div>
+            <h2 id="arrival-too-early-title" className="mt-3 text-lg font-black text-white">
+              Check-In Not Open Yet
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-zinc-300">
+              Your booking is at <strong className="text-white">{bookingTimeLabel}</strong>. You can&apos;t check in yet — your earliest check-in time is{' '}
+              <strong className="text-amber-300">{earliestCheckInLabel ?? `${beforeMinutes} minutes before your booking`}</strong>{' '}
+              ({beforeMinutes} minutes before your booking).
+            </p>
+            <button
+              type="button"
+              onClick={() => setTooEarlyModalOpen(false)}
+              className="mt-5 w-full rounded-2xl bg-white px-4 py-3 text-sm font-black text-black hover:bg-zinc-200"
+            >
+              OK, Got It
+            </button>
+          </div>
+        </div>
+      )}
+
+      {windowClosedModalOpen && (
+        <div
+          data-testid="arrival-window-closed-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arrival-window-closed-modal-title"
+          onClick={() => setWindowClosedModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-white/15 bg-zinc-950 p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-zinc-300">
+              <Clock3 className="h-6 w-6" />
+            </div>
+            <h2 id="arrival-window-closed-modal-title" className="mt-3 text-lg font-black text-white">
+              Check-In Window Closed
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-zinc-300">
+              Your booking was at <strong className="text-white">{bookingTimeLabel}</strong>. The check-in window for this appointment has closed.
+            </p>
+            <button
+              type="button"
+              onClick={() => setWindowClosedModalOpen(false)}
+              className="mt-5 w-full rounded-2xl bg-white px-4 py-3 text-sm font-black text-black hover:bg-zinc-200"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rescheduleWarningOpen && (
+        <div
+          data-testid="arrival-reschedule-warning-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arrival-reschedule-warning-title"
+          onClick={() => setRescheduleWarningOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-amber-400/30 bg-zinc-950 p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-300">
+              <CalendarClock className="h-6 w-6" />
+            </div>
+            <h2 id="arrival-reschedule-warning-title" className="mt-3 text-lg font-black text-white">
+              Reschedule Booking?
+            </h2>
+            <p className="mt-2 text-sm text-zinc-300">
+              Are you sure you want to reschedule your booking?
+            </p>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+              <button
+                type="button"
+                onClick={() => {
+                  setRescheduleWarningOpen(false);
+                  void openReschedulePicker();
+                }}
+                data-testid="arrival-reschedule-warning-confirm"
+                className="w-full rounded-2xl bg-amber-400 px-4 py-3 text-sm font-black text-zinc-950 hover:bg-amber-300"
+              >
+                Yes, Reschedule
+              </button>
+              <button
+                type="button"
+                onClick={() => setRescheduleWarningOpen(false)}
+                className="w-full rounded-2xl border border-white/15 bg-black px-4 py-3 text-sm font-bold text-zinc-200 hover:bg-zinc-900"
+              >
+                Keep Booking
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelConfirmOpen && (
+        <div
+          data-testid="arrival-cancel-warning-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arrival-cancel-warning-title"
+          onClick={() => !cancelling && setCancelConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-rose-500/30 bg-zinc-950 p-6 text-center shadow-2xl"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
+              <XCircle className="h-6 w-6" />
+            </div>
+            <h2 id="arrival-cancel-warning-title" className="mt-3 text-lg font-black text-white">
+              Cancel Booking?
+            </h2>
+            <p className="mt-2 text-sm text-zinc-300">
+              Are you sure you want to cancel your booking? This immediately releases your booked time slot and cannot be undone.
+            </p>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => void handleConfirmCancel()}
+                data-testid="arrival-cancel-confirm"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-3 text-sm font-black text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                {cancelling && <Loader2 className="h-4 w-4 animate-spin" />}
+                {cancelling ? 'Cancelling…' : 'Yes, Cancel Booking'}
+              </button>
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={() => setCancelConfirmOpen(false)}
+                className="w-full rounded-2xl border border-white/15 bg-black px-4 py-3 text-sm font-bold text-zinc-200 hover:bg-zinc-900 disabled:opacity-50"
+              >
+                Keep Booking
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {arrivalConfirmOpen && (
         <div
           data-testid="arrival-confirm-modal"
@@ -1233,9 +1383,7 @@ export default function ArrivalClientView() {
               Confirm Arrival
             </h2>
             <p className="mt-2 text-sm text-zinc-300">
-              {isBeforeCheckInWindow
-                ? `Your appointment is scheduled for ${formatHobartDateTimeRange(booking?.startTime, booking?.endTime)}. Are you actually parked and ready now? This will alert your provider and lock online rescheduling.`
-                : 'Are you actually parked and ready now? This will notify your provider immediately.'}
+              Are you actually parked and ready now? This will notify your provider immediately.
             </p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
               <button

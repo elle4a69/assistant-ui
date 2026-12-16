@@ -110,7 +110,11 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
   const [maxDaysAheadInput, setMaxDaysAheadInput] = useState<string>('14');
   const [weeklyHours, setWeeklyHours] = useState<AvailabilitySlotDay[]>(DEFAULT_WEEKLY_HOURS);
 
-  const latestConfigRef = useRef<{ maxDaysAhead: number; weeklyHours: AvailabilitySlotDay[] }>({
+  const latestConfigRef = useRef<{
+    maxDaysAhead: number;
+    minBookingNoticeMinutes?: number;
+    weeklyHours: AvailabilitySlotDay[];
+  }>({
     maxDaysAhead: 14,
     weeklyHours: DEFAULT_WEEKLY_HOURS,
   });
@@ -120,7 +124,11 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
   const isMountedRef = useRef(true);
 
   const buildAvailabilityPayload = useCallback(
-    (cfg: { maxDaysAhead: number; weeklyHours: AvailabilitySlotDay[] }): AvailabilityConfig => {
+    (cfg: {
+      maxDaysAhead: number;
+      minBookingNoticeMinutes?: number;
+      weeklyHours: AvailabilitySlotDay[];
+    }): AvailabilityConfig => {
       const enrichedWeeklyHours: AvailabilitySlotDay[] = cfg.weeklyHours.map(day => {
         if (!day.slots || day.slots.length === 0) {
           return {
@@ -149,10 +157,14 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
         1,
         Math.min(365, Number.isFinite(cfg.maxDaysAhead) ? cfg.maxDaysAhead : 14),
       );
-      return {
+      const payload: AvailabilityConfig = {
         maxDaysAhead: clampedDays,
         weeklyHours: enrichedWeeklyHours,
       };
+      if (typeof cfg.minBookingNoticeMinutes === 'number' && Number.isFinite(cfg.minBookingNoticeMinutes)) {
+        payload.minBookingNoticeMinutes = Math.max(0, Math.min(10080, Math.round(cfg.minBookingNoticeMinutes)));
+      }
+      return payload;
     },
     [],
   );
@@ -258,7 +270,14 @@ export default function AvailabilityScheduleView({ onBackToBookings }: Availabil
               slots: [],
             };
           });
-          latestConfigRef.current = { maxDaysAhead: loadedMaxDays, weeklyHours: normalized };
+          const loadedMinNotice = typeof config.minBookingNoticeMinutes === 'number' && Number.isFinite(config.minBookingNoticeMinutes)
+            ? Math.max(0, Math.min(10080, Math.round(config.minBookingNoticeMinutes)))
+            : undefined;
+          latestConfigRef.current = {
+            maxDaysAhead: loadedMaxDays,
+            minBookingNoticeMinutes: loadedMinNotice,
+            weeklyHours: normalized,
+          };
           setWeeklyHours(normalized);
         } else {
           latestConfigRef.current = { maxDaysAhead: 14, weeklyHours: DEFAULT_WEEKLY_HOURS };

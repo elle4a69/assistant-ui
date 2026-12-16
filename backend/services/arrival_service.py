@@ -435,8 +435,10 @@ def compute_arrival_window_info(
         window_state = "expired"
     elif session.status == "active":
         window_state = "open"
-    elif window_closes_utc is not None:
-        window_state = "open" if now <= window_closes_utc else "expired"
+    elif window_opens_utc is not None and now < window_opens_utc:
+        window_state = "too_early"
+    elif window_closes_utc is not None and now > window_closes_utc:
+        window_state = "expired"
     else:
         window_state = "open"
 

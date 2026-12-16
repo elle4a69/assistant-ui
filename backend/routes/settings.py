@@ -75,7 +75,11 @@ try:
         load_daily_agent_note,
         save_daily_agent_note,
     )
-    from backend.services.booking_service import load_working_hours
+    from backend.services.booking_service import (
+        DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
+        load_working_hours,
+        normalize_min_booking_notice_minutes,
+    )
     from backend.services.user_service import (
         load_user_app_config,
         public_user_settings_view,
@@ -159,7 +163,11 @@ except ImportError:
         load_daily_agent_note,
         save_daily_agent_note,
     )
-    from services.booking_service import load_working_hours
+    from services.booking_service import (
+        DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
+        load_working_hours,
+        normalize_min_booking_notice_minutes,
+    )
     from services.user_service import (
         load_user_app_config,
         public_user_settings_view,
@@ -765,6 +773,9 @@ def get_availability_settings():
                 if isinstance(data, dict) and "weeklyHours" in data:
                     return {
                         "maxDaysAhead": int(data.get("maxDaysAhead", 14)),
+                        "minBookingNoticeMinutes": normalize_min_booking_notice_minutes(
+                            data.get("minBookingNoticeMinutes")
+                        ),
                         "weeklyHours": data["weeklyHours"],
                     }
         except Exception as exc:
@@ -800,6 +811,7 @@ def get_availability_settings():
 
     config = {
         "maxDaysAhead": 14,
+        "minBookingNoticeMinutes": DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
         "weeklyHours": weekly_hours,
     }
     try:
@@ -817,7 +829,26 @@ def save_availability_settings(payload: AvailabilityConfigInput):
     avail_path = AVAILABILITY_CONFIG_PATH
     try:
         os.makedirs(os.path.dirname(avail_path), exist_ok=True)
-        config_data = payload.model_dump()
+        if payload.minBookingNoticeMinutes is not None:
+            min_notice_minutes = normalize_min_booking_notice_minutes(payload.minBookingNoticeMinutes)
+        else:
+            min_notice_minutes = DEFAULT_MIN_BOOKING_NOTICE_MINUTES
+            if os.path.exists(avail_path):
+                try:
+                    with open(avail_path, "r", encoding="utf-8") as f:
+                        existing_cfg = json.load(f)
+                        if isinstance(existing_cfg, dict):
+                            min_notice_minutes = normalize_min_booking_notice_minutes(
+                                existing_cfg.get("minBookingNoticeMinutes")
+                            )
+                except Exception as exc:
+                    logger.warning("Could not read existing availability config: %s", exc)
+
+        config_data = {
+            "maxDaysAhead": payload.maxDaysAhead,
+            "minBookingNoticeMinutes": min_notice_minutes,
+            "weeklyHours": [day.model_dump() for day in payload.weeklyHours],
+        }
         with open(avail_path, "w", encoding="utf-8") as f:
             json.dump(config_data, f, indent=2)
 
@@ -848,6 +879,7 @@ def save_availability_settings(payload: AvailabilityConfigInput):
         return {
             "status": "success",
             "maxDaysAhead": payload.maxDaysAhead,
+            "minBookingNoticeMinutes": min_notice_minutes,
             "weeklyHours": [day.model_dump() for day in payload.weeklyHours],
         }
     except Exception as e:
@@ -868,8 +900,10 @@ def save_working_hours(payload: WorkingHoursInput):
 
         # Synchronize availability_config.json if it exists (or create it),
         # updating each day's open, close, enabled, and expanding open..close
-        # into 30-minute interval slots for that day, preserving maxDaysAhead.
+        # into 30-minute interval slots for that day, preserving maxDaysAhead
+        # and minBookingNoticeMinutes.
         max_days_ahead = 14
+        min_notice_minutes = DEFAULT_MIN_BOOKING_NOTICE_MINUTES
         avail_path = AVAILABILITY_CONFIG_PATH
         if os.path.exists(avail_path):
             try:
@@ -877,6 +911,9 @@ def save_working_hours(payload: WorkingHoursInput):
                     existing_cfg = json.load(f)
                     if isinstance(existing_cfg, dict):
                         max_days_ahead = int(existing_cfg.get("maxDaysAhead", 14))
+                        min_notice_minutes = normalize_min_booking_notice_minutes(
+                            existing_cfg.get("minBookingNoticeMinutes")
+                        )
             except Exception as exc:
                 logger.warning("Could not read existing availability config: %s", exc)
 
@@ -908,6 +945,7 @@ def save_working_hours(payload: WorkingHoursInput):
 
         avail_config = {
             "maxDaysAhead": max_days_ahead,
+            "minBookingNoticeMinutes": min_notice_minutes,
             "weeklyHours": weekly_hours,
         }
         os.makedirs(os.path.dirname(avail_path), exist_ok=True)

@@ -119,6 +119,20 @@ BOOKING_PROVIDERS = {
 }
 
 MIN_BOOKING_REMINDER_LEAD_TIME = timedelta(hours=2)
+DEFAULT_MIN_BOOKING_NOTICE_MINUTES = 30
+MIN_BOOKING_NOTICE_MINUTES_MIN = 0
+MIN_BOOKING_NOTICE_MINUTES_MAX = 10080
+
+
+def normalize_min_booking_notice_minutes(value: Any) -> int:
+    """Normalize minimum booking advance notice minutes to an int within 0..10080."""
+    if value is None:
+        return DEFAULT_MIN_BOOKING_NOTICE_MINUTES
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_MIN_BOOKING_NOTICE_MINUTES
+    return max(MIN_BOOKING_NOTICE_MINUTES_MIN, min(MIN_BOOKING_NOTICE_MINUTES_MAX, parsed))
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -324,6 +338,9 @@ def load_availability_config() -> Dict[str, Any]:
                 if isinstance(data, dict) and "weeklyHours" in data:
                     return {
                         "maxDaysAhead": int(data.get("maxDaysAhead", 14)),
+                        "minBookingNoticeMinutes": normalize_min_booking_notice_minutes(
+                            data.get("minBookingNoticeMinutes")
+                        ),
                         "weeklyHours": data["weeklyHours"],
                     }
         except Exception:
@@ -357,8 +374,18 @@ def load_availability_config() -> Dict[str, Any]:
         })
     return {
         "maxDaysAhead": 14,
+        "minBookingNoticeMinutes": DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
         "weeklyHours": weekly_hours,
     }
+
+
+def get_min_booking_notice_minutes() -> int:
+    """Return the configured minimum booking advance notice in minutes."""
+    avail_loader = _dyn("load_availability_config", load_availability_config)
+    cfg = avail_loader() if callable(avail_loader) else {}
+    if not isinstance(cfg, dict):
+        return DEFAULT_MIN_BOOKING_NOTICE_MINUTES
+    return normalize_min_booking_notice_minutes(cfg.get("minBookingNoticeMinutes"))
 
 
 def load_booking_services() -> List[Dict[str, Any]]:
@@ -579,6 +606,9 @@ def booking_availability_error(
     effective_end = end + timedelta(minutes=buf)
     if start < now:
         return "Bookings cannot be made in the past."
+    lead_minutes = _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)()
+    if lead_minutes > 0 and start < now + timedelta(minutes=lead_minutes):
+        return f"Bookings must be made at least {lead_minutes} minutes in advance."
     if start > now + timedelta(days=180):
         return "Bookings can only be made up to 180 days ahead."
 
@@ -1101,7 +1131,7 @@ def _availability_policy_inputs(local_date: Optional[str]) -> Dict[str, Any]:
             "open": selected.get("open"),
             "close": selected.get("close"),
         } if selected else None),
-        "lead_time_minutes": 0,
+        "lead_time_minutes": _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)(),
         "buffer_before_minutes": 0,
         "buffer_after_minutes": 0,
         "booking_horizon_days": 180,
@@ -1210,7 +1240,8 @@ def build_broad_availability_guidance(
     target_date = (now_local + timedelta(days=1)).date() if "tomorrow" in text else now_local.date()
     period_start = datetime.combine(target_date, datetime.min.time(), tzinfo=now_local.tzinfo) + timedelta(hours=start_hour)
     period_end = datetime.combine(target_date, datetime.min.time(), tzinfo=now_local.tzinfo) + timedelta(hours=end_hour)
-    earliest = now_local
+    lead_minutes = _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)()
+    earliest = now_local + timedelta(minutes=lead_minutes)
     cursor = max(period_start, earliest)
     minutes = 15 * ((cursor.minute + 14) // 15)
     cursor = cursor.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
@@ -1637,7 +1668,14 @@ def get_booking_tool_suite(account_key: str) -> Any:
             busy_slots_loader=busy_slots_loader,
             timezone_name=timezone_name,
         )
-    return BookingToolSuite(provider, timezone_name, account_key=account_key)
+    return BookingToolSuite(
+        provider,
+        timezone_name,
+        account_key=account_key,
+        min_notice_minutes_loader=lambda: _dyn(
+            "get_min_booking_notice_minutes", get_min_booking_notice_minutes
+        )(),
+    )
 
 
 def load_booking_reminder_config() -> Dict[str, Any]:
@@ -1846,6 +1884,9 @@ __all__ = [
     "_add_structured_thread_event",
     "_booking_reminder_parts",
     "BOOKING_PROVIDERS",
+    "DEFAULT_MIN_BOOKING_NOTICE_MINUTES",
+    "normalize_min_booking_notice_minutes",
+    "get_min_booking_notice_minutes",
     "load_working_hours",
     "load_availability_config",
     "validate_booking_request",

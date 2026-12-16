@@ -909,6 +909,9 @@ def test_booking_allows_immediate_and_back_to_back_times_but_rejects_overlap(mon
     calendar = FakeCalendar()
     monkeypatch.setattr(main, "calendar_service", calendar)
 
+    assert booking_availability_error(now + timedelta(minutes=1), 30) == "Bookings must be made at least 30 minutes in advance."
+    assert booking_availability_error(now + timedelta(minutes=30), 30) is None
+    monkeypatch.setattr(main, "load_availability_config", lambda: {"maxDaysAhead": 14, "minBookingNoticeMinutes": 0, "weeklyHours": []})
     assert booking_availability_error(now + timedelta(minutes=1), 30) is None
     assert booking_availability_error(now - timedelta(minutes=1), 30) == "Bookings cannot be made in the past."
     candidate = now + timedelta(hours=2)

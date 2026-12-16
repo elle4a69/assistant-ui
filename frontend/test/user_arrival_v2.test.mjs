@@ -258,21 +258,51 @@ test('parking image URL helpers, status normalization, and streamlined Stage 1 l
   const addressIdx = stage1Slice.indexOf('data-testid="arrival-address-card"');
   const mapsIdx = stage1Slice.indexOf('data-testid="arrival-maps-button"');
   const checkinIdx = stage1Slice.indexOf('data-testid="arrival-checkin-button"');
+  const rescheduleIdx = stage1Slice.indexOf('data-testid="arrival-reschedule-toggle"');
+  const cancelIdx = stage1Slice.indexOf('data-testid="arrival-cancel-toggle"');
   const parkingTextIdx = stage1Slice.indexOf('data-testid="arrival-parking-card"');
   const parkingImgIdx = stage1Slice.indexOf('data-testid="arrival-parking-image"');
-  const rescheduleIdx = stage1Slice.indexOf('data-testid="arrival-reschedule-toggle"');
 
   assert.ok(
     addressIdx > 0
       && mapsIdx > addressIdx
       && checkinIdx > mapsIdx
-      && parkingTextIdx > checkinIdx
-      && parkingImgIdx > parkingTextIdx
-      && rescheduleIdx > parkingImgIdx,
-    'Expected Stage 1 order: Address -> Google Maps -> Arrival Button -> Parking Instructions -> Parking Image -> Reschedule/Cancel',
+      && rescheduleIdx > checkinIdx
+      && cancelIdx > rescheduleIdx
+      && parkingTextIdx > cancelIdx
+      && parkingImgIdx > parkingTextIdx,
+    'Expected Stage 1 order: Address -> Google Maps -> Arrival Button -> Reschedule & Cancel -> Parking Instructions -> Parking Image',
   );
   assert.match(clientSrc, /Are you actually parked and ready now\?/);
   assert.match(clientSrc, /Yes, I'm here and ready/);
+});
+
+test('arrival check-in window settings, too-early modal, and Reschedule/Cancel warning modals are wired', async () => {
+  const [settingsSrc, clientSrc] = await Promise.all([
+    readFile(new URL('../src/SettingsView.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/ArrivalClientView.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  // SettingsView exposes both arrivalWindowBeforeMinutes and arrivalWindowAfterMinutes (0..240, default 30)
+  assert.match(settingsSrc, /Check-In Opens Before Start \(mins\)/);
+  assert.match(settingsSrc, /data-testid="arrival-window-before-input"/);
+  assert.match(settingsSrc, /Stay Open After Start \(mins\)/);
+  assert.match(settingsSrc, /data-testid="arrival-window-after-input"/);
+
+  // ArrivalClientView blocks too_early check-ins with a dedicated modal (no bypass button)
+  assert.match(clientSrc, /data-testid="arrival-too-early-modal"/);
+  assert.match(clientSrc, /Check-In Not Open Yet/);
+  assert.match(clientSrc, /earliest check-in time is/);
+
+  // Reschedule & Cancel buttons right under check-in with confirmation warning modals
+  assert.match(clientSrc, /<span>Reschedule<\/span>/);
+  assert.match(clientSrc, /<span>Cancel<\/span>/);
+  assert.match(clientSrc, /data-testid="arrival-reschedule-warning-modal"/);
+  assert.match(clientSrc, /Are you sure you want to reschedule your booking\?/);
+  assert.match(clientSrc, /data-testid="arrival-reschedule-warning-confirm"/);
+  assert.match(clientSrc, /data-testid="arrival-cancel-warning-modal"/);
+  assert.match(clientSrc, /Are you sure you want to cancel your booking\?/);
+  assert.match(clientSrc, /data-testid="arrival-cancel-confirm"/);
 });
 
 test('arrival quick-reply image upload helpers, asset URL resolution, and chat image rendering', async () => {

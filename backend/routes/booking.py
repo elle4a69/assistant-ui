@@ -34,6 +34,7 @@ try:
         BOOKING_PROVIDERS,
         load_working_hours,
         load_availability_config,
+        normalize_min_booking_notice_minutes,
         _booking_reminder_parts,
         build_booking_time_tokens,
         parse_business_datetime,
@@ -72,6 +73,7 @@ except ImportError:
         BOOKING_PROVIDERS,
         load_working_hours,
         load_availability_config,
+        normalize_min_booking_notice_minutes,
         _booking_reminder_parts,
         build_booking_time_tokens,
         parse_business_datetime,
@@ -538,6 +540,9 @@ def get_free_slots_endpoint(
     avail_loader = _dyn("load_availability_config", load_availability_config)
     avail_config = avail_loader() if callable(avail_loader) else {}
     max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
+    min_notice = normalize_min_booking_notice_minutes(
+        avail_config.get("minBookingNoticeMinutes")
+    )
 
     weekly_hours = avail_config.get("weeklyHours") or []
     wh_by_day = {
@@ -556,7 +561,9 @@ def get_free_slots_endpoint(
     tz_hobart = ZoneInfo("Australia/Hobart")
 
     now = datetime.now(tz_hobart)
-    dt = now
+    dt = now + timedelta(minutes=min_notice)
+    if dt.second or dt.microsecond:
+        dt = dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
     minutes = 15 * ((dt.minute + 14) // 15)
     dt = dt.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)

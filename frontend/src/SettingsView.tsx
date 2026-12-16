@@ -61,6 +61,9 @@ import {
   getBookingReminderConfig,
   saveBookingReminderConfig,
   BookingReminderConfig,
+  getAvailabilityConfig,
+  saveAvailabilityConfig,
+  AvailabilityConfig,
   Service,
   getWorkingHours,
   saveWorkingHours,
@@ -284,6 +287,10 @@ export default function SettingsView() {
     template: 'Hi {name}, just a reminder that your booking for {service} is at {time}. See you then. - {provider}',
   });
   const [savingBookingReminder, setSavingBookingReminder] = useState(false);
+  const [availabilityConfig, setAvailabilityConfig] = useState<AvailabilityConfig | null>(null);
+  const [minBookingNoticeMinutes, setMinBookingNoticeMinutes] = useState<number>(30);
+  const [minBookingNoticeInput, setMinBookingNoticeInput] = useState<string>('30');
+  const [savingMinBookingNotice, setSavingMinBookingNotice] = useState(false);
   const [savingServices, setSavingServices] = useState(false);
   const [savingSmsTemplate, setSavingSmsTemplate] = useState(false);
 
@@ -641,6 +648,15 @@ export default function SettingsView() {
     } catch (e) { console.error('AI photos fetch failed:', e); }
     try { setSmsTemplate((await retryOnce(getSmsTemplate)).template); } catch (e) { console.error('sms template fetch failed:', e); }
     try { setBookingReminder(await retryOnce(getBookingReminderConfig)); } catch (e) { console.error('booking reminder settings fetch failed:', e); }
+    try {
+      const avail = await retryOnce(getAvailabilityConfig);
+      setAvailabilityConfig(avail);
+      const notice = typeof avail.minBookingNoticeMinutes === 'number' && Number.isFinite(avail.minBookingNoticeMinutes)
+        ? Math.max(0, Math.min(10080, Math.round(avail.minBookingNoticeMinutes)))
+        : 30;
+      setMinBookingNoticeMinutes(notice);
+      setMinBookingNoticeInput(String(notice));
+    } catch (e) { console.error('availability settings fetch failed:', e); }
     try { setWorkingHours(await retryOnce(getWorkingHours)); } catch (e) { console.error('working hours fetch failed:', e); }
     try {
       const mm = await retryOnce(getMobileMessageConfig);
@@ -1771,6 +1787,34 @@ export default function SettingsView() {
     }
   };
 
+  const handleSaveMinBookingNotice = async () => {
+    const trimmed = minBookingNoticeInput.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isInteger(parsed) || parsed < 0 || parsed > 10080) {
+      triggerBanner('error', 'Minimum booking advance notice must be a whole number between 0 and 10080 minutes.');
+      return;
+    }
+    setSavingMinBookingNotice(true);
+    try {
+      const baseConfig = availabilityConfig ?? await getAvailabilityConfig();
+      const updatedConfig: AvailabilityConfig = {
+        maxDaysAhead: baseConfig.maxDaysAhead,
+        minBookingNoticeMinutes: parsed,
+        weeklyHours: baseConfig.weeklyHours,
+      };
+      await saveAvailabilityConfig(updatedConfig);
+      setAvailabilityConfig(updatedConfig);
+      setMinBookingNoticeMinutes(parsed);
+      setMinBookingNoticeInput(String(parsed));
+      triggerBanner('success', 'Minimum booking advance notice saved.');
+    } catch (err) {
+      console.error(err);
+      triggerBanner('error', err instanceof Error ? err.message : 'Failed to save minimum booking advance notice.');
+    } finally {
+      setSavingMinBookingNotice(false);
+    }
+  };
+
   const handleAddService = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newServiceName.trim()) return;
@@ -2098,8 +2142,14 @@ export default function SettingsView() {
         userEnabled,
         userUsername: userUsername.trim() || 'user',
         userPassword,
-        arrivalWindowBeforeMinutes: Math.max(5, Math.min(240, Number(arrivalWindowBeforeMinutes) || 30)),
-        arrivalWindowAfterMinutes: Math.max(5, Math.min(240, Number(arrivalWindowAfterMinutes) || 30)),
+        arrivalWindowBeforeMinutes: Math.max(
+          0,
+          Math.min(240, Number.isFinite(Number(arrivalWindowBeforeMinutes)) ? Number(arrivalWindowBeforeMinutes) : 30),
+        ),
+        arrivalWindowAfterMinutes: Math.max(
+          0,
+          Math.min(240, Number.isFinite(Number(arrivalWindowAfterMinutes)) ? Number(arrivalWindowAfterMinutes) : 30),
+        ),
         clientManageCutoffMinutes: Math.max(0, Math.min(1440, Number(clientManageCutoffMinutes) || 0)),
         voiceCallEnabled,
         arrivalChatEnabled,
@@ -2133,6 +2183,8 @@ export default function SettingsView() {
       setUserUsername(saved.userUsername || 'user');
       setUserPassword('');
       setHasUserPassword(Boolean(saved.hasUserPassword));
+      setArrivalWindowBeforeMinutes(Number(saved.arrivalWindowBeforeMinutes ?? 30));
+      setArrivalWindowAfterMinutes(Number(saved.arrivalWindowAfterMinutes ?? 30));
       setWebrtcTurnCredential('');
       setHasTurnCredential(Boolean(saved.hasTurnCredential ?? saved.hasWebrtcTurnPassword));
       setArrivalAddress(saved.arrivalAddress || '');
@@ -4128,6 +4180,47 @@ export default function SettingsView() {
                   </button>
                 </div>
 
+                {/* Minimum Booking Advance Notice Section */}
+                <div className="flex flex-col gap-3 pb-5 border-b border-slate-150">
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                      Minimum Booking Advance Notice
+                    </h3>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Clients must book at least this many minutes in advance (applies to online bookings and AI SMS replies). Set to 0 to allow immediate bookings.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                      Require at least
+                      <input
+                        type="number"
+                        min={0}
+                        max={10080}
+                        step={1}
+                        data-testid="min-booking-notice-input"
+                        value={minBookingNoticeInput}
+                        onChange={event => setMinBookingNoticeInput(event.target.value)}
+                        className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      minutes in advance
+                      <span className="text-[10px] font-normal text-slate-400">
+                        (current: {minBookingNoticeMinutes} min)
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="save-min-booking-notice-button"
+                      onClick={handleSaveMinBookingNotice}
+                      disabled={savingMinBookingNotice}
+                      className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingMinBookingNotice ? 'Saving...' : 'Save Notice'}
+                    </button>
+                  </div>
+                </div>
+
                 {/* Services List Section */}
                 <div className="flex flex-col gap-4">
                   <div>
@@ -4913,13 +5006,26 @@ export default function SettingsView() {
             </div>
 
             {/* Arrival Window, Self-Service Cutoff & Alarm Chimes */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Check-In Opens Before Start (mins)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={240}
+                  data-testid="arrival-window-before-input"
+                  value={arrivalWindowBeforeMinutes}
+                  onChange={(e) => setArrivalWindowBeforeMinutes(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Stay Open After Start (mins)</label>
                 <input
                   type="number"
-                  min={5}
+                  min={0}
                   max={240}
+                  data-testid="arrival-window-after-input"
                   value={arrivalWindowAfterMinutes}
                   onChange={(e) => setArrivalWindowAfterMinutes(Number(e.target.value))}
                   className="text-xs border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"

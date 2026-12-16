@@ -627,6 +627,7 @@ class AvailabilitySlotDay(BaseModel):
 
 class AvailabilityConfigInput(BaseModel):
     maxDaysAhead: int = Field(default=14, ge=1, le=365)
+    minBookingNoticeMinutes: Optional[int] = Field(default=None, ge=0, le=10080)
     weeklyHours: List[AvailabilitySlotDay]
 
 

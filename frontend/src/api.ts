@@ -4111,6 +4111,8 @@ export interface AvailabilityConfig {
 
   maxDaysAhead: number;
 
+  minBookingNoticeMinutes?: number;
+
   weeklyHours: AvailabilitySlotDay[];
 
 }

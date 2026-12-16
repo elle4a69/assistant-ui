@@ -98,6 +98,7 @@ try:
         has_overlapping_other_booking,
         load_availability_config,
         load_working_hours,
+        normalize_min_booking_notice_minutes,
         parse_business_datetime,
         queue_booking_notification,
         subtract_busy_interval,
@@ -204,6 +205,7 @@ except ImportError:
         has_overlapping_other_booking,
         load_availability_config,
         load_working_hours,
+        normalize_min_booking_notice_minutes,
         parse_business_datetime,
         queue_booking_notification,
         subtract_busy_interval,
@@ -409,6 +411,12 @@ def activate_arrival(
         raise HTTPException(status_code=410, detail="This arrival link is closed or no longer valid.")
     if win["windowState"] == "expired":
         raise HTTPException(status_code=410, detail="The check-in window for this appointment has passed.")
+    if win["windowState"] == "too_early":
+        before_min = int(win.get("beforeMinutes", 30))
+        raise HTTPException(
+            status_code=400,
+            detail=f"Check-in is not open yet. Earliest check-in is {before_min} minutes before your booking time.",
+        )
 
     if not _bind_legacy_arrival_session(db, candidate):
         db.rollback()
@@ -598,6 +606,9 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
     avail_loader = _dyn("load_availability_config", load_availability_config)
     avail_config = avail_loader() if callable(avail_loader) else {}
     max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
+    min_notice = normalize_min_booking_notice_minutes(
+        avail_config.get("minBookingNoticeMinutes")
+    )
     weekly_hours = avail_config.get("weeklyHours") or []
     wh_by_day = {
         entry["day"]: entry for entry in weekly_hours
@@ -612,8 +623,11 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
                 wh_by_day[d]["slots"] = entry["slots"]
 
     now_local = datetime.now(tz_hobart)
-    minutes = 15 * ((now_local.minute + 14) // 15)
-    cursor = now_local.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
+    earliest = now_local + timedelta(minutes=min_notice)
+    if earliest.second or earliest.microsecond:
+        earliest = earliest.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    minutes = 15 * ((earliest.minute + 14) // 15)
+    cursor = earliest.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
     limit_dt = cursor + timedelta(days=max_days_ahead)
 
     cs = _dyn("calendar_service", calendar_service)

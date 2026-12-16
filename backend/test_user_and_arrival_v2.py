@@ -117,13 +117,13 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     token = urlparse(invite_res.json()["link"]).path.rsplit("/", 1)[1]
     sess_id = invite_res.json()["session"]["id"]
 
-    # Status returns 200 OK with immediate windowState == "open", allowCallBeforeCheckin, and service-fallback amount
+    # Status returns 200 OK with windowState == "too_early" (3h ahead > 30m default), allowCallBeforeCheckin, and service-fallback amount
     st = public_client.post("/api/arrival/status", json={"inviteToken": token})
     assert st.status_code == 200
     st_json = st.json()
-    assert st_json["windowState"] == "open"
+    assert st_json["windowState"] == "too_early"
     assert st_json["windowOpensAt"] is not None
-    assert st_json["canCheckIn"] is True
+    assert st_json["canCheckIn"] is False
     assert st_json["canModifyBooking"] is True
     assert st_json["allowCallBeforeCheckin"] is False
     assert st_json["booking"]["amount"] == 195
@@ -132,6 +132,11 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     assert st_json["arrivalParkingInstructions"] == ""
     assert st_json["arrivalGoogleMapsUrl"] == ""
     assert "don't close this window" in st_json["arrivalWelcomeMessage"]
+
+    # Attempting to check in outside the 30-minute window fails closed with 400
+    act_too_early = public_client.post("/api/arrival/activate", json={"inviteToken": token})
+    assert act_too_early.status_code == 400
+    assert "30 minutes" in act_too_early.json()["detail"]
 
     # Invalid arrivalGoogleMapsUrl is rejected with 422
     bad_maps = admin_client.post(
@@ -191,8 +196,28 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     assert "customerPhone" not in emp_item["booking"]
     assert "threadId" not in emp_item
 
-    # Immediate check-in succeeds without posting an automatic provider welcome message
-    act_now = public_client.post("/api/arrival/activate", json={"inviteToken": token})
+    # Create a booking inside the 30-minute check-in window (10 minutes from now)
+    start_soon = datetime.now(tz_hobart) + timedelta(minutes=10)
+    invite_open = admin_client.post(
+        "/api/arrival/admin/bookings/bk-open-1/invite",
+        json={
+            "summary": "Taylor - Massage (Tori)",
+            "customerPhone": "+61411222333",
+            "smsAccountKey": "primary",
+            "startTime": start_soon.isoformat(),
+            "endTime": (start_soon + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert invite_open.status_code == 200
+    open_token = urlparse(invite_open.json()["link"]).path.rsplit("/", 1)[1]
+
+    st_open = public_client.post("/api/arrival/status", json={"inviteToken": open_token})
+    assert st_open.status_code == 200
+    assert st_open.json()["windowState"] == "open"
+    assert st_open.json()["canCheckIn"] is True
+
+    # Check-in inside the window succeeds without posting an automatic provider welcome message
+    act_now = public_client.post("/api/arrival/activate", json={"inviteToken": open_token})
     assert act_now.status_code == 200
     act_json = act_now.json()
     assert act_json["alreadyActivated"] is False
@@ -204,7 +229,7 @@ def test_arrival_window_too_early_vs_open_and_idempotent_for_booking(phase2_env)
     assert len(provider_msgs) == 0
 
     # Idempotent re-activation also does not insert any automatic provider message
-    act_again = public_client.post("/api/arrival/activate", json={"inviteToken": token})
+    act_again = public_client.post("/api/arrival/activate", json={"inviteToken": open_token})
     assert act_again.status_code == 200
     assert act_again.json()["alreadyActivated"] is True
     assert len([m for m in act_again.json()["session"]["messages"] if m["sender"] == "provider"]) == 0
