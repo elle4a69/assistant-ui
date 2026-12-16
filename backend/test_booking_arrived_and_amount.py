@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -355,3 +356,121 @@ def test_update_booking_persists_amount_edit_zero_and_clear(monkeypatch):
             db=db,
         )
     assert exc_info.value.status_code == 422
+
+
+def test_admin_booking_status_changes_validation_and_arrived_overrides(monkeypatch):
+    db = _make_db()
+    monkeypatch.setattr(booking_routes.calendar_service, "_get_service", lambda: None)
+    monkeypatch.setattr(booking_routes.calendar_service, "invalidate_bookings_cache", lambda: None)
+    monkeypatch.setattr(booking_routes, "publish_user_event", lambda **kwargs: None)
+    monkeypatch.setattr(booking_routes, "_queue_booking_notification", lambda *args, **kwargs: None)
+
+    now = datetime.utcnow()
+    b_no_session = CalendarEvent(
+        id="booking-status-no-session",
+        customer_phone="+61400000021",
+        summary="Chris - 1 hr GFE (Tori)",
+        start_time=now + timedelta(hours=1),
+        end_time=now + timedelta(hours=2),
+        status="scheduled",
+        amount=500,
+    )
+    b_with_session = CalendarEvent(
+        id="booking-status-with-session",
+        customer_phone="+61400000022",
+        summary="Matt - 1 hr PSE (Tori)",
+        start_time=now + timedelta(hours=3),
+        end_time=now + timedelta(hours=4),
+        status="scheduled",
+        amount=600,
+    )
+    db.add_all([b_no_session, b_with_session])
+    db.add(
+        ArrivalSession(
+            id="sess-override-1",
+            booking_id=b_with_session.id,
+            invite_token_hash="hash-override-1",
+            status="active",
+            expires_at=now + timedelta(hours=6),
+            activated_at=now,
+        )
+    )
+    db.add(
+        ArrivalChatMessage(
+            id="msg-override-client",
+            session_id="sess-override-1",
+            sender="client",
+            text="I have arrived outside",
+        )
+    )
+    db.commit()
+
+    # 1. All 5 admin statuses are accepted by PUT
+    for valid_status in ("arrived", "not_arrived", "no_show", "cancelled", "scheduled"):
+        res = booking_routes.update_booking_endpoint(
+            booking_id=b_no_session.id,
+            payload=UpdateBookingInput.model_validate({"status": valid_status}),
+            db=db,
+        )
+        assert res["status"] == valid_status
+
+    # 2. Invalid status fails closed with ValidationError (422 at FastAPI boundary) and 422 in route guard
+    with pytest.raises(ValidationError):
+        UpdateBookingInput.model_validate({"status": "unknown_status"})
+
+    with pytest.raises(HTTPException) as exc_info:
+        booking_routes.update_booking_endpoint(
+            booking_id=b_no_session.id,
+            payload=SimpleNamespace(
+                summary=None,
+                customerPhone=None,
+                startTime=None,
+                endTime=None,
+                status="unknown_status",
+                notes=None,
+                amount=None,
+                model_fields_set={"status"},
+            ),
+            db=db,
+        )
+    assert exc_info.value.status_code == 422
+
+    # 3. Setting status="arrived" makes GET return arrived=True even with no ArrivalSession
+    put_arrived = booking_routes.update_booking_endpoint(
+        booking_id=b_no_session.id,
+        payload=UpdateBookingInput.model_validate({"status": "arrived"}),
+        db=db,
+    )
+    assert put_arrived["status"] == "arrived"
+    assert put_arrived["arrived"] is True
+    assert put_arrived["arrivedAt"] is None
+
+    # 4. Setting status="not_arrived" makes GET return arrived=False even when activated ArrivalSession + client msg exists
+    put_not_arrived = booking_routes.update_booking_endpoint(
+        booking_id=b_with_session.id,
+        payload=UpdateBookingInput.model_validate({"status": "not_arrived"}),
+        db=db,
+    )
+    assert put_not_arrived["status"] == "not_arrived"
+    assert put_not_arrived["arrived"] is False
+    assert put_not_arrived["arrivedAt"] == now.isoformat() + "Z"
+
+    rows = booking_routes.get_bookings(request=_fake_request("admin"), db=db, include_past=True)
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[b_no_session.id]["status"] == "arrived"
+    assert by_id[b_no_session.id]["arrived"] is True
+    assert by_id[b_no_session.id]["arrivedAt"] is None
+    assert by_id[b_with_session.id]["status"] == "not_arrived"
+    assert by_id[b_with_session.id]["arrived"] is False
+    assert by_id[b_with_session.id]["arrivedAt"] == now.isoformat() + "Z"
+
+    # 5. Restoring status="scheduled" on b_with_session restores automatic ArrivalSession arrival detection
+    put_scheduled = booking_routes.update_booking_endpoint(
+        booking_id=b_with_session.id,
+        payload=UpdateBookingInput.model_validate({"status": "scheduled"}),
+        db=db,
+    )
+    assert put_scheduled["arrived"] is True
+    rows_after = booking_routes.get_bookings(request=_fake_request("admin"), db=db, include_past=True)
+    by_id_after = {row["id"]: row for row in rows_after}
+    assert by_id_after[b_with_session.id]["arrived"] is True

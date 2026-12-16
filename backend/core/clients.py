@@ -663,7 +663,7 @@ class GoogleCalendarService:
                         & (CalendarEvent.end_time > start_naive - timedelta(minutes=lookback_minutes)),
                         or_(
                             CalendarEvent.status.is_(None),
-                            ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+                            ~CalendarEvent.status.in_(["cancelled", "canceled", "no_show"]),
                         ),
                     )
                     if google_success:

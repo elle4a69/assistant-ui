@@ -207,12 +207,44 @@ test('arrived scheduled bookings qualify for totals while unarrived, cancelled, 
   assert.equal(totals.grandNetShare40, 340);
 });
 
-test('BookingsView wires admin-only Total, Net, 40% of Net testids, edit amount input, and add-ons warning', () => {
+test('explicit status arrived qualifies and status not_arrived is excluded even if arrived flag is true', () => {
+  const explicitArrived = {
+    amount: 550,
+    summary: 'Chris - 1 hr GFE (Tori)',
+    status: 'arrived',
+    providerName: 'Tori',
+    arrived: false,
+  };
+  const explicitNotArrived = {
+    amount: 600,
+    summary: 'Matt - 1 hr PSE + Natural Sex (Tori)',
+    status: 'not_arrived',
+    providerName: 'Tori',
+    arrived: true,
+  };
+
+  assert.equal(isBookingQualifiedForTotals(explicitArrived), true);
+  assert.equal(isBookingQualifiedForTotals(explicitNotArrived), false);
+
+  const totals = calculateCompletedBookingTotals([explicitArrived, explicitNotArrived], ADDONS);
+  assert.deepEqual(totals.rows, [['Tori', 550]]);
+  assert.equal(totals.grandTotal, 550);
+  assert.equal(totals.totalNaturalDeduction, 0);
+  assert.equal(totals.grandNet, 550);
+  assert.equal(totals.grandNetShare40, 220);
+});
+
+test('BookingsView wires admin-only Total, Net, 40% of Net testids, edit amount input, status selectors, and add-ons warning', () => {
   assert.match(bookingsViewSource, /data-testid="bookings-totals-total"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-net"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-net-40"/);
   assert.match(bookingsViewSource, /data-testid="bookings-totals-addons-warning"/);
   assert.match(bookingsViewSource, /data-testid="edit-booking-amount-input"/);
+  assert.match(bookingsViewSource, /data-testid=\{`booking-status-select-\$\{booking\.id\}`\}/);
+  assert.match(bookingsViewSource, /aria-label="Booking status"/);
+  assert.match(bookingsViewSource, /data-testid="edit-booking-status-select"/);
+  assert.match(bookingsViewSource, /value:\s*'not_arrived'/);
+  assert.match(bookingsViewSource, /value:\s*'arrived'/);
   assert.match(bookingsViewSource, /Arrived &amp; completed bookings/);
   assert.match(bookingsViewSource, /getServiceAddons\(\)/);
 });

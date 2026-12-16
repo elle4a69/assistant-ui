@@ -369,7 +369,7 @@ export interface CalendarBooking {
   threadId?: string | null;
   startTime: string;
   endTime: string;
-  status?: 'scheduled' | 'completed' | 'no_show' | 'cancelled';
+  status?: 'scheduled' | 'arrived' | 'not_arrived' | 'completed' | 'no_show' | 'cancelled';
   notes?: string;
   providerName?: string | null;
   amount?: number | null;
@@ -1641,9 +1641,8 @@ export async function updateBooking(id: string, payload: Partial<CalendarBooking
   });
 
   if (!response.ok) {
-
-    throw new Error(`Failed to update booking: ${response.statusText}`);
-
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to update booking: ${response.statusText}`));
   }
 
   return response.json();

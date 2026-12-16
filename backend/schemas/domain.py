@@ -406,12 +406,24 @@ class AdminLoginInput(BaseModel):
 
 # --- Booking & Calendar Schemas ---
 
+ALLOWED_BOOKING_STATUSES = (
+    "scheduled",
+    "arrived",
+    "not_arrived",
+    "completed",
+    "no_show",
+    "cancelled",
+)
+
+
 class UpdateBookingInput(BaseModel):
     summary: Optional[str] = None
     customerPhone: Optional[str] = None
     startTime: Optional[str] = None
     endTime: Optional[str] = None
-    status: Optional[str] = None
+    status: Optional[
+        Literal["scheduled", "arrived", "not_arrived", "completed", "no_show", "cancelled"]
+    ] = None
     notes: Optional[str] = None
     amount: Optional[int] = None
 

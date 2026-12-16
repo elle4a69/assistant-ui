@@ -29,7 +29,12 @@ try:
         redact_phone_numbers,
     )
     from backend.models.domain import ArrivalChatMessage, ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
-    from backend.schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
+    from backend.schemas.domain import (
+        ALLOWED_BOOKING_STATUSES,
+        UpdateBookingInput,
+        BookingReminderInput,
+        ManualBookingInput,
+    )
     from backend.services.booking_service import (
         BOOKING_PROVIDERS,
         load_working_hours,
@@ -68,7 +73,12 @@ except ImportError:
         redact_phone_numbers,
     )
     from models.domain import ArrivalChatMessage, ArrivalSession, CalendarEvent, Thread, Message, ThreadEvent
-    from schemas.domain import UpdateBookingInput, BookingReminderInput, ManualBookingInput
+    from schemas.domain import (
+        ALLOWED_BOOKING_STATUSES,
+        UpdateBookingInput,
+        BookingReminderInput,
+        ManualBookingInput,
+    )
     from services.booking_service import (
         BOOKING_PROVIDERS,
         load_working_hours,
@@ -96,6 +106,47 @@ except ImportError:
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _compute_booking_arrived(status: Optional[str], arrived_at: Optional[datetime]) -> bool:
+    """Compute whether a booking counts as arrived, honoring explicit Admin status overrides."""
+    normalized = str(status or "scheduled").strip().casefold()
+    if normalized == "arrived":
+        return True
+    if normalized in ("not_arrived", "no_show", "cancelled", "canceled"):
+        return False
+    return bool(arrived_at is not None)
+
+
+def _fetch_arrived_at_by_booking_ids(db: Session, booking_ids: List[str]) -> Dict[str, datetime]:
+    """Return latest activated_at timestamp per booking that has an activated session with a client message."""
+    arrived_at_by_booking_id: Dict[str, datetime] = {}
+    if not booking_ids:
+        return arrived_at_by_booking_id
+    for booking_id_val, max_activated_at in (
+        db.query(
+            ArrivalSession.booking_id,
+            func.max(ArrivalSession.activated_at),
+        )
+        .join(
+            ArrivalChatMessage,
+            ArrivalChatMessage.session_id == ArrivalSession.id,
+        )
+        .filter(
+            ArrivalSession.booking_id.in_(booking_ids),
+            ArrivalSession.activated_at.isnot(None),
+            ArrivalChatMessage.sender == "client",
+            or_(
+                func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
+                func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
+            ),
+        )
+        .group_by(ArrivalSession.booking_id)
+        .all()
+    ):
+        if booking_id_val and max_activated_at is not None:
+            arrived_at_by_booking_id[booking_id_val] = max_activated_at
+    return arrived_at_by_booking_id
 
 
 def _resolve_booking_addons(
@@ -274,31 +325,7 @@ def get_bookings(
             results_by_slot.setdefault((de_start_str, de.customer_phone), new_item)
             
     booking_ids = [item["id"] for item in results if item.get("id")]
-    arrived_at_by_booking_id: Dict[str, datetime] = {}
-    if booking_ids:
-        for booking_id_val, max_activated_at in (
-            db.query(
-                ArrivalSession.booking_id,
-                func.max(ArrivalSession.activated_at),
-            )
-            .join(
-                ArrivalChatMessage,
-                ArrivalChatMessage.session_id == ArrivalSession.id,
-            )
-            .filter(
-                ArrivalSession.booking_id.in_(booking_ids),
-                ArrivalSession.activated_at.isnot(None),
-                ArrivalChatMessage.sender == "client",
-                or_(
-                    func.trim(func.coalesce(ArrivalChatMessage.text, "")) != "",
-                    func.trim(func.coalesce(ArrivalChatMessage.image_url, "")) != "",
-                ),
-            )
-            .group_by(ArrivalSession.booking_id)
-            .all()
-        ):
-            if booking_id_val and max_activated_at is not None:
-                arrived_at_by_booking_id[booking_id_val] = max_activated_at
+    arrived_at_by_booking_id = _fetch_arrived_at_by_booking_ids(db, booking_ids)
 
     is_user = getattr(getattr(request, "state", None), "auth_role", None) == "user"
     for item in results:
@@ -308,7 +335,7 @@ def get_bookings(
         item["clientName"] = client_name
         item["serviceName"] = raw_service
         arrived_at = arrived_at_by_booking_id.get(item.get("id"))
-        item["arrived"] = bool(arrived_at is not None)
+        item["arrived"] = _compute_booking_arrived(item.get("status"), arrived_at)
         item["arrivedAt"] = (arrived_at.isoformat() + "Z") if arrived_at is not None else None
         if is_user:
             item["summary"] = redact_phone_numbers(raw_summary)
@@ -379,6 +406,11 @@ def update_booking_endpoint(
     if payload.customerPhone is not None:
         booking.customer_phone = payload.customerPhone
     if payload.status is not None:
+        if payload.status not in ALLOWED_BOOKING_STATUSES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid booking status: {payload.status}",
+            )
         booking.status = payload.status
     if payload.notes is not None:
         booking.notes = payload.notes
@@ -459,6 +491,8 @@ def update_booking_endpoint(
             "bookingId": str(booking.id),
         },
     )
+    booking_status = getattr(booking, "status", "scheduled") or "scheduled"
+    arrived_at = _fetch_arrived_at_by_booking_ids(db, [str(booking.id)]).get(str(booking.id))
     return {
         "id": booking.id,
         "customerPhone": booking.customer_phone,
@@ -467,11 +501,13 @@ def update_booking_endpoint(
         "threadId": booking.thread_id,
         "startTime": format_booking_dt(booking.start_time),
         "endTime": format_booking_dt(booking.end_time),
-        "status": getattr(booking, "status", "scheduled") or "scheduled",
+        "status": booking_status,
         "notes": getattr(booking, "notes", "") or "",
         "providerName": _booking_reminder_parts(booking.summary, booking.sms_account_key)[2],
         "amount": booking.amount,
         "bufferMinutes": max(0, int(getattr(booking, "buffer_minutes", 0) or 0)),
+        "arrived": _compute_booking_arrived(booking_status, arrived_at),
+        "arrivedAt": (arrived_at.isoformat() + "Z") if arrived_at is not None else None,
     }
 
 

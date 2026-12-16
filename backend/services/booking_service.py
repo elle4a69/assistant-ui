@@ -571,7 +571,7 @@ def has_overlapping_other_booking(
             CalendarEvent.end_time > s_naive - timedelta(minutes=lookback_minutes),
             or_(
                 CalendarEvent.status.is_(None),
-                ~CalendarEvent.status.in_(["cancelled", "canceled"]),
+                ~CalendarEvent.status.in_(["cancelled", "canceled", "no_show"]),
             ),
         ).all()
         if not include_buffers:

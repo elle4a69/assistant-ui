@@ -144,7 +144,32 @@ function formatTime(date: Date): string {
   });
 }
 
-type StatusType = 'scheduled' | 'completed' | 'no_show' | 'cancelled';
+type StatusType = 'scheduled' | 'arrived' | 'not_arrived' | 'completed' | 'no_show' | 'cancelled';
+
+const ADMIN_BOOKING_STATUS_OPTIONS: Array<{ value: StatusType; label: string }> = [
+  { value: 'scheduled', label: 'Scheduled' },
+  { value: 'arrived', label: 'Arrived' },
+  { value: 'not_arrived', label: 'Not Arrived' },
+  { value: 'no_show', label: 'No-Show' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const BOOKING_STATUS_LABELS: Record<StatusType, string> = {
+  scheduled: 'Scheduled',
+  arrived: 'Arrived',
+  not_arrived: 'Not Arrived',
+  completed: 'Completed',
+  no_show: 'No-Show',
+  cancelled: 'Cancelled',
+};
+
+function getEffectiveBookingStatus(booking: Pick<CalendarBooking, 'status' | 'arrived'>): StatusType {
+  const st = (booking.status || 'scheduled') as StatusType;
+  if (st === 'scheduled' && booking.arrived) {
+    return 'arrived';
+  }
+  return st;
+}
 
 function StatusBadge({
   status,
@@ -156,7 +181,7 @@ function StatusBadge({
   arrivedTestId?: string;
 }) {
   const st = status || 'scheduled';
-  if (arrived && st !== 'no_show' && st !== 'cancelled') {
+  if (st === 'arrived' || (arrived && st !== 'not_arrived' && st !== 'no_show' && st !== 'cancelled')) {
     return (
       <span
         data-testid={arrivedTestId}
@@ -167,26 +192,38 @@ function StatusBadge({
     );
   }
   switch (st) {
-    case 'no_show':
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
-          <UserX className="w-2.5 h-2.5" /> No-Show
-        </span>
-      );
-    case 'cancelled':
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
-          <X className="w-2.5 h-2.5" /> Cancelled
-        </span>
-      );
-    default:
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
-          <Clock className="w-2.5 h-2.5" /> Scheduled
-        </span>
-      );
-  }
-}
+    case 'not_arrived':
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
+          <AlertCircle className="w-2.5 h-2.5" /> Not Arrived
+        </span>
+      );
+    case 'no_show':
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+          <UserX className="w-2.5 h-2.5" /> No-Show
+        </span>
+      );
+    case 'cancelled':
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+          <X className="w-2.5 h-2.5" /> Cancelled
+        </span>
+      );
+    case 'completed':
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+          <CheckCircle2 className="w-2.5 h-2.5" /> Completed
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+          <Clock className="w-2.5 h-2.5" /> Scheduled
+        </span>
+      );
+  }
+}
 
 interface BookingCardProps {
   booking: CalendarBooking;
@@ -202,7 +239,8 @@ interface BookingCardProps {
   onResizeStart: (e: React.MouseEvent, bookingId: string) => void;
   onEdit: (booking: CalendarBooking) => void;
   onDelete: (id: string) => void;
-  onStatusChange: (booking: CalendarBooking, status: StatusType) => void;
+  onStatusChange: (bookingId: string, status: StatusType) => void;
+  updatingStatusId: string | null;
   onOpenThread: (booking: CalendarBooking) => void;
   onCreateArrivalLink: (booking: CalendarBooking) => void;
   onOpenArrivalShortcut: (booking: CalendarBooking) => void;
@@ -213,7 +251,7 @@ function BookingCard({
   booking, isUser, isInArrivalWindow, openingArrivalId,
   topPx, heightPx, isExpanded, isDragging,
   onToggleExpand, onDragStart, onResizeStart,
-  onEdit, onDelete, onStatusChange, onOpenThread, onCreateArrivalLink, onOpenArrivalShortcut
+  onEdit, onDelete, onStatusChange, updatingStatusId, onOpenThread, onCreateArrivalLink, onOpenArrivalShortcut
 }: BookingCardProps) {
   const sDate = new Date(booking.startTime);
   const eDate = new Date(booking.endTime);
@@ -227,15 +265,22 @@ function BookingCard({
   const priceLabel = typeof booking.amount === 'number' ? `$${booking.amount.toLocaleString('en-AU')}` : '';
 
   const statusColor: Record<string, string> = {
+    arrived: 'border-l-teal-500 bg-teal-50/80',
     completed: 'border-l-emerald-500 bg-emerald-50/90',
-    no_show: 'border-l-amber-400 bg-amber-50/90',
-    cancelled: 'border-l-rose-400 bg-rose-50/90',
+    not_arrived: 'border-l-amber-400 bg-amber-50/90',
+    no_show: 'border-l-rose-400 bg-rose-50/90',
+    cancelled: 'border-l-slate-400 bg-slate-100/90',
     scheduled: 'border-l-indigo-500 bg-white',
   };
   const colorClass =
-    booking.arrived && booking.status !== 'no_show' && booking.status !== 'cancelled'
-      ? 'border-l-teal-500 bg-teal-50/80'
+    booking.status === 'arrived' ||
+    (booking.arrived &&
+      booking.status !== 'not_arrived' &&
+      booking.status !== 'no_show' &&
+      booking.status !== 'cancelled')
+      ? statusColor.arrived
       : statusColor[booking.status || 'scheduled'] || statusColor.scheduled;
+  const effectiveStatus = getEffectiveBookingStatus(booking);
 
   return (
     <div
@@ -328,11 +373,26 @@ function BookingCard({
               <p className="text-[9px] text-slate-400 italic leading-tight line-clamp-2">{booking.notes}</p>
             )}
             <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-              <button
+              <select
+                data-testid={`booking-status-select-${booking.id}`}
+                aria-label="Booking status"
+                value={effectiveStatus}
+                disabled={updatingStatusId === booking.id}
                 onMouseDown={e => e.stopPropagation()}
-                onClick={e => { e.stopPropagation(); onStatusChange(booking, 'no_show'); }}
-                className={`px-1.5 py-0.5 text-[8px] font-bold rounded cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
-              >No-Show</button>
+                onClick={e => e.stopPropagation()}
+                onChange={e => {
+                  e.stopPropagation();
+                  onStatusChange(booking.id, e.target.value as StatusType);
+                }}
+                className="px-1.5 py-0.5 text-[8px] font-bold rounded bg-white text-slate-700 border border-slate-200 cursor-pointer focus:outline-none focus:ring-1 focus:ring-rose-500 disabled:opacity-50"
+              >
+                {ADMIN_BOOKING_STATUS_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+                {effectiveStatus === 'completed' && (
+                  <option value="completed">Completed</option>
+                )}
+              </select>
               <button
                 onMouseDown={e => e.stopPropagation()}
                 onClick={e => { e.stopPropagation(); onEdit(booking); }}
@@ -404,6 +464,7 @@ export default function BookingsView({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [arrivalLink, setArrivalLink] = useState<{ booking: CalendarBooking; link: string } | null>(null);
   const [generatingArrivalId, setGeneratingArrivalId] = useState<string | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
   useEffect(() => {
     if (controlledTab === 'availability') {
@@ -607,16 +668,33 @@ export default function BookingsView({
     };
   }, [selectedDate, workingHours]);
 
-  const handleUpdateStatus = async (booking: CalendarBooking, newStatus: StatusType) => {
+  const handleStatusChange = async (bookingId: string, nextStatus: StatusType) => {
     if (isUser) return;
+    setUpdatingStatusId(bookingId);
+    setError(null);
     try {
-      const updated = await updateBooking(booking.id, { status: newStatus });
-      setBookings(prev => prev.map(b => b.id === booking.id ? { ...b, status: newStatus, ...updated } : b));
-      setSuccessMsg(`Marked as ${newStatus.replace('_', ' ')}.`);
-    } catch {
-      setError('Failed to update status.');
-    }
-  };
+      const updated = await updateBooking(bookingId, { status: nextStatus });
+      setBookings(prev =>
+        prev.map(b => {
+          if (b.id !== bookingId) return b;
+          const nextArrived =
+            typeof updated.arrived === 'boolean'
+              ? updated.arrived
+              : nextStatus === 'arrived'
+                ? true
+                : nextStatus === 'not_arrived' || nextStatus === 'no_show' || nextStatus === 'cancelled'
+                  ? false
+                  : b.arrived;
+          return { ...b, ...updated, status: updated.status || nextStatus, arrived: nextArrived };
+        }),
+      );
+      setSuccessMsg(`Status updated to ${BOOKING_STATUS_LABELS[nextStatus]}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update booking status.');
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
 
   const confirmDelete = async (id: string) => {
     if (isUser) return;
@@ -641,7 +719,7 @@ export default function BookingsView({
       dateStr: startParts.date,
       startTimeStr: `${String(startParts.hour).padStart(2, '0')}:${String(startParts.minute).padStart(2, '0')}`,
       endTimeStr: `${String(endParts.hour).padStart(2, '0')}:${String(endParts.minute).padStart(2, '0')}`,
-      status: (booking.status as StatusType) || 'scheduled',
+      status: getEffectiveBookingStatus(booking),
       notes: booking.notes || '',
       amount: typeof booking.amount === 'number' && Number.isFinite(booking.amount) ? String(booking.amount) : ''
     });
@@ -672,12 +750,26 @@ export default function BookingsView({
         notes: editForm.notes,
         amount: parsedAmount
       };
-      const updated = await updateBooking(editingBooking.id, payload);
-      setBookings(prev => prev.map(b => b.id === editingBooking.id ? { ...b, ...payload, ...updated } : b));
-      setEditingBooking(null);
-      setSuccessMsg('Appointment updated.');
-    } catch {
-      setError('Failed to save changes.');
+      const updated = await updateBooking(editingBooking.id, payload);
+      setBookings(prev =>
+        prev.map(b => {
+          if (b.id !== editingBooking.id) return b;
+          const nextStatus = (updated.status || payload.status) as StatusType;
+          const nextArrived =
+            typeof updated.arrived === 'boolean'
+              ? updated.arrived
+              : nextStatus === 'arrived'
+                ? true
+                : nextStatus === 'not_arrived' || nextStatus === 'no_show' || nextStatus === 'cancelled'
+                  ? false
+                  : b.arrived;
+          return { ...b, ...payload, ...updated, status: nextStatus, arrived: nextArrived };
+        }),
+      );
+      setEditingBooking(null);
+      setSuccessMsg('Appointment updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save changes.');
     }
   };
 
@@ -1126,7 +1218,8 @@ export default function BookingsView({
                     onResizeStart={handleResizeStart}
                     onEdit={startEditing}
                     onDelete={id => setDeleteConfirmBookingId(id)}
-                    onStatusChange={handleUpdateStatus}
+                    onStatusChange={(bookingId, nextStatus) => void handleStatusChange(bookingId, nextStatus)}
+                    updatingStatusId={updatingStatusId}
                     onOpenThread={openCustomerThread}
                     onCreateArrivalLink={generateArrivalLink}
                     onOpenArrivalShortcut={openBookingArrivalShortcut}
@@ -1304,10 +1397,21 @@ export default function BookingsView({
                           disabled={generatingArrivalId !== null || booking.status === 'cancelled'}
                           className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-200 disabled:opacity-50"
                         ><Link2 className="w-3.5 h-3.5" />{generatingArrivalId === booking.id ? 'Creating…' : 'Arrival link'}</button>
-                        <button
-                          onClick={() => handleUpdateStatus(booking, 'no_show')}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-xl cursor-pointer ${booking.status === 'no_show' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}
-                        >No-Show</button>
+                        <select
+                          data-testid={`booking-status-select-${booking.id}`}
+                          aria-label="Booking status"
+                          value={getEffectiveBookingStatus(booking)}
+                          disabled={updatingStatusId === booking.id}
+                          onChange={e => void handleStatusChange(booking.id, e.target.value as StatusType)}
+                          className="px-2.5 py-1 text-xs font-bold rounded-xl bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer disabled:opacity-50"
+                        >
+                          {ADMIN_BOOKING_STATUS_OPTIONS.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
+                          {getEffectiveBookingStatus(booking) === 'completed' && (
+                            <option value="completed">Completed</option>
+                          )}
+                        </select>
                       </div>
                       <div className="flex items-center gap-1">
                         <button
@@ -1414,12 +1518,19 @@ export default function BookingsView({
                   <input type="date" value={editForm.dateStr} onChange={e => setEditForm(p => ({ ...p, dateStr: e.target.value }))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-bold" />
                 </div>
                 <div>
-                  <label className="block mb-1 text-slate-500 font-bold">Status</label>
-                  <select value={editForm.status} onChange={e => setEditForm(p => ({ ...p, status: e.target.value as StatusType }))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-bold">
-                    <option value="scheduled">Scheduled 🔵</option>
-                    <option value="completed">Completed 🟢</option>
-                    <option value="no_show">No-Show 🟠</option>
-                    <option value="cancelled">Cancelled 🔴</option>
+                  <label className="block mb-1 text-slate-500 font-bold">Status</label>
+                  <select
+                    data-testid="edit-booking-status-select"
+                    value={editForm.status}
+                    onChange={e => setEditForm(p => ({ ...p, status: e.target.value as StatusType }))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500 text-slate-800 font-bold"
+                  >
+                    {ADMIN_BOOKING_STATUS_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                    {editForm.status === 'completed' && (
+                      <option value="completed">Completed</option>
+                    )}
                   </select>
                 </div>
               </div>

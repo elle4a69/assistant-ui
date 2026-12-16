@@ -108,10 +108,10 @@ export function isBookingQualifiedForTotals(booking: BookingTotalsInput): boolea
   if (typeof booking.amount !== 'number' || !Number.isFinite(booking.amount)) {
     return false;
   }
-  if (booking.status === 'cancelled' || booking.status === 'no_show') {
+  if (booking.status === 'cancelled' || booking.status === 'no_show' || booking.status === 'not_arrived') {
     return false;
   }
-  return booking.status === 'completed' || booking.arrived === true;
+  return booking.status === 'arrived' || booking.status === 'completed' || booking.arrived === true;
 }
 
 export function calculateCompletedBookingTotals(
