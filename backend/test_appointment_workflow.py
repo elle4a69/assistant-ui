@@ -287,7 +287,10 @@ def test_buffer_ignoring_late_reschedule_and_continuous_monitoring_reset(wf_env,
     assert case.eta_communicated_at is None
     assert len(stub_sms.sent) == 1
     assert any(ev[0] == "calendar_refresh" for ev in published_events)
-    assert any(ev[0] == "appointment_assistant_alert" for ev in published_events)
+    # Routine autonomous reschedules post a silent FYI (requires_alert=False), not a loud alert
+    assert not any(ev[0] == "appointment_assistant_alert" for ev in published_events)
+    fyi_msgs = db.query(AppointmentAssistantMessage).filter_by(booking_id=booking1.id).all()
+    assert any("Auto-rescheduled" in m.text and not m.requires_alert for m in fyi_msgs)
     db.close()
 
 
@@ -341,9 +344,9 @@ def test_confirmed_booking_conflict_offers_alternatives_and_escalates(wf_env, mo
                 "eta_minutes_from_now": 14,
                 "requested_start_iso": "2026-12-10T14:20:00+11:00",
                 "summary_for_staff": "Client wants 2:20 PM.",
-                "reply_to_client": "Checking availability for 2:20 PM.",
+                "reply_to_client": "All good, I moved you to 2:20 PM.",
             })
-        return "2:20 PM overlaps another booking — we can fit you in at 3:00 PM instead. Does that work?"
+        return "Hey Sam, still on track for 2:30? What's your rough ETA?"
 
     monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_handler))
 
@@ -354,19 +357,26 @@ def test_confirmed_booking_conflict_offers_alternatives_and_escalates(wf_env, mo
         received_at_utc=now_utc,
     )
     assert res["handled"] is True
-    assert res["outcome"] == "conflict_escalated"
-    assert len(res["alternatives"]) >= 1
-    # Confirmed booking at 14:30-15:00 untouched; earliest alternative is 15:00
-    assert res["alternatives"][0]["start"].startswith("2026-12-10T15:00:00")
+    assert res["outcome"] == "auto_rescheduled"
+    assert res["ripple"]["triggered"] is True
+    assert res["ripple"]["phase"] == "eta_check"
 
     db.refresh(booking1)
     db.refresh(case)
-    assert booking1.start_time == base_day  # Not silently moved into conflict
-    assert case.state == "awaiting_user_decision"
-    assert case.requires_user_attention is True
-    assert case.proposed_start_time == datetime(2026, 12, 10, 15, 0, 0)
-    assert len(stub_sms.sent) == 1
-    assert "3:00 PM" in stub_sms.sent[0]["text"]
+    # Client A moved autonomously ("Bird in the Hand") to 2:20-2:50 PM
+    assert booking1.start_time == datetime(2026, 12, 10, 14, 20, 0)
+    assert booking1.end_time == datetime(2026, 12, 10, 14, 50, 0)
+    assert case.state == "monitoring"
+    # Client B (bk-conf-2) now has an active ripple case in eta_check phase
+    case_b = db.query(AppointmentWorkflowCase).filter_by(booking_id="bk-conf-2").one()
+    assert case_b.state == "awaiting_client_reply"
+    ripple_meta = json.loads(case_b.context_json)["ripple"]
+    assert ripple_meta["phase"] == "eta_check"
+    assert ripple_meta["origOverlapMinutes"] == 20
+    # 1 SMS to Client A confirming 2:20 PM + 1 Phase 1 ETA check SMS to Client B
+    assert len(stub_sms.sent) == 2
+    assert stub_sms.sent[0]["phone"] == "+61412345678"
+    assert stub_sms.sent[1]["phone"] == "+61499888777"
     db.close()
 
 
@@ -946,21 +956,21 @@ def test_client_facing_sms_prompts_enforce_first_person_tori_persona(wf_env, mon
         captured_system_prompts.append(sys_text)
         # Call 1: proactive late check-in SMS
         if len(captured_system_prompts) == 1:
-            return "Hey Alex, just checking if you're still on your way for our 2:00 PM session? What's your ETA?"
-        # Call 2: client reply classification (JSON) -> triggers conflict negotiation
+            return "Hey Alex, still on your way for 2pm? What's your rough ETA?"
+        # Call 2: client reply classification (JSON) -> triggers autonomous move + ripple Phase 1
         if len(captured_system_prompts) == 2:
             return json.dumps({
                 "intent": "running_late",
                 "eta_minutes_from_now": 18,
                 "requested_start_iso": None,
                 "summary_for_staff": "Alex is running 18 minutes late.",
-                "reply_to_client": "Thanks for letting me know, checking my schedule now.",
+                "reply_to_client": "No stress, I moved you to 2:25pm.",
             })
-        # Call 3: conflict negotiation SMS
+        # Call 3: Smart Ripple Phase 1 ETA check SMS to Client B (Jordan)
         if len(captured_system_prompts) == 3:
-            return "Sorry, I have another booking right after so I can't do 2:25 PM. Would 3:00 PM work for you?"
+            return "Hey Jordan, still good for 2:30? What's your rough ETA?"
         # Call 4: manual follow-up SMS
-        return "Hey Alex, just checking in on your ETA for our session."
+        return "Hey Alex, how are you going with your ETA?"
 
     monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_handler))
 
@@ -995,9 +1005,8 @@ def test_client_facing_sms_prompts_enforce_first_person_tori_persona(wf_env, mon
         assert "first person as Tori" in sys_prompt
         assert "appointment receptionist" not in sys_prompt.lower()
         assert "you are a polite, concise appointment receptionist" not in sys_prompt.lower()
-        # Verify the word "receptionist" never appears outside the explicit prohibition constant
-        stripped_of_persona = sys_prompt.replace(TORI_FIRST_PERSON_SMS_PERSONA, "")
-        assert "receptionist" not in stripped_of_persona.lower()
+        assert "conversation and business rules" not in sys_prompt.lower()
+        assert "line_information_url" not in sys_prompt.lower()
 
     # Prompt #2 (client reply classifier) must keep summary_for_staff staff-facing
     assert "summary_for_staff" in captured_system_prompts[1]

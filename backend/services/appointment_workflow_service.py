@@ -27,7 +27,7 @@ from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
 try:
-    from backend.core.config import BOOKING_REMINDER_LOCK, DAY_NAMES
+    from backend.core.config import BOOKING_REMINDER_LOCK, DAY_NAMES, PROMPTS_DIR
     from backend.core.clients import calendar_service, mobilemessage_service, openai_client
     from backend.core.database import SessionLocal
     from backend.core.state import CALENDAR_MUTATION_LOCK, OUTBOUND_SMS_SEND_LOCK
@@ -61,7 +61,11 @@ try:
         parse_business_datetime,
         subtract_busy_interval,
     )
-    from backend.services.sms_service import find_thread_by_phone, is_contact_blocked
+    from backend.services.sms_service import (
+        find_thread_by_phone,
+        is_contact_blocked,
+        sanitize_outgoing_urls,
+    )
     from backend.services.user_service import (
         load_user_app_config,
         publish_user_event,
@@ -69,7 +73,7 @@ try:
         sanitize_user_payload,
     )
 except ImportError:
-    from core.config import BOOKING_REMINDER_LOCK, DAY_NAMES
+    from core.config import BOOKING_REMINDER_LOCK, DAY_NAMES, PROMPTS_DIR
     from core.clients import calendar_service, mobilemessage_service, openai_client
     from core.database import SessionLocal
     from core.state import CALENDAR_MUTATION_LOCK, OUTBOUND_SMS_SEND_LOCK
@@ -103,7 +107,11 @@ except ImportError:
         parse_business_datetime,
         subtract_busy_interval,
     )
-    from services.sms_service import find_thread_by_phone, is_contact_blocked
+    from services.sms_service import (
+        find_thread_by_phone,
+        is_contact_blocked,
+        sanitize_outgoing_urls,
+    )
     from services.user_service import (
         load_user_app_config,
         publish_user_event,
@@ -116,6 +124,12 @@ logger = logging.getLogger(__name__)
 TZ_HOBART = ZoneInfo("Australia/Hobart")
 APPOINTMENT_WORKFLOW_POLL_SECONDS = 15
 CASE_LEASE_SECONDS = 45
+ADMIN_TAKEOVER_PAUSE_MINUTES = 30
+ETA_REQUEST_COOLDOWN_MINUTES = 30
+RIPPLE_OVERLAP_THRESHOLD_MINUTES = 15
+RIPPLE_MIN_PUSHBACK_MINUTES = 10
+RIPPLE_MAX_DEPTH = 1
+RECENT_THREAD_TRANSCRIPT_LIMIT = 15
 
 
 class UserAssistantDisabledError(PermissionError):
@@ -140,6 +154,7 @@ SUPPORTED_CASE_ACTIONS = frozenset({
     "approve_reschedule",
     "reject_reschedule",
     "send_followup",
+    "send_message",
     "keep_slot",
     "cancel_booking",
     "dismiss",
@@ -156,6 +171,322 @@ TORI_FIRST_PERSON_SMS_PERSONA = (
     "NEVER refer to Tori in the third person, and NEVER use 'Tori', 'she', 'her', "
     "'they', 'we', 'us', 'our', 'the provider', 'on behalf of', or speak as a receptionist or assistant."
 )
+
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+
+
+def _load_tori_voice_rules() -> str:
+    """Extract ONLY the 'How you text:' voice section from backend/prompts/system_prompt.txt.
+
+    Strictly stops before 'Conversation and business rules:' so bio-page URLs,
+    pricing rules, and 5-turn wind-up rules are never injected into workflow SMS prompts.
+    """
+    candidates = [
+        os.path.join(str(_dyn("PROMPTS_DIR", PROMPTS_DIR)), "system_prompt.txt"),
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "prompts",
+            "system_prompt.txt",
+        ),
+    ]
+    raw_text = ""
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    raw_text = fh.read()
+                if raw_text.strip():
+                    break
+            except OSError:
+                continue
+    if not raw_text:
+        return ""
+
+    start_match = re.search(r"How you text:\s*", raw_text, flags=re.IGNORECASE)
+    if not start_match:
+        return ""
+    section = raw_text[start_match.start():]
+    stop_match = re.search(
+        r"\n\s*Conversation and business rules:",
+        section,
+        flags=re.IGNORECASE,
+    )
+    if stop_match:
+        section = section[:stop_match.start()]
+    section = _TEMPLATE_PLACEHOLDER_RE.sub("", section).strip()
+    return section
+
+
+def _build_tori_sms_system_prompt(task_directive: str) -> str:
+    """Build Tori's natural first-person SMS system prompt using ONLY voice rules + task directive."""
+    parts = [TORI_FIRST_PERSON_SMS_PERSONA]
+    voice_rules = _load_tori_voice_rules()
+    if voice_rules:
+        parts.append(voice_rules)
+    directive = _TEMPLATE_PLACEHOLDER_RE.sub("", str(task_directive or "")).strip()
+    if directive:
+        parts.append(directive)
+    parts.append(
+        "Keep it natural, warm, and concise (usually 1-2 short sentences, <=200 chars). "
+        "Never use robotic phrasing like 'Hi [Name], just checking in... Please send your ETA. Thanks!'. "
+        "Never use em dashes or en dashes. Return ONLY the SMS text with no quotes or preamble."
+    )
+    return "\n\n".join(parts)
+
+
+def _sanitize_workflow_sms_text(raw_text: Optional[str]) -> str:
+    """Sanitize outbound SMS text (strip em/en dashes, clean URLs/quotes) and fail closed if empty."""
+    cleaned = str(raw_text or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    sanitized = sanitize_outgoing_urls(cleaned) or ""
+    sanitized = sanitized.strip()
+    if not sanitized:
+        raise RuntimeError("OpenAI returned an empty SMS.")
+    return sanitized
+
+
+def _load_recent_thread_transcript(
+    db: Session,
+    thread_id: Optional[str],
+    *,
+    limit: int = RECENT_THREAD_TRANSCRIPT_LIMIT,
+) -> str:
+    """Load the last `limit` chronological SMS messages formatted with Australia/Hobart timestamps."""
+    if not thread_id:
+        return "(No prior SMS history)"
+    rows = (
+        db.query(Message)
+        .filter(Message.thread_id == thread_id)
+        .order_by(Message.at.desc())
+        .limit(max(1, int(limit)))
+        .all()
+    )
+    if not rows:
+        return "(No prior SMS history)"
+    rows.reverse()
+    lines: List[str] = []
+    for row in rows:
+        at_dt = row.at
+        if at_dt is not None:
+            at_utc = at_dt.replace(tzinfo=timezone.utc) if at_dt.tzinfo is None else at_dt.astimezone(timezone.utc)
+            at_hobart = to_hobart_naive(at_utc)
+            ts_label = at_hobart.strftime("%a %d %b, %I:%M %p")
+        else:
+            ts_label = "unknown time"
+        speaker = "Client" if (row.role or "").lower() == "customer" else "Tori"
+        lines.append(f"[{speaker} | {ts_label}]: {(row.text or '').strip()}")
+    return "\n".join(lines)
+
+
+def is_admin_takeover_paused(
+    db: Session,
+    thread_id: Optional[str],
+    now_utc: Optional[datetime] = None,
+    pause_minutes: Optional[int] = None,
+) -> Tuple[bool, Optional[datetime]]:
+    """Return (True, latest_manual_at) if Admin manually replied on this thread within the pause window.
+
+    Uses naive UTC comparison to match SQLite DateTime storage in Message.at and ThreadEvent.at.
+    """
+    if not thread_id:
+        return False, None
+    resolved_pause = int(
+        _dyn("ADMIN_TAKEOVER_PAUSE_MINUTES", ADMIN_TAKEOVER_PAUSE_MINUTES)
+        if pause_minutes is None
+        else pause_minutes
+    )
+    if resolved_pause <= 0:
+        return False, None
+
+    now_naive = (now_utc or _now_utc()).replace(tzinfo=None)
+    cutoff = now_naive - timedelta(minutes=resolved_pause)
+
+    manual_msg = (
+        db.query(Message)
+        .filter(
+            Message.thread_id == thread_id,
+            Message.role == "agent",
+            Message.at >= cutoff,
+            Message.provider_message_id.like("manual-reply:%"),
+        )
+        .order_by(Message.at.desc())
+        .first()
+    )
+    manual_event = (
+        db.query(ThreadEvent)
+        .filter(
+            ThreadEvent.thread_id == thread_id,
+            ThreadEvent.type == "human-reply-sent",
+            ThreadEvent.at >= cutoff,
+        )
+        .order_by(ThreadEvent.at.desc())
+        .first()
+    )
+
+    candidates: List[datetime] = []
+    if manual_msg is not None and manual_msg.at is not None:
+        candidates.append(manual_msg.at.replace(tzinfo=None))
+    if manual_event is not None and manual_event.at is not None:
+        candidates.append(manual_event.at.replace(tzinfo=None))
+    if not candidates:
+        return False, None
+    return True, max(candidates)
+
+
+def _mirror_provider_message_to_active_arrival_session(
+    db: Session,
+    *,
+    booking_id: str,
+    text_body: str,
+    now_utc: datetime,
+) -> Optional[ArrivalSession]:
+    """Mirror an outbound provider SMS into an active ArrivalSession chat (matches arrival.py)."""
+    active_session = (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.booking_id == booking_id,
+            ArrivalSession.status != "closed",
+            or_(
+                ArrivalSession.status == "active",
+                ArrivalSession.activated_at.isnot(None),
+            ),
+        )
+        .order_by(ArrivalSession.created_at.desc())
+        .first()
+    )
+    if active_session is None:
+        return None
+    db.add(
+        ArrivalChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=active_session.id,
+            sender="provider",
+            text=text_body,
+            created_at=now_utc,
+        )
+    )
+    active_session.last_activity_at = now_utc
+    if hasattr(active_session, "provider_manual_reply_at"):
+        active_session.provider_manual_reply_at = now_utc
+    return active_session
+
+
+def _compute_physical_overlap_minutes(
+    start_a: datetime,
+    end_a: datetime,
+    start_b: datetime,
+    end_b: datetime,
+) -> int:
+    """Compute exact physical overlap in whole minutes (ignoring buffers)."""
+    a_s = start_a.replace(tzinfo=None)
+    a_e = end_a.replace(tzinfo=None)
+    b_s = start_b.replace(tzinfo=None)
+    b_e = end_b.replace(tzinfo=None)
+    overlap_start = max(a_s, b_s)
+    overlap_end = min(a_e, b_e)
+    if overlap_end <= overlap_start:
+        return 0
+    return int((overlap_end - overlap_start).total_seconds() // 60)
+
+
+_ETA_REMINDER_PHRASES = (
+    "traveling time wise",
+    "travelling time wise",
+    "booking with me",
+)
+
+
+def _get_last_eta_request_status(
+    db: Session,
+    *,
+    booking: CalendarEvent,
+    case: Optional[AppointmentWorkflowCase],
+    thread_id: Optional[str],
+    now_utc: datetime,
+) -> Dict[str, Any]:
+    """Inspect the most recent outbound ETA request (1-hour reminder or workflow follow-up)
+    within the last 6 hours, whether the client replied after it, and whether the 30-minute
+    ETA request cooldown is currently active (<= 30 minutes elapsed)."""
+    now_naive = (now_utc or _now_utc()).replace(tzinfo=None)
+    lookback_cutoff = now_naive - timedelta(hours=6)
+    cooldown_mins = int(_dyn("ETA_REQUEST_COOLDOWN_MINUTES", ETA_REQUEST_COOLDOWN_MINUTES))
+
+    candidates: List[datetime] = []
+    if case is not None and case.last_client_contact_at is not None:
+        contact_naive = case.last_client_contact_at.replace(tzinfo=None)
+        if lookback_cutoff <= contact_naive <= now_naive:
+            candidates.append(contact_naive)
+
+    resolved_thread_id = thread_id or booking.thread_id
+    if resolved_thread_id:
+        outbound_rows = (
+            db.query(Message)
+            .filter(
+                Message.thread_id == resolved_thread_id,
+                Message.role.in_(("agent", "system")),
+                Message.at >= lookback_cutoff,
+                Message.at <= now_naive,
+            )
+            .order_by(Message.at.desc())
+            .limit(30)
+            .all()
+        )
+        for row in outbound_rows:
+            if row.at is None:
+                continue
+            pmid = str(row.provider_message_id or "").lower()
+            text_low = str(row.text or "").lower()
+            is_eta_req = (
+                pmid.startswith("booking-reminder:")
+                or pmid.startswith("appt-wf:")
+                or any(phrase in text_low for phrase in _ETA_REMINDER_PHRASES)
+            )
+            if is_eta_req:
+                candidates.append(row.at.replace(tzinfo=None))
+
+    if not candidates:
+        return {
+            "lastEtaRequestAt": None,
+            "lastEtaRequestAtUtc": None,
+            "minutesSinceLastEtaRequest": None,
+            "etaCooldownActive": False,
+            "etaReminderReplied": False,
+            "lastClientReplyAfterEtaRequest": None,
+        }
+
+    last_eta_utc = max(candidates)
+    elapsed_seconds = max(0.0, (now_naive - last_eta_utc).total_seconds())
+    minutes_since = int(elapsed_seconds // 60)
+    cooldown_active = elapsed_seconds <= float(cooldown_mins * 60)
+
+    eta_replied = False
+    last_reply_text: Optional[str] = None
+    if resolved_thread_id:
+        reply_row = (
+            db.query(Message)
+            .filter(
+                Message.thread_id == resolved_thread_id,
+                Message.role == "customer",
+                Message.at > last_eta_utc,
+                Message.at <= now_naive,
+            )
+            .order_by(Message.at.desc())
+            .first()
+        )
+        if reply_row is not None and (reply_row.text or "").strip():
+            eta_replied = True
+            last_reply_text = _scrub_text(reply_row.text)
+
+    last_eta_hobart = to_hobart_naive(last_eta_utc.replace(tzinfo=timezone.utc))
+    return {
+        "lastEtaRequestAt": format_hobart_iso(last_eta_hobart),
+        "lastEtaRequestAtUtc": last_eta_utc,
+        "minutesSinceLastEtaRequest": minutes_since,
+        "etaCooldownActive": cooldown_active,
+        "etaReminderReplied": eta_replied,
+        "lastClientReplyAfterEtaRequest": last_reply_text,
+    }
 
 
 def _now_utc() -> datetime:
@@ -809,40 +1140,58 @@ def _execute_reschedule_under_lock(
     duration_minutes: int,
     include_buffers: bool,
     now_utc: datetime,
+    allow_overlap: bool = False,
 ) -> Tuple[bool, Optional[str]]:
-    """Acquire CALENDAR_MUTATION_LOCK (non-nested), verify availability, patch Google Calendar
-    fail-closed, update local CalendarEvent + ArrivalSession + AppointmentWorkflowCase."""
+    """Acquire CALENDAR_MUTATION_LOCK (non-nested), verify availability (or sanity guards when
+    allow_overlap=True), patch Google Calendar fail-closed, update local CalendarEvent +
+    ArrivalSession + AppointmentWorkflowCase."""
+    if new_start_aware is None or new_start_aware.tzinfo is None:
+        return False, "Invalid reschedule start time."
+    if int(duration_minutes or 0) <= 0:
+        return False, "Invalid booking duration."
+    new_start_hobart = new_start_aware.astimezone(TZ_HOBART)
+    new_end_aware = new_start_hobart + timedelta(minutes=int(duration_minutes))
+    if new_end_aware <= new_start_hobart:
+        return False, "Rescheduled end time must be after start time."
+    now_hobart_aware = (
+        now_utc.replace(tzinfo=timezone.utc).astimezone(TZ_HOBART)
+        if now_utc.tzinfo is None
+        else now_utc.astimezone(TZ_HOBART)
+    )
+    if new_start_hobart > now_hobart_aware + timedelta(days=180):
+        return False, "Requested reschedule time is more than 180 days in the future."
+
     cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
     account_key = booking.sms_account_key or case.sms_account_key or "primary"
     old_start_aware = booking.start_time.replace(tzinfo=TZ_HOBART)
     old_end_aware = booking.end_time.replace(tzinfo=TZ_HOBART)
     old_buffer = max(0, int(getattr(booking, "buffer_minutes", 0) or 0))
     exclude_end = old_end_aware + timedelta(minutes=old_buffer) if include_buffers else old_end_aware
-    new_end_aware = new_start_aware + timedelta(minutes=duration_minutes)
 
     with cal_lock:
         cs = _dyn("calendar_service", calendar_service)
         if hasattr(cs, "_cache"):
             cs._cache.clear()
 
-        avail_fn = _dyn("booking_availability_error", booking_availability_error)
-        avail_err = avail_fn(
-            new_start_aware,
-            duration_minutes,
-            account_key,
-            now=now_utc.replace(tzinfo=timezone.utc).astimezone(TZ_HOBART),
-            buffer_minutes=old_buffer,
-            include_buffers=include_buffers,
-            exclude_booking_id=booking.id,
-            exclude_interval=(old_start_aware, exclude_end),
-            db=db,
-        )
-        if avail_err:
-            return False, avail_err
+        if not allow_overlap:
+            avail_fn = _dyn("booking_availability_error", booking_availability_error)
+            avail_err = avail_fn(
+                new_start_hobart,
+                duration_minutes,
+                account_key,
+                now=now_hobart_aware,
+                buffer_minutes=old_buffer,
+                include_buffers=include_buffers,
+                exclude_booking_id=booking.id,
+                exclude_interval=(old_start_aware, exclude_end),
+                db=db,
+            )
+            if avail_err:
+                return False, avail_err
 
         if getattr(cs, "service", None):
             patch_body = {
-                "start": {"dateTime": new_start_aware.isoformat()},
+                "start": {"dateTime": new_start_hobart.isoformat()},
                 "end": {"dateTime": new_end_aware.isoformat()},
             }
             try:
@@ -869,7 +1218,7 @@ def _execute_reschedule_under_lock(
         elif hasattr(cs, "_cache"):
             cs._cache.clear()
 
-        new_start_naive = new_start_aware.replace(tzinfo=None)
+        new_start_naive = new_start_hobart.replace(tzinfo=None)
         new_end_naive = new_end_aware.replace(tzinfo=None)
         booking.start_time = new_start_naive
         booking.end_time = new_end_naive
@@ -915,7 +1264,7 @@ def _execute_reschedule_under_lock(
                     id=str(uuid.uuid4()),
                     session_id=session.id,
                     sender="system",
-                    text=f"Booking rescheduled to {new_start_aware.strftime('%a %d %b, %I:%M %p')}.",
+                    text=f"Booking rescheduled to {new_start_hobart.strftime('%a %d %b, %I:%M %p')}.",
                     created_at=now_utc,
                 )
             )
@@ -924,6 +1273,7 @@ def _execute_reschedule_under_lock(
         ctx = _parse_json_dict(case.context_json)
         ctx.pop("conflict_reason", None)
         ctx.pop("alternative_slots", None)
+        ctx.pop("ripple", None)
         case.state = "monitoring"
         case.monitored_start_time = new_start_naive
         case.followup_count = 0
@@ -1042,6 +1392,377 @@ def _fail_case_closed(
     )
     db.commit()
     _emit_alert_event(event_spec)
+
+
+def _check_and_trigger_ripple(
+    db: Session,
+    *,
+    moved_booking: CalendarEvent,
+    moved_case: Optional[AppointmentWorkflowCase],
+    now_utc: datetime,
+    ripple_depth: int = 0,
+) -> Dict[str, Any]:
+    """Smart Ripple Phase 1 ('Bird in the Hand') after a booking has been moved.
+
+    Runs outside CALENDAR_MUTATION_LOCK. Checks bidirectional physical overlap
+    (ignoring buffers) on the same SMS account:
+      - < 15 min overlap: ignored (buffers absorb it).
+      - >= 15 min overlap with ripple_depth >= 1: escalate to Tori (max depth 1 hop).
+      - > 1 booking overlapping >= 15 min: escalate to Tori.
+      - 1 booking overlapping >= 15 min: guard arrived / taken-over / admin-paused /
+        blocked / missing-phone -> escalate to Tori; otherwise commit case_b state
+        BEFORE sending Phase 1 ETA-only SMS to Client B.
+    """
+    account_key = moved_booking.sms_account_key or "primary"
+    new_start_hobart = moved_booking.start_time
+    new_end_hobart = moved_booking.end_time
+
+    account_filter = (
+        or_(CalendarEvent.sms_account_key == account_key, CalendarEvent.sms_account_key.is_(None))
+        if account_key == "primary"
+        else (CalendarEvent.sms_account_key == account_key)
+    )
+    overlaps_raw = (
+        db.query(CalendarEvent)
+        .filter(
+            CalendarEvent.id != moved_booking.id,
+            CalendarEvent.status != "cancelled",
+            CalendarEvent.status != "canceled",
+            account_filter,
+            CalendarEvent.start_time < new_end_hobart,
+            CalendarEvent.end_time > new_start_hobart,
+        )
+        .order_by(CalendarEvent.start_time.asc())
+        .all()
+    )
+
+    scored: List[Tuple[CalendarEvent, int]] = []
+    for other in overlaps_raw:
+        mins = _compute_physical_overlap_minutes(
+            new_start_hobart, new_end_hobart, other.start_time, other.end_time
+        )
+        if mins > 0:
+            scored.append((other, mins))
+
+    significant = [(other, mins) for other, mins in scored if mins >= RIPPLE_OVERLAP_THRESHOLD_MINUTES]
+    moved_label = _scrub_text(moved_booking.summary or f"Booking {moved_booking.id}")
+
+    if not significant:
+        if scored:
+            record_audit_log(
+                db,
+                booking_id=moved_booking.id,
+                case_id=moved_case.id if moved_case else None,
+                event_type="ripple_ignored_under_threshold",
+                actor="system",
+                summary=f"Moved {moved_label} has minor overlap (<{RIPPLE_OVERLAP_THRESHOLD_MINUTES}m); no ripple needed.",
+                details={
+                    "overlaps": [
+                        {"bookingId": b.id, "summary": _scrub_text(b.summary), "overlapMinutes": m}
+                        for b, m in scored
+                    ]
+                },
+                created_at=now_utc,
+            )
+            db.commit()
+        return {"triggered": False, "reason": "under_threshold"}
+
+    # Max depth guard (1 hop): never cascade into Client C
+    if ripple_depth >= RIPPLE_MAX_DEPTH:
+        overlap_desc = ", ".join(
+            f"{_scrub_text(b.summary or b.id)} ({m} mins)" for b, m in significant
+        )
+        record_audit_log(
+            db,
+            booking_id=moved_booking.id,
+            case_id=moved_case.id if moved_case else None,
+            event_type="ripple_max_depth_escalated",
+            actor="system",
+            summary=f"Ripple move for {moved_label} overlaps {overlap_desc}; escalated to Tori (max depth reached).",
+            details={
+                "rippleDepth": ripple_depth,
+                "overlaps": [
+                    {"bookingId": b.id, "summary": _scrub_text(b.summary), "overlapMinutes": m}
+                    for b, m in significant
+                ],
+            },
+            created_at=now_utc,
+        )
+        if moved_case is not None:
+            moved_case.requires_user_attention = True
+            moved_case.updated_at = now_utc
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"Moving {moved_label} now overlaps {overlap_desc}. "
+                "I didn't message the next client to avoid a chain reaction - please review."
+            ),
+            case_id=moved_case.id if moved_case else None,
+            booking_id=moved_booking.id,
+            metadata={"rippleEscalation": "max_depth"},
+            requires_alert=True,
+            alert_title="Schedule Overlap Needs Review",
+            severity="urgent",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return {"triggered": False, "reason": "max_depth_escalated"}
+
+    # Multi-overlap guard: >1 booking overlapping >= 15 min -> escalate directly to Tori
+    if len(significant) > 1:
+        overlap_desc = ", ".join(
+            f"{_scrub_text(b.summary or b.id)} ({m} mins)" for b, m in significant
+        )
+        record_audit_log(
+            db,
+            booking_id=moved_booking.id,
+            case_id=moved_case.id if moved_case else None,
+            event_type="ripple_multi_overlap_escalated",
+            actor="system",
+            summary=f"Moving {moved_label} overlaps multiple bookings ({overlap_desc}); escalated to Tori.",
+            details={
+                "overlaps": [
+                    {"bookingId": b.id, "summary": _scrub_text(b.summary), "overlapMinutes": m}
+                    for b, m in significant
+                ]
+            },
+            created_at=now_utc,
+        )
+        if moved_case is not None:
+            moved_case.requires_user_attention = True
+            moved_case.updated_at = now_utc
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"Moving {moved_label} overlaps multiple bookings ({overlap_desc}). "
+                "I didn't text those clients - please decide how you'd like to adjust them."
+            ),
+            case_id=moved_case.id if moved_case else None,
+            booking_id=moved_booking.id,
+            metadata={"rippleEscalation": "multi_overlap"},
+            requires_alert=True,
+            alert_title="Multiple Overlapping Bookings",
+            severity="urgent",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return {"triggered": False, "reason": "multi_overlap_escalated"}
+
+    # Single overlapping booking B (>= 15 min)
+    booking_b, overlap_mins = significant[0]
+    label_b = _scrub_text(booking_b.summary or f"Booking {booking_b.id}")
+    thread_b = _resolve_booking_thread(db, booking_b)
+    thread_b_id = thread_b.id if thread_b else booking_b.thread_id
+    account_b = booking_b.sms_account_key or account_key
+
+    # Client B safety guards: arrived, taken-over, admin-paused, no phone, blocked
+    guard_reason: Optional[str] = None
+    if _booking_has_arrived(db, booking_b, thread_b_id):
+        guard_reason = "Client has already arrived"
+    elif thread_b is not None and thread_b.state == "taken-over":
+        guard_reason = "SMS thread is under manual takeover"
+    elif is_admin_takeover_paused(db, thread_b_id, now_utc)[0]:
+        guard_reason = "Admin is currently messaging this client directly"
+    elif not (booking_b.customer_phone or "").strip():
+        guard_reason = "No phone number on file"
+    elif is_contact_blocked(db, account_b, booking_b.customer_phone):
+        guard_reason = "Contact is blocked"
+
+    if guard_reason is not None:
+        record_audit_log(
+            db,
+            booking_id=booking_b.id,
+            case_id=moved_case.id if moved_case else None,
+            event_type="ripple_escalated_guard",
+            actor="system",
+            summary=f"Overlap of {overlap_mins}m between {moved_label} and {label_b}; skipped texting {label_b} ({guard_reason}).",
+            details={
+                "sourceBookingId": moved_booking.id,
+                "overlapMinutes": overlap_mins,
+                "reason": guard_reason,
+            },
+            created_at=now_utc,
+        )
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"Moving {moved_label} overlaps {label_b} by {overlap_mins} mins, "
+                f"but I didn't text {label_b} ({guard_reason}). Please handle directly."
+            ),
+            case_id=moved_case.id if moved_case else None,
+            booking_id=booking_b.id,
+            metadata={
+                "rippleEscalation": guard_reason,
+                "sourceBookingId": moved_booking.id,
+                "overlapMinutes": overlap_mins,
+            },
+            requires_alert=True,
+            alert_title="Overlap Needs Attention",
+            severity="urgent",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return {"triggered": False, "reason": f"escalated:{guard_reason}"}
+
+    case_b = _get_or_create_workflow_case(db, booking_b, now_utc)
+
+    # Idempotency check BEFORE acquiring lease
+    ctx_b_pre = _parse_json_dict(case_b.context_json)
+    existing_ripple = ctx_b_pre.get("ripple") if isinstance(ctx_b_pre.get("ripple"), dict) else {}
+    if (
+        existing_ripple.get("sourceBookingId") == moved_booking.id
+        and existing_ripple.get("phase") in ("eta_check", "pushback_pending")
+    ):
+        return {"triggered": False, "reason": "already_rippled", "caseId": case_b.id}
+
+    if not _acquire_case_lease(db, case_b.id, now_utc):
+        return {"triggered": False, "reason": "lease_busy", "caseId": case_b.id}
+
+    try:
+        db.refresh(case_b)
+        db.refresh(booking_b)
+        ctx_b = _parse_json_dict(case_b.context_json)
+        existing_ripple = ctx_b.get("ripple") if isinstance(ctx_b.get("ripple"), dict) else {}
+        if (
+            existing_ripple.get("sourceBookingId") == moved_booking.id
+            and existing_ripple.get("phase") in ("eta_check", "pushback_pending")
+        ):
+            return {"triggered": False, "reason": "already_rippled", "caseId": case_b.id}
+
+        target_pushback = max(RIPPLE_MIN_PUSHBACK_MINUTES, overlap_mins - RIPPLE_OVERLAP_THRESHOLD_MINUTES)
+        client_b_name, service_b_name, _ = _parse_summary_parts(booking_b.summary or "")
+        b_start_label = booking_b.start_time.strftime("%I:%M %p").lstrip("0")
+        transcript_b = _load_recent_thread_transcript(db, thread_b_id)
+
+        sys_prompt = _build_tori_sms_system_prompt(
+            "Send a short, casual text checking if this client is still on track for their upcoming "
+            "appointment and asking roughly what time they expect to arrive (their ETA). "
+            "Do NOT mention any other client or booking, and do NOT ask them to move or push back their time yet."
+        )
+        usr_prompt = (
+            f"Client: {client_b_name or 'Client'}\n"
+            f"Service: {service_b_name or 'Appointment'}\n"
+            f"Scheduled start: {b_start_label}\n"
+            f"Recent SMS thread:\n{transcript_b}"
+        )
+        try:
+            raw_sms = _call_workflow_openai(
+                system_prompt=sys_prompt,
+                user_prompt=usr_prompt,
+                expect_json=False,
+            )
+            eta_sms = _sanitize_workflow_sms_text(raw_sms)
+        except Exception as exc:
+            _fail_case_closed(
+                db,
+                case=case_b,
+                booking=booking_b,
+                error_reason=str(exc),
+                stage="ripple_eta_generation",
+                now_utc=now_utc,
+            )
+            return {"triggered": False, "reason": "openai_failed", "caseId": case_b.id}
+
+        # L1-1: Commit case_b state & ripple metadata BEFORE calling _send_workflow_sms
+        # so has_active_appointment_workflow_case immediately intercepts any reply from Client B.
+        ctx_b["ripple"] = sanitize_user_payload({
+            "phase": "eta_check",
+            "sourceBookingId": moved_booking.id,
+            "sourceCaseId": moved_case.id if moved_case else None,
+            "sourceNewStartIso": format_hobart_iso(moved_booking.start_time),
+            "sourceNewEndIso": format_hobart_iso(moved_booking.end_time),
+            "origStartIso": format_hobart_iso(booking_b.start_time),
+            "origEndIso": format_hobart_iso(booking_b.end_time),
+            "origOverlapMinutes": overlap_mins,
+            "physicalOverlapMinutes": overlap_mins,
+            "targetPushbackMinutes": target_pushback,
+            "suggestedPushbackMinutes": target_pushback,
+            "depth": ripple_depth + 1,
+            "initiatedAt": _format_utc_iso(now_utc),
+        })
+        case_b.state = "awaiting_client_reply"
+        case_b.thread_id = thread_b_id or case_b.thread_id
+        case_b.followup_count = max(1, int(case_b.followup_count or 0))
+        case_b.last_client_contact_at = now_utc
+        case_b.next_followup_at = None
+        case_b.requires_user_attention = False
+        case_b.closed_at = None
+        case_b.context_json = json.dumps(ctx_b, ensure_ascii=False)
+        case_b.updated_at = now_utc
+        db.commit()
+
+        sms_ok, sms_err = _send_workflow_sms(
+            db,
+            phone=booking_b.customer_phone,
+            text_body=eta_sms,
+            account_key=account_b,
+            thread_id=thread_b_id,
+            idempotency_key=f"appt-wf:{case_b.id}:ripple-eta:{moved_booking.id}",
+        )
+        if not sms_ok:
+            _fail_case_closed(
+                db,
+                case=case_b,
+                booking=booking_b,
+                error_reason=sms_err or "SMS delivery failed",
+                stage="ripple_eta_sms",
+                now_utc=now_utc,
+            )
+            return {"triggered": False, "reason": "sms_failed", "caseId": case_b.id}
+
+        record_audit_log(
+            db,
+            booking_id=booking_b.id,
+            case_id=case_b.id,
+            event_type="ripple_phase1_eta_sent",
+            actor="system",
+            summary=(
+                f"Overlap of {overlap_mins}m with {moved_label}; sent ETA check SMS to {label_b} "
+                f"(target pushback {target_pushback}m if on time)."
+            ),
+            details={
+                "sourceBookingId": moved_booking.id,
+                "overlapMinutes": overlap_mins,
+                "targetPushbackMinutes": target_pushback,
+            },
+            created_at=now_utc,
+        )
+        post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"Moving {moved_label} overlaps {label_b} by {overlap_mins} mins. "
+                f"I texted {label_b} to check their ETA first before asking for any pushback."
+            ),
+            case_id=case_b.id,
+            booking_id=booking_b.id,
+            metadata={
+                "caseState": "awaiting_client_reply",
+                "ripplePhase": "eta_check",
+                "overlapMinutes": overlap_mins,
+            },
+            requires_alert=False,
+            created_at=now_utc,
+        )
+        db.commit()
+        return {
+            "triggered": True,
+            "phase": "eta_check",
+            "caseId": case_b.id,
+            "targetBookingId": booking_b.id,
+            "overlapMinutes": overlap_mins,
+        }
+    finally:
+        _release_case_lease(db, case_b.id)
 
 
 def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int:
@@ -1218,7 +1939,13 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                 if case.state in ("awaiting_user_decision", "failed"):
                     continue
 
-                # 4. Respect human takeover & blocked contacts
+                # L2-1: Skip generic overdue check-in outreach when an active Smart Ripple is running
+                ctx_tick = _parse_json_dict(case.context_json)
+                active_ripple = ctx_tick.get("ripple") if isinstance(ctx_tick.get("ripple"), dict) else None
+                if active_ripple and active_ripple.get("phase") in ("eta_check", "pushback_pending"):
+                    continue
+
+                # 4. Respect human takeover, admin manual takeover pause & blocked contacts
                 if thread is not None and thread.state == "taken-over":
                     ctx = _parse_json_dict(case.context_json)
                     ctx["conflict_reason"] = "Thread is under human takeover; automated SMS skipped."
@@ -1284,6 +2011,30 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                     processed += 1
                     continue
 
+                # L2-4: Admin manual takeover pause (30-min collision guard)
+                admin_paused, manual_at = is_admin_takeover_paused(db, thread_id, now)
+                if admin_paused:
+                    manual_iso = _format_utc_iso(manual_at)
+                    if ctx_tick.get("admin_pause_logged_at") != manual_iso:
+                        ctx_tick["admin_pause_logged_at"] = manual_iso
+                        case.context_json = json.dumps(ctx_tick, ensure_ascii=False)
+                        case.updated_at = now
+                        record_audit_log(
+                            db,
+                            booking_id=booking.id,
+                            case_id=case.id,
+                            event_type="admin_takeover_paused",
+                            actor="system",
+                            summary=(
+                                f"Paused automated outreach for {label}: Admin replied manually "
+                                f"within the last {ADMIN_TAKEOVER_PAUSE_MINUTES} mins."
+                            ),
+                            details={"lastManualReplyAt": manual_iso},
+                            created_at=now,
+                        )
+                        db.commit()
+                    continue
+
                 # 5. Context-aware check before first outreach: avoid duplicating an already-communicated ETA
                 if case.followup_count == 0 and case.eta_communicated_at is None:
                     recent_eta = _find_recent_client_eta_message(db, booking, thread_id, now)
@@ -1304,7 +2055,16 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                 # 6. Outreach / follow-up cadence
                 should_send = False
                 if case.followup_count == 0:
-                    should_send = True
+                    # Respect 30-minute ETA request cooldown (e.g. recent 1-hour reminder)
+                    eta_status = _get_last_eta_request_status(
+                        db,
+                        booking=booking,
+                        case=case,
+                        thread_id=thread_id,
+                        now_utc=now,
+                    )
+                    if not eta_status["etaCooldownActive"]:
+                        should_send = True
                 elif (
                     case.followup_count < max_followups
                     and case.next_followup_at is not None
@@ -1318,25 +2078,26 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                 attempt_num = int(case.followup_count or 0) + 1
                 client_name, service_name, _ = _parse_summary_parts(booking.summary or "")
                 start_label = booking.start_time.strftime("%I:%M %p").lstrip("0")
-                sys_prompt = (
-                    f"{TORI_FIRST_PERSON_SMS_PERSONA} "
-                    "Draft a polite, concise SMS check-in for a client who is slightly late for their appointment. "
-                    "Keep it under 180 characters, friendly, natural, and ask if they are still on their way "
-                    "and for their ETA. Return ONLY the SMS text with no quotes or preamble."
+                transcript = _load_recent_thread_transcript(db, thread_id)
+                sys_prompt = _build_tori_sms_system_prompt(
+                    "Draft a relaxed, natural check-in text for a client who is a few minutes past their "
+                    "appointment start time, asking if they're still on their way and roughly when they'll get here."
                 )
                 usr_prompt = (
                     f"Client: {client_name or 'Client'}\n"
                     f"Service: {service_name or 'Appointment'}\n"
                     f"Scheduled start: {start_label}\n"
                     f"Minutes past start: {int(elapsed_minutes)}\n"
-                    f"Follow-up number: {attempt_num} of {max_followups}"
+                    f"Follow-up number: {attempt_num} of {max_followups}\n"
+                    f"Recent SMS thread:\n{transcript}"
                 )
                 try:
-                    sms_text = _call_workflow_openai(
+                    raw_sms = _call_workflow_openai(
                         system_prompt=sys_prompt,
                         user_prompt=usr_prompt,
                         expect_json=False,
                     )
+                    sms_text = _sanitize_workflow_sms_text(raw_sms)
                 except Exception as exc:
                     _fail_case_closed(
                         db,
@@ -1419,6 +2180,116 @@ async def appointment_workflow_worker() -> None:
         await asyncio.sleep(APPOINTMENT_WORKFLOW_POLL_SECONDS)
 
 
+def _send_post_commit_confirmation_sms(
+    db: Session,
+    *,
+    booking: CalendarEvent,
+    case: Optional[AppointmentWorkflowCase],
+    account_key: str,
+    thread_id: Optional[str],
+    idempotency_key: str,
+    now_utc: datetime,
+    action_description: str,
+    pre_generated_text: Optional[str] = None,
+    task_directive: Optional[str] = None,
+    user_prompt: Optional[str] = None,
+) -> Tuple[bool, Optional[str]]:
+    """Send a Tori-voice confirmation SMS AFTER a calendar mutation has already committed.
+
+    Fail-closed without rolling back the committed calendar mutation and without
+    fabricating hardcoded fallback prose (L2-2 / L2-3).
+    """
+    if not (booking.customer_phone or "").strip():
+        return False, "no_phone"
+    label = _scrub_text(booking.summary or f"Booking {booking.id}")
+
+    try:
+        if pre_generated_text and pre_generated_text.strip():
+            sms_text = _sanitize_workflow_sms_text(pre_generated_text)
+        else:
+            raw_sms = _call_workflow_openai(
+                system_prompt=_build_tori_sms_system_prompt(
+                    task_directive or "Confirm the updated booking time warmly and casually."
+                ),
+                user_prompt=user_prompt or f"Booking: {label}",
+                expect_json=False,
+            )
+            sms_text = _sanitize_workflow_sms_text(raw_sms)
+    except Exception as exc:
+        err_clean = _scrub_text(str(exc))
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id if case else None,
+            event_type="confirmation_sms_generation_failed",
+            actor="system",
+            summary=f"{action_description} for {label}, but confirmation SMS generation failed: {err_clean}",
+            details={"error": err_clean},
+            created_at=now_utc,
+        )
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"{action_description} for {label} succeeded on the calendar, "
+                f"but I couldn't generate a confirmation SMS ({err_clean}). No SMS was sent to the client."
+            ),
+            case_id=case.id if case else None,
+            booking_id=booking.id,
+            metadata={"smsWarning": "confirmation_sms_generation_failed"},
+            requires_alert=True,
+            alert_title="Calendar Updated - SMS Not Sent",
+            severity="warning",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return False, err_clean
+
+    sms_ok, sms_err = _send_workflow_sms(
+        db,
+        phone=booking.customer_phone,
+        text_body=sms_text,
+        account_key=account_key,
+        thread_id=thread_id,
+        idempotency_key=idempotency_key,
+    )
+    if not sms_ok:
+        err_clean = _scrub_text(sms_err or "SMS delivery failed")
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id if case else None,
+            event_type="sms_delivery_failed",
+            actor="system",
+            summary=f"{action_description} for {label}, but confirmation SMS failed: {err_clean}",
+            details={"error": err_clean},
+            created_at=now_utc,
+        )
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"{action_description} for {label} succeeded on the calendar, "
+                f"but the confirmation SMS failed to deliver ({err_clean}). No SMS was sent to the client."
+            ),
+            case_id=case.id if case else None,
+            booking_id=booking.id,
+            metadata={"smsWarning": "sms_delivery_failed"},
+            requires_alert=True,
+            alert_title="Calendar Updated - SMS Failed",
+            severity="warning",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return False, err_clean
+
+    return True, None
+
+
 def handle_client_workflow_reply(
     db: Session,
     *,
@@ -1490,33 +2361,80 @@ def handle_client_workflow_reply(
         _emit_alert_event(event_spec)
         return {"handled": True, "outcome": "taken_over_notified", "caseId": case.id}
 
+    # 2b. L2-4: Admin manual takeover pause (30-min collision guard)
+    admin_paused, manual_at = is_admin_takeover_paused(db, thread_id, now_utc)
+    if admin_paused:
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id,
+            event_type="client_reply_admin_takeover_paused",
+            actor="client",
+            summary=f"Client replied for {label} during Admin manual takeover pause (no auto-SMS or reschedule).",
+            details={"lastManualReplyAt": _format_utc_iso(manual_at)},
+            created_at=now_utc,
+        )
+        post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"Client replied for {label} while Admin is actively messaging them directly "
+                f"(no auto-SMS or reschedule sent): \"{_scrub_text(body)}\""
+            ),
+            case_id=case.id,
+            booking_id=booking.id,
+            metadata={"caseState": case.state, "adminTakeoverPaused": True},
+            requires_alert=False,
+            created_at=now_utc,
+        )
+        db.commit()
+        return {"handled": True, "outcome": "admin_takeover_paused", "caseId": case.id}
+
     cfg = _dyn("load_user_app_config", load_user_app_config)()
     account_key = booking.sms_account_key or case.sms_account_key or "primary"
     now_hobart_aware = now_utc.replace(tzinfo=timezone.utc).astimezone(TZ_HOBART)
     duration_minutes = max(15, int((booking.end_time - booking.start_time).total_seconds() // 60))
+    recent_transcript = _load_recent_thread_transcript(db, thread_id)
+    ripple = ctx.get("ripple") if isinstance(ctx.get("ripple"), dict) else None
+    ripple_phase = str(ripple.get("phase") or "") if ripple else ""
+    voice_rules = _load_tori_voice_rules()
 
-    # 3. Classify reply via OpenAI outside all locks (fail closed on outage)
+    # 3. Classify reply via OpenAI outside all locks with FULL recent thread transcript (fail closed on outage)
     system_prompt = (
-        "You analyze a client's SMS reply about an overdue appointment and return STRICT JSON only:\n"
-        '{\n'
-        '  "intent": "running_late" | "accept_alternative" | "cancel" | "arrived" | "unclear",\n'
+        "You analyze a client's SMS reply about their appointment and return STRICT JSON only:\n"
+        "{\n"
+        '  "intent": "running_late" | "running_early" | "reschedule" | "accept_alternative" | "accept_pushback" | "on_time" | "decline_pushback" | "cancel" | "arrived" | "unclear",\n'
         '  "eta_minutes_from_now": integer or null,\n'
         '  "requested_start_iso": ISO-8601 Australia/Hobart datetime string or null,\n'
         '  "summary_for_staff": short staff summary without phone numbers,\n'
-        '  "reply_to_client": short polite first-person SMS reply from Tori (<=180 chars) confirming or clarifying\n'
-        '}\n'
+        '  "reply_to_client": short casual first-person SMS reply from Tori (<=180 chars, no em/en dashes)\n'
+        "}\n"
         f"For `reply_to_client` ONLY: {TORI_FIRST_PERSON_SMS_PERSONA}\n"
-        "Keep `summary_for_staff` concise and staff-facing without phone numbers.\n"
-        "If the client says e.g. '15 mins away' or 'running 15 min late', set intent='running_late' "
-        "and eta_minutes_from_now=15. If they give a clock time (e.g. '2:30'), set requested_start_iso "
-        "using today's Australia/Hobart date."
+        + (f"{voice_rules}\n" if voice_rules else "")
+        + "Keep `summary_for_staff` concise and staff-facing without phone numbers.\n"
+        "MULTI-TURN DATE/TIME RESOLUTION RULE:\n"
+        "- ALWAYS read the full Recent SMS thread to resolve relative dates, days, and AM/PM references.\n"
+        "- For example, if an earlier message says 'tomorrow around 9' and the latest reply says '9pm', "
+        "set requested_start_iso to TOMORROW's date at 21:00 Australia/Hobart, NEVER today.\n"
+        "- If the client says e.g. '15 mins away' or 'running 15 min late', set intent='running_late' "
+        "and eta_minutes_from_now=15.\n"
+        "- If they confirm they are on time / leaving now for their scheduled time, set intent='on_time'.\n"
+        "- If ripple_phase == 'pushback_pending' and they agree to the pushed-back time, set intent='accept_pushback'.\n"
+        "- If ripple_phase == 'pushback_pending' and they decline or cannot push back, set intent='decline_pushback'."
+    )
+    ripple_context_line = (
+        f"Active ripple state: {json.dumps(ripple, ensure_ascii=False)}\n"
+        if ripple_phase in ("eta_check", "pushback_pending")
+        else ""
     )
     user_prompt = (
         f"Current Australia/Hobart time: {now_hobart_aware.isoformat()}\n"
         f"Booking: {label}\n"
         f"Current booked slot: {format_hobart_iso(booking.start_time)} to {format_hobart_iso(booking.end_time)} ({duration_minutes} mins)\n"
         f"Proposed alternative (if any): {format_hobart_iso(case.proposed_start_time)}\n"
-        f"Client SMS: {body}"
+        f"{ripple_context_line}"
+        f"Recent SMS thread (chronological):\n{recent_transcript}\n\n"
+        f"Latest client SMS: {body}"
     )
     try:
         parsed = _call_workflow_openai(
@@ -1579,7 +2497,7 @@ def handle_client_workflow_reply(
         _emit_alert_event(event_spec)
         return {"handled": True, "outcome": "awaiting_user_decision", "caseId": case.id}
 
-    # 4. Handle running_late / accept_alternative with ETA or requested start time
+    # Parse ETA / requested start time
     eta_mins_raw = parsed.get("eta_minutes_from_now")
     req_iso = parsed.get("requested_start_iso")
     revised_start_aware: Optional[datetime] = None
@@ -1598,12 +2516,387 @@ def handle_client_workflow_reply(
     if revised_start_aware is None and intent == "accept_alternative" and case.proposed_start_time is not None:
         revised_start_aware = case.proposed_start_time.replace(tzinfo=TZ_HOBART)
 
-    if intent in ("running_late", "accept_alternative") and revised_start_aware is not None:
-        # Use the workflow clock for the processing-time floor as well as for
-        # monitoring.  Mixing in the host wall clock makes replayed inbound
-        # events jump to an unrelated date and can bypass real slot conflicts.
-        biz_now = _now_utc().replace(tzinfo=timezone.utc).astimezone(TZ_HOBART)
-        min_start = max(now_hobart_aware, biz_now).replace(second=0, microsecond=0)
+    biz_now = _now_utc().replace(tzinfo=timezone.utc).astimezone(TZ_HOBART)
+    min_start = max(now_hobart_aware, biz_now).replace(second=0, microsecond=0)
+
+    # ------------------------------------------------------------------
+    # 3b. Smart Ripple Phase 2 (Client B reply handling — L1-7)
+    # ------------------------------------------------------------------
+    if ripple and ripple_phase == "eta_check":
+        try:
+            orig_start_aware = (
+                parse_business_datetime(str(ripple.get("origStartIso")))
+                if ripple.get("origStartIso")
+                else booking.start_time.replace(tzinfo=TZ_HOBART)
+            )
+        except Exception:
+            orig_start_aware = booking.start_time.replace(tzinfo=TZ_HOBART)
+        orig_overlap = int(ripple.get("origOverlapMinutes") or ripple.get("physicalOverlapMinutes") or 15)
+        target_pushback = int(
+            ripple.get("targetPushbackMinutes")
+            or ripple.get("suggestedPushbackMinutes")
+            or max(RIPPLE_MIN_PUSHBACK_MINUTES, orig_overlap - RIPPLE_OVERLAP_THRESHOLD_MINUTES)
+        )
+        required_start_aware = orig_start_aware + timedelta(minutes=target_pushback)
+        ripple_depth = int(ripple.get("depth") or 1)
+
+        # Check remaining physical overlap against Client A's moved slot
+        source_booking = (
+            db.query(CalendarEvent).filter(CalendarEvent.id == ripple.get("sourceBookingId")).first()
+            if ripple.get("sourceBookingId")
+            else None
+        )
+
+        # Phase 2A: Client B is already running late enough to clear overlap
+        clears_overlap = False
+        if revised_start_aware is not None and intent in ("running_late", "reschedule", "accept_alternative"):
+            candidate_start = (
+                min_start + timedelta(minutes=1)
+                if revised_start_aware < min_start
+                else revised_start_aware
+            )
+            candidate_end = candidate_start + timedelta(minutes=duration_minutes)
+            if candidate_start >= required_start_aware:
+                clears_overlap = True
+            elif source_booking is not None:
+                rem_overlap = _compute_physical_overlap_minutes(
+                    source_booking.start_time,
+                    source_booking.end_time,
+                    candidate_start.replace(tzinfo=None),
+                    candidate_end.replace(tzinfo=None),
+                )
+                if rem_overlap < RIPPLE_OVERLAP_THRESHOLD_MINUTES:
+                    clears_overlap = True
+
+            if clears_overlap:
+                ok_resched, resched_err = _execute_reschedule_under_lock(
+                    db,
+                    booking=booking,
+                    case=case,
+                    new_start_aware=candidate_start,
+                    duration_minutes=duration_minutes,
+                    include_buffers=False,
+                    now_utc=now_utc,
+                    allow_overlap=True,
+                )
+                if not ok_resched:
+                    _fail_case_closed(
+                        db,
+                        case=case,
+                        booking=booking,
+                        error_reason=resched_err or "Reschedule failed",
+                        stage="ripple_phase2a_reschedule",
+                        now_utc=now_utc,
+                    )
+                    return {"handled": True, "outcome": "failed", "caseId": case.id}
+
+                _clear_booking_reminder_marker(booking.id)
+                _dyn("publish_user_event", publish_user_event)(
+                    "calendar_refresh",
+                    {"bookingId": booking.id, "reason": "ripple_auto_moved_eta"},
+                )
+                new_time_str = candidate_start.strftime("%I:%M %p").lstrip("0")
+                _send_post_commit_confirmation_sms(
+                    db,
+                    booking=booking,
+                    case=case,
+                    account_key=account_key,
+                    thread_id=thread_id,
+                    idempotency_key=f"appt-wf:{case.id}:ripple-eta-confirm:{int(now_utc.timestamp())}",
+                    now_utc=now_utc,
+                    action_description=f"Moved {label} to {new_time_str}",
+                    pre_generated_text=reply_to_client or None,
+                    task_directive=f"Warmly confirm you've moved their appointment to {new_time_str} to match their ETA.",
+                    user_prompt=f"Booking: {label}\nNew time: {new_time_str}\nRecent SMS thread:\n{recent_transcript}",
+                )
+                record_audit_log(
+                    db,
+                    booking_id=booking.id,
+                    case_id=case.id,
+                    event_type="ripple_resolved_via_eta",
+                    actor="system",
+                    summary=f"Ripple resolved naturally: {label} was already running late; moved to {new_time_str}.",
+                    details={"newStartTime": candidate_start.isoformat()},
+                    created_at=now_utc,
+                )
+                post_assistant_message(
+                    db,
+                    sender="assistant",
+                    text_body=(
+                        f"{label} is already running late, so I moved them to {new_time_str}. "
+                        "Overlap resolved without asking them to push back."
+                    ),
+                    case_id=case.id,
+                    booking_id=booking.id,
+                    metadata={"caseState": "monitoring", "rippleOutcome": "resolved_via_eta"},
+                    requires_alert=False,
+                    created_at=now_utc,
+                )
+                db.commit()
+                # Check for Client C overlap at depth=1 (will escalate to Tori, never text Client C)
+                cascade_result = _check_and_trigger_ripple(
+                    db,
+                    moved_booking=booking,
+                    moved_case=case,
+                    now_utc=now_utc,
+                    ripple_depth=ripple_depth,
+                )
+                return {
+                    "handled": True,
+                    "outcome": "ripple_auto_moved_eta",
+                    "caseId": case.id,
+                    "newStartTime": candidate_start.isoformat(),
+                    "ripple": cascade_result,
+                }
+
+        # Phase 2B: Client B is on time or only slightly late (overlap still >= 15 min)
+        # Anchor pushback STRICTLY to B_orig_start + targetPushbackMinutes (L1-7)!
+        pushed_start_aware = orig_start_aware + timedelta(minutes=target_pushback)
+        pushed_end_aware = pushed_start_aware + timedelta(minutes=duration_minutes)
+        pushed_label = pushed_start_aware.strftime("%I:%M %p").lstrip("0")
+        orig_label = orig_start_aware.strftime("%I:%M %p").lstrip("0")
+        client_name, service_name, _ = _parse_summary_parts(booking.summary or "")
+
+        try:
+            raw_push_sms = _call_workflow_openai(
+                system_prompt=_build_tori_sms_system_prompt(
+                    f"Ask the client casually and warmly if they'd mind pushing their {orig_label} "
+                    f"appointment back by {target_pushback} minutes to {pushed_label}. "
+                    "Do NOT mention another client by name or overshare."
+                ),
+                user_prompt=(
+                    f"Client: {client_name or 'Client'}\n"
+                    f"Service: {service_name or 'Appointment'}\n"
+                    f"Original time: {orig_label}\n"
+                    f"Requested pushback: {target_pushback} minutes to {pushed_label}\n"
+                    f"Recent SMS thread:\n{recent_transcript}"
+                ),
+                expect_json=False,
+            )
+            push_sms = _sanitize_workflow_sms_text(raw_push_sms)
+        except Exception as exc:
+            _fail_case_closed(
+                db,
+                case=case,
+                booking=booking,
+                error_reason=str(exc),
+                stage="ripple_pushback_generation",
+                now_utc=now_utc,
+            )
+            return {"handled": True, "outcome": "failed", "caseId": case.id}
+
+        # Commit pushback_pending state BEFORE sending SMS (L1-1)
+        ripple["phase"] = "pushback_pending"
+        ripple["pushedStartIso"] = pushed_start_aware.isoformat()
+        ripple["pushedEndIso"] = pushed_end_aware.isoformat()
+        ctx["ripple"] = sanitize_user_payload(ripple)
+        case.context_json = json.dumps(ctx, ensure_ascii=False)
+        case.proposed_start_time = pushed_start_aware.replace(tzinfo=None)
+        case.proposed_end_time = pushed_end_aware.replace(tzinfo=None)
+        case.state = "awaiting_client_reply"
+        case.last_client_contact_at = now_utc
+        case.updated_at = now_utc
+        db.commit()
+
+        sms_ok, sms_err = _send_workflow_sms(
+            db,
+            phone=booking.customer_phone,
+            text_body=push_sms,
+            account_key=account_key,
+            thread_id=thread_id,
+            idempotency_key=f"appt-wf:{case.id}:ripple-pushback:{int(now_utc.timestamp())}",
+        )
+        if not sms_ok:
+            _fail_case_closed(
+                db,
+                case=case,
+                booking=booking,
+                error_reason=sms_err or "SMS delivery failed",
+                stage="ripple_pushback_sms",
+                now_utc=now_utc,
+            )
+            return {"handled": True, "outcome": "failed", "caseId": case.id}
+
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id,
+            event_type="ripple_phase2_pushback_asked",
+            actor="system",
+            summary=f"Asked {label} to push back {target_pushback}m from {orig_label} to {pushed_label}.",
+            details={
+                "origStartIso": orig_start_aware.isoformat(),
+                "pushedStartIso": pushed_start_aware.isoformat(),
+                "targetPushbackMinutes": target_pushback,
+            },
+            created_at=now_utc,
+        )
+        post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=(
+                f"{label} is on track for {orig_label}, so I asked if they can push back "
+                f"{target_pushback} mins to {pushed_label}."
+            ),
+            case_id=case.id,
+            booking_id=booking.id,
+            metadata={
+                "caseState": "awaiting_client_reply",
+                "ripplePhase": "pushback_pending",
+                "proposedStartTime": pushed_start_aware.isoformat(),
+            },
+            requires_alert=False,
+            created_at=now_utc,
+        )
+        db.commit()
+        return {
+            "handled": True,
+            "outcome": "ripple_pushback_requested",
+            "caseId": case.id,
+            "proposedStartTime": pushed_start_aware.isoformat(),
+            "targetPushbackMinutes": target_pushback,
+        }
+
+    if ripple and ripple_phase == "pushback_pending":
+        try:
+            pushed_start_aware = (
+                parse_business_datetime(str(ripple.get("pushedStartIso")))
+                if ripple.get("pushedStartIso")
+                else case.proposed_start_time.replace(tzinfo=TZ_HOBART)
+            )
+        except Exception:
+            pushed_start_aware = booking.start_time.replace(tzinfo=TZ_HOBART) + timedelta(
+                minutes=int(ripple.get("targetPushbackMinutes") or RIPPLE_MIN_PUSHBACK_MINUTES)
+            )
+        ripple_depth = int(ripple.get("depth") or 1)
+
+        if intent in ("accept_pushback", "accept_alternative", "reschedule", "running_late"):
+            target_start_aware = pushed_start_aware
+            if revised_start_aware is not None and revised_start_aware >= pushed_start_aware:
+                target_start_aware = revised_start_aware
+            if target_start_aware < min_start:
+                target_start_aware = min_start + timedelta(minutes=1)
+
+            ok_resched, resched_err = _execute_reschedule_under_lock(
+                db,
+                booking=booking,
+                case=case,
+                new_start_aware=target_start_aware,
+                duration_minutes=duration_minutes,
+                include_buffers=False,
+                now_utc=now_utc,
+                allow_overlap=True,
+            )
+            if not ok_resched:
+                _fail_case_closed(
+                    db,
+                    case=case,
+                    booking=booking,
+                    error_reason=resched_err or "Reschedule failed",
+                    stage="ripple_pushback_reschedule",
+                    now_utc=now_utc,
+                )
+                return {"handled": True, "outcome": "failed", "caseId": case.id}
+
+            _clear_booking_reminder_marker(booking.id)
+            _dyn("publish_user_event", publish_user_event)(
+                "calendar_refresh",
+                {"bookingId": booking.id, "reason": "ripple_pushback_accepted"},
+            )
+            new_time_str = target_start_aware.strftime("%I:%M %p").lstrip("0")
+            _send_post_commit_confirmation_sms(
+                db,
+                booking=booking,
+                case=case,
+                account_key=account_key,
+                thread_id=thread_id,
+                idempotency_key=f"appt-wf:{case.id}:ripple-push-confirm:{int(now_utc.timestamp())}",
+                now_utc=now_utc,
+                action_description=f"Moved {label} to {new_time_str}",
+                pre_generated_text=reply_to_client or None,
+                task_directive=f"Thank them warmly and confirm their booking is now at {new_time_str}.",
+                user_prompt=f"Booking: {label}\nNew time: {new_time_str}\nRecent SMS thread:\n{recent_transcript}",
+            )
+            record_audit_log(
+                db,
+                booking_id=booking.id,
+                case_id=case.id,
+                event_type="ripple_pushback_accepted",
+                actor="client",
+                summary=f"{label} accepted pushback; moved to {new_time_str}.",
+                details={"newStartTime": target_start_aware.isoformat()},
+                created_at=now_utc,
+            )
+            post_assistant_message(
+                db,
+                sender="assistant",
+                text_body=f"{label} agreed to push back. I moved them to {new_time_str}.",
+                case_id=case.id,
+                booking_id=booking.id,
+                metadata={"caseState": "monitoring", "rippleOutcome": "pushback_accepted"},
+                requires_alert=False,
+                created_at=now_utc,
+            )
+            db.commit()
+            # 1-hop cascade check against Client C -> escalates to Tori if >= 15 min overlap
+            cascade_result = _check_and_trigger_ripple(
+                db,
+                moved_booking=booking,
+                moved_case=case,
+                now_utc=now_utc,
+                ripple_depth=ripple_depth,
+            )
+            return {
+                "handled": True,
+                "outcome": "ripple_pushback_accepted",
+                "caseId": case.id,
+                "newStartTime": target_start_aware.isoformat(),
+                "ripple": cascade_result,
+            }
+
+        # Client B declined pushback or replied unclearly -> escalate to Tori
+        ctx.pop("ripple", None)
+        case.context_json = json.dumps(ctx, ensure_ascii=False)
+        case.state = "awaiting_user_decision"
+        case.requires_user_attention = True
+        case.updated_at = now_utc
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id,
+            event_type="ripple_pushback_declined",
+            actor="client",
+            summary=f"{label} could not push back: {summary_for_staff}",
+            created_at=now_utc,
+        )
+        _, event_spec = post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=f"{label} can't push back ({summary_for_staff}). Please decide how you'd like to handle the overlap.",
+            case_id=case.id,
+            booking_id=booking.id,
+            metadata={
+                "caseState": "awaiting_user_decision",
+                "rippleOutcome": "pushback_declined",
+                "actions": [
+                    {"action": "keep_slot", "label": "Keep Slot", "caseId": case.id, "bookingId": booking.id, "style": "secondary"},
+                    {"action": "cancel_booking", "label": "Cancel Booking", "caseId": case.id, "bookingId": booking.id, "style": "danger"},
+                ],
+            },
+            requires_alert=True,
+            alert_title="Client Declined Pushback",
+            severity="urgent",
+            action_required=True,
+            created_at=now_utc,
+        )
+        db.commit()
+        _emit_alert_event(event_spec)
+        return {"handled": True, "outcome": "ripple_pushback_declined", "caseId": case.id}
+
+    # ------------------------------------------------------------------
+    # 4. Normal Client A autonomous move (running_late / running_early / reschedule / accept_alternative)
+    # ------------------------------------------------------------------
+    if intent in ("running_late", "running_early", "reschedule", "accept_alternative") and revised_start_aware is not None:
         if revised_start_aware < min_start:
             revised_start_aware = min_start + timedelta(minutes=1)
         revised_end_aware = revised_start_aware + timedelta(minutes=duration_minutes)
@@ -1617,14 +2910,16 @@ def handle_client_workflow_reply(
         db.commit()
 
         if auto_reschedule:
+            # L1-4: Autonomous Client A move uses allow_overlap=True ("Bird in the Hand")
             ok_resched, conflict_err = _execute_reschedule_under_lock(
                 db,
                 booking=booking,
                 case=case,
                 new_start_aware=revised_start_aware,
                 duration_minutes=duration_minutes,
-                include_buffers=include_buffers,
+                include_buffers=False,
                 now_utc=now_utc,
+                allow_overlap=True,
             )
             if ok_resched:
                 # Released CALENDAR_MUTATION_LOCK -> clear reminder, emit refresh, send SMS under OUTBOUND_SMS_SEND_LOCK
@@ -1635,47 +2930,41 @@ def handle_client_workflow_reply(
                     {"bookingId": booking.id, "reason": "auto_rescheduled"},
                 )
 
-                confirm_sms = reply_to_client
-                if confirm_sms and (booking.customer_phone or "").strip():
-                    sms_ok, sms_err = _send_workflow_sms(
-                        db,
-                        phone=booking.customer_phone,
-                        text_body=confirm_sms,
-                        account_key=account_key,
-                        thread_id=thread_id,
-                        idempotency_key=f"appt-wf:{case.id}:resched:{int(now_utc.timestamp())}",
-                    )
-                    if not sms_ok:
-                        record_audit_log(
-                            db,
-                            booking_id=booking.id,
-                            case_id=case.id,
-                            event_type="sms_delivery_failed",
-                            actor="system",
-                            summary=f"Rescheduled {label} but confirmation SMS failed: {sms_err}",
-                            created_at=now_utc,
-                        )
-
                 new_time_str = revised_start_aware.strftime("%I:%M %p").lstrip("0")
+                _send_post_commit_confirmation_sms(
+                    db,
+                    booking=booking,
+                    case=case,
+                    account_key=account_key,
+                    thread_id=thread_id,
+                    idempotency_key=f"appt-wf:{case.id}:resched:{int(now_utc.timestamp())}",
+                    now_utc=now_utc,
+                    action_description=f"Auto-rescheduled {label} to {new_time_str}",
+                    pre_generated_text=reply_to_client or None,
+                    task_directive=f"Warmly and casually confirm their booking has been moved to {new_time_str}.",
+                    user_prompt=f"Booking: {label}\nNew time: {new_time_str}\nRecent SMS thread:\n{recent_transcript}",
+                )
+
                 record_audit_log(
                     db,
                     booking_id=booking.id,
                     case_id=case.id,
                     event_type="auto_rescheduled",
                     actor="system",
-                    summary=f"Auto-rescheduled {label} to {new_time_str} (ignore_buffer={not include_buffers}).",
+                    summary=f"Auto-rescheduled {label} to {new_time_str} (allow_overlap=True).",
                     details={
                         "newStartTime": revised_start_aware.isoformat(),
                         "newEndTime": revised_end_aware.isoformat(),
-                        "includeBuffers": include_buffers,
+                        "includeBuffers": False,
                     },
                     created_at=now_utc,
                 )
-                _, event_spec = post_assistant_message(
+                # L2-5: Silent FYI (requires_alert=False) for routine autonomous reschedules
+                post_assistant_message(
                     db,
                     sender="assistant",
                     text_body=(
-                        f"Auto-rescheduled {label} to {new_time_str} based on client ETA. "
+                        f"Auto-rescheduled {label} to {new_time_str} based on client reply. "
                         "Continuous monitoring reset for the updated start time."
                     ),
                     case_id=case.id,
@@ -1685,149 +2974,37 @@ def handle_client_workflow_reply(
                         "proposedStartTime": revised_start_aware.isoformat(),
                         "proposedEndTime": revised_end_aware.isoformat(),
                     },
-                    requires_alert=True,
-                    alert_title="Appointment Auto-Rescheduled",
-                    severity="info",
-                    action_required=False,
+                    requires_alert=False,
                     created_at=now_utc,
                 )
                 db.commit()
-                _emit_alert_event(event_spec)
+
+                # Trigger Smart Ripple check outside all locks
+                ripple_result = _check_and_trigger_ripple(
+                    db,
+                    moved_booking=booking,
+                    moved_case=case,
+                    now_utc=now_utc,
+                    ripple_depth=0,
+                )
                 return {
                     "handled": True,
                     "outcome": "auto_rescheduled",
                     "caseId": case.id,
                     "newStartTime": revised_start_aware.isoformat(),
+                    "ripple": ripple_result,
                 }
 
-            # Conflict detected: find alternative conflict-free slots without disturbing confirmed bookings
-            alternatives = _find_alternative_slots(
+            # Calendar provider or sanity guard failed -> fail closed (zero DB mutation, zero SMS)
+            _fail_case_closed(
                 db,
-                booking,
-                revised_start_aware,
-                duration_minutes,
-                account_key,
-                include_buffers=include_buffers,
+                case=case,
+                booking=booking,
+                error_reason=conflict_err or "Could not reschedule booking.",
+                stage="auto_reschedule",
                 now_utc=now_utc,
             )
-            ctx = _parse_json_dict(case.context_json)
-            ctx["conflict_reason"] = _scrub_text(conflict_err or "Requested time conflicts with another booking.")
-            ctx["alternative_slots"] = [
-                {"start": s.isoformat(), "end": e.isoformat()} for s, e in alternatives
-            ]
-            case.context_json = json.dumps(ctx, ensure_ascii=False)
-            if alternatives:
-                case.proposed_start_time = alternatives[0][0].replace(tzinfo=None)
-                case.proposed_end_time = alternatives[0][1].replace(tzinfo=None)
-
-            escalate = bool(cfg.get("appointmentEscalateOnConflict", True))
-            case.state = "awaiting_user_decision" if escalate or not alternatives else "negotiating"
-            case.requires_user_attention = bool(escalate or not alternatives)
-            case.updated_at = now_utc
-
-            if alternatives and (booking.customer_phone or "").strip():
-                alt_labels = ", ".join(s.strftime("%I:%M %p").lstrip("0") for s, _ in alternatives)
-                try:
-                    neg_sms = _call_workflow_openai(
-                        system_prompt=(
-                            f"{TORI_FIRST_PERSON_SMS_PERSONA} "
-                            "Draft a polite, concise SMS (<=200 chars) explaining that the requested late time "
-                            "conflicts with another confirmed booking, and offer the exact alternative times listed. "
-                            "Return ONLY the SMS text."
-                        ),
-                        user_prompt=(
-                            f"Booking: {label}\n"
-                            f"Requested time: {revised_start_aware.strftime('%I:%M %p').lstrip('0')}\n"
-                            f"Available alternative times today: {alt_labels}"
-                        ),
-                        expect_json=False,
-                    )
-                except Exception as exc:
-                    _fail_case_closed(
-                        db,
-                        case=case,
-                        booking=booking,
-                        error_reason=str(exc),
-                        stage="conflict_negotiation_generation",
-                        now_utc=now_utc,
-                    )
-                    return {"handled": True, "outcome": "failed", "caseId": case.id}
-
-                sms_ok, sms_err = _send_workflow_sms(
-                    db,
-                    phone=booking.customer_phone,
-                    text_body=neg_sms,
-                    account_key=account_key,
-                    thread_id=thread_id,
-                    idempotency_key=f"appt-wf:{case.id}:conflict:{int(now_utc.timestamp())}",
-                )
-                if not sms_ok:
-                    _fail_case_closed(
-                        db,
-                        case=case,
-                        booking=booking,
-                        error_reason=sms_err or "SMS delivery failed",
-                        stage="conflict_negotiation_sms",
-                        now_utc=now_utc,
-                    )
-                    return {"handled": True, "outcome": "failed", "caseId": case.id}
-
-            actions: List[Dict[str, Any]] = []
-            if alternatives:
-                actions.append({
-                    "action": "approve_reschedule",
-                    "label": f"Move to {alternatives[0][0].strftime('%I:%M %p').lstrip('0')}",
-                    "caseId": case.id,
-                    "bookingId": booking.id,
-                    "proposedStartTime": alternatives[0][0].isoformat(),
-                    "style": "primary",
-                })
-            actions.extend([
-                {"action": "keep_slot", "label": "Keep Current Slot", "caseId": case.id, "bookingId": booking.id, "style": "secondary"},
-                {"action": "cancel_booking", "label": "Cancel Booking", "caseId": case.id, "bookingId": booking.id, "style": "danger"},
-            ])
-
-            alt_text = (
-                " Offered alternatives: " + ", ".join(s.strftime("%I:%M %p").lstrip("0") for s, _ in alternatives) + "."
-                if alternatives
-                else " No conflict-free alternatives found today."
-            )
-            record_audit_log(
-                db,
-                booking_id=booking.id,
-                case_id=case.id,
-                event_type="conflict_detected",
-                actor="system",
-                summary=f"Conflict rescheduling {label}: {ctx['conflict_reason']}.{alt_text}",
-                details={"conflictReason": ctx["conflict_reason"], "alternatives": ctx["alternative_slots"]},
-                created_at=now_utc,
-            )
-            _, event_spec = post_assistant_message(
-                db,
-                sender="assistant",
-                text_body=f"Conflict for {label}: {ctx['conflict_reason']}.{alt_text}",
-                case_id=case.id,
-                booking_id=booking.id,
-                metadata={
-                    "caseState": case.state,
-                    "actions": actions,
-                    "proposedStartTime": alternatives[0][0].isoformat() if alternatives else None,
-                    "proposedEndTime": alternatives[0][1].isoformat() if alternatives else None,
-                },
-                requires_alert=True,
-                alert_title="Reschedule Conflict — Decision Needed",
-                severity="urgent",
-                action_required=True,
-                created_at=now_utc,
-            )
-            db.commit()
-            _emit_alert_event(event_spec)
-            return {
-                "handled": True,
-                "outcome": "conflict_escalated",
-                "caseId": case.id,
-                "alternatives": ctx["alternative_slots"],
-            }
+            return {"handled": True, "outcome": "failed", "caseId": case.id}
 
         # Auto-reschedule disabled -> propose and escalate for staff approval
         case.proposed_start_time = revised_start_aware.replace(tzinfo=None)
@@ -2053,6 +3230,19 @@ def _build_enquiry_booking_snapshots(
             else None
         )
 
+        admin_paused, _ = is_admin_takeover_paused(
+            db,
+            thread.id if thread else b.thread_id,
+            now_utc,
+        )
+        eta_status = _get_last_eta_request_status(
+            db,
+            booking=b,
+            case=case,
+            thread_id=thread.id if thread else b.thread_id,
+            now_utc=now_utc,
+        )
+
         booking_snapshots.append({
             "bookingId": b.id,
             "summary": _scrub_text(b.summary),
@@ -2064,6 +3254,12 @@ def _build_enquiry_booking_snapshots(
             "minutesUntilStart": minutes_until_start,
             "minutesOverdue": minutes_overdue,
             "hasCustomerPhone": has_customer_phone,
+            "adminTakeoverPaused": admin_paused,
+            "lastEtaRequestAt": eta_status["lastEtaRequestAt"],
+            "minutesSinceLastEtaRequest": eta_status["minutesSinceLastEtaRequest"],
+            "etaCooldownActive": eta_status["etaCooldownActive"],
+            "etaReminderReplied": eta_status["etaReminderReplied"],
+            "lastClientReplyAfterEtaRequest": eta_status["lastClientReplyAfterEtaRequest"],
             "autoFollowupDueInMinutes": auto_followup_due_in_minutes,
             "arrivalStatus": arrival_status,
             "arrivedAt": _format_utc_iso(arrived_at) if arrived_at else None,
@@ -2106,14 +3302,14 @@ def handle_user_enquiry_message(
         bookings = bookings_q.filter(CalendarEvent.id == booking_id).all()
     else:
         day_start = now_hobart.replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end = day_start + timedelta(days=2)
+        day_end = day_start + timedelta(days=7)
         bookings = (
             bookings_q.filter(
                 CalendarEvent.start_time >= day_start - timedelta(hours=6),
                 CalendarEvent.start_time <= day_end,
             )
             .order_by(CalendarEvent.start_time.asc())
-            .limit(20)
+            .limit(30)
             .all()
         )
 
@@ -2157,22 +3353,36 @@ def handle_user_enquiry_message(
     }
 
     system_prompt = (
-        "You are the Appointment Assistant helping staff check on bookings, late clients, ETAs, "
-        "arrival check-ins, and reschedules. Answer clearly and concisely using ONLY the verified "
-        "live data provided. Never invent bookings, ETAs, or phone numbers, and never include raw phone numbers.\n\n"
+        "You are Tori's Appointment Assistant helping her check on bookings, late clients, ETAs, "
+        "arrival check-ins, messages, reschedules, and cancellations. Answer clearly and concisely "
+        "using ONLY the verified live data provided. Never invent bookings, ETAs, or phone numbers, "
+        "and never include raw phone numbers.\n\n"
         "MANDATORY REPORTING RULES:\n"
         "1. Whenever ANY booking has timingStatus == \"overdue_not_checked_in\", ALWAYS report it FIRST "
         "(include client name, scheduled time, exact minutesOverdue, arrivalStatus, and whether auto-follow-up "
         "is still in its grace period using autoFollowupDueInMinutes or if workflowEnabled is false), and THEN "
         "mention the next \"upcoming\" booking.\n"
         "2. When an \"overdue_not_checked_in\" booking has hasCustomerPhone == true and has not just been contacted "
-        "(workflowCase is null or followupCount == 0), concisely offer to message them to check on their ETA.\n"
-        "3. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n\n"
+        "(workflowCase is null or followupCount == 0) AND etaCooldownActive is false, concisely offer to message them to check on their ETA.\n"
+        "3. When Tori asks how far away a client is or about their ETA: report `lastClientReplyAfterEtaRequest` if "
+        "`etaReminderReplied` is true, OR explicitly advise that an ETA check-in / 1-hour reminder was sent "
+        "`minutesSinceLastEtaRequest` minutes ago and we haven't had a reply yet.\n"
+        "4. If `etaCooldownActive` is true (30 minutes or less since the last ETA request), DO NOT offer to send "
+        "another ETA follow-up and DO NOT emit action `send_followup`.\n"
+        "5. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n\n"
         "RESPONSE FORMAT (STRICT JSON ONLY, NO MARKDOWN FENCES):\n"
-        "{\"reply\": \"<concise answer>\", \"action\": null | {\"type\": \"send_followup\", \"bookingId\": \"<id>\", \"note\": \"<optional context>\"}}\n\n"
+        "{\"reply\": \"<concise answer>\", \"action\": null | {\n"
+        "  \"type\": \"send_followup\" | \"send_message\" | \"reschedule_booking\" | \"cancel_booking\",\n"
+        "  \"bookingId\": \"<verified bookingId from bookings[]>\",\n"
+        "  \"messageIntent\": \"<optional: what Tori wants to say to the client>\",\n"
+        "  \"newStartIso\": \"<ISO-8601 Australia/Hobart datetime, required for reschedule_booking>\",\n"
+        "  \"notifyClient\": true,\n"
+        "  \"note\": \"<optional context>\"\n"
+        "}}\n\n"
         "CRITICAL ACTION RULE:\n"
-        "- Only emit \"action\" with type=\"send_followup\" when the staff member EXPLICITLY asks or confirms in "
-        "the current staffMessage to message/text/follow up with that specific client.\n"
+        "- Only emit \"action\" when Tori EXPLICITLY asks or confirms in the current staffMessage to "
+        "message/text/follow up, reschedule, or cancel a specific verified booking.\n"
+        "- Use type=\"send_followup\" for overdue ETA check-ins and type=\"send_message\" for general messages.\n"
         "- NEVER emit \"action\" on a read-only question or status check — set \"action\": null."
     )
 
@@ -2218,71 +3428,359 @@ def handle_user_enquiry_message(
         raise HTTPException(status_code=503, detail=err_text) from exc
 
     assistant_msg: Optional[AppointmentAssistantMessage] = None
-    if isinstance(raw_action, dict) and (raw_action.get("type") or "").strip().lower() == "send_followup":
+    action_type = (raw_action.get("type") or "").strip().lower() if isinstance(raw_action, dict) else ""
+    if action_type in ("send_followup", "send_message", "reschedule_booking", "cancel_booking"):
         target_booking_id = str(raw_action.get("bookingId") or "").strip()
         bookings_by_id = {b.id: b for b in bookings}
         target_booking = bookings_by_id.get(target_booking_id)
-        if target_booking is not None:
-            case = _get_or_create_workflow_case(db, target_booking, _now_utc())
-            action_note = (
-                _scrub_text(raw_action.get("note"))
-                if raw_action.get("note")
-                else f"Staff requested follow-up in chat: {_scrub_text(message)}"
-            )
-            action_result = execute_user_case_action(
-                db,
-                case_id=case.id,
-                action="send_followup",
-                note=action_note,
-                actor_role=sender_role,
-            )
-            action_msg_id = (action_result.get("assistantMessage") or {}).get("id")
-            if action_msg_id:
-                assistant_msg = (
-                    db.query(AppointmentAssistantMessage)
-                    .filter(AppointmentAssistantMessage.id == action_msg_id)
-                    .first()
-                )
-            confirm_text = (action_result.get("assistantMessage") or {}).get("text") or ""
-            combined_text = (
-                reply_text
-                if (not confirm_text or confirm_text.lower() in reply_text.lower())
-                else f"{reply_text}\n\n{confirm_text}"
-            )
-            if assistant_msg is not None:
-                assistant_msg.text = _scrub_text(combined_text)
-                meta = _parse_json_dict(assistant_msg.metadata_json)
-                meta["executedAction"] = "send_followup"
-                meta["actionBookingId"] = target_booking.id
-                assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
-                db.commit()
-                db.refresh(assistant_msg)
-            else:
-                assistant_msg, _ = post_assistant_message(
-                    db,
-                    sender="assistant",
-                    text_body=combined_text,
-                    case_id=case.id,
-                    booking_id=target_booking.id,
-                    metadata={
-                        "caseState": "awaiting_client_reply",
-                        "executedAction": "send_followup",
-                        "actionBookingId": target_booking.id,
-                    },
-                    requires_alert=False,
-                    created_at=_now_utc(),
-                )
-                db.commit()
-                db.refresh(assistant_msg)
-        else:
+        if target_booking is None:
             logger.warning(
-                "Appointment Assistant emitted send_followup for unverified bookingId=%s; skipping SMS.",
+                "Appointment Assistant emitted %s for unverified bookingId=%s; skipping action.",
+                action_type,
                 _scrub_text(target_booking_id),
             )
             reply_text = (
                 f"{reply_text}\n\n"
-                "(No SMS was sent because the referenced booking could not be verified.)"
+                "(No action was taken because the referenced booking could not be verified.)"
             )
+        else:
+            action_now = _now_utc()
+            target_label = _scrub_text(target_booking.summary or f"Booking {target_booking.id}")
+            target_thread = _resolve_booking_thread(db, target_booking)
+            target_thread_id = target_thread.id if target_thread else target_booking.thread_id
+            target_account = target_booking.sms_account_key or (target_thread.sms_account_key if target_thread else "primary") or "primary"
+            admin_paused, manual_at = is_admin_takeover_paused(db, target_thread_id, action_now)
+            notify_client = bool(raw_action.get("notifyClient", True))
+            message_intent = _scrub_text(raw_action.get("messageIntent")) if raw_action.get("messageIntent") else ""
+            action_note = (
+                message_intent
+                or (_scrub_text(raw_action.get("note")) if raw_action.get("note") else "")
+                or f"Staff requested {action_type} in chat: {_scrub_text(message)}"
+            )
+
+            if action_type in ("send_followup", "send_message"):
+                target_case_existing = (
+                    db.query(AppointmentWorkflowCase)
+                    .filter(AppointmentWorkflowCase.booking_id == target_booking.id)
+                    .first()
+                )
+                eta_status_action = (
+                    _get_last_eta_request_status(
+                        db,
+                        booking=target_booking,
+                        case=target_case_existing,
+                        thread_id=target_thread_id,
+                        now_utc=action_now,
+                    )
+                    if action_type == "send_followup"
+                    else {"etaCooldownActive": False}
+                )
+                if admin_paused:
+                    mins_ago = (
+                        max(0, int(round((action_now.replace(tzinfo=None) - manual_at.replace(tzinfo=None)).total_seconds() / 60.0)))
+                        if manual_at is not None
+                        else 0
+                    )
+                    pause_note = (
+                        f"Admin is currently messaging {target_label} directly "
+                        f"(last manual reply {mins_ago} min ago), so I didn't send an SMS to avoid talking over them."
+                    )
+                    record_audit_log(
+                        db,
+                        booking_id=target_booking.id,
+                        event_type="admin_takeover_paused",
+                        actor=sender_role,
+                        summary=pause_note,
+                        details={"requestedAction": action_type, "lastManualReplyAt": _format_utc_iso(manual_at)},
+                        created_at=action_now,
+                    )
+                    assistant_msg, _ = post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=pause_note,
+                        booking_id=target_booking.id,
+                        metadata={
+                            "actionBlocked": "admin_takeover_paused",
+                            "actionBookingId": target_booking.id,
+                        },
+                        requires_alert=False,
+                        created_at=action_now,
+                    )
+                    db.commit()
+                    db.refresh(assistant_msg)
+                elif action_type == "send_followup" and eta_status_action.get("etaCooldownActive"):
+                    mins_since = eta_status_action.get("minutesSinceLastEtaRequest")
+                    cooldown_note = (
+                        f"I already sent an ETA check-in to {target_label} {mins_since} minutes ago "
+                        f"and haven't heard back yet. I'll wait until more than {ETA_REQUEST_COOLDOWN_MINUTES} minutes "
+                        "have passed before messaging them again."
+                    )
+                    record_audit_log(
+                        db,
+                        booking_id=target_booking.id,
+                        case_id=target_case_existing.id if target_case_existing else None,
+                        event_type="eta_cooldown_blocked",
+                        actor=sender_role,
+                        summary=cooldown_note,
+                        details={
+                            "minutesSinceLastEtaRequest": mins_since,
+                            "lastEtaRequestAt": eta_status_action.get("lastEtaRequestAt"),
+                        },
+                        created_at=action_now,
+                    )
+                    assistant_msg, _ = post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=cooldown_note,
+                        case_id=target_case_existing.id if target_case_existing else None,
+                        booking_id=target_booking.id,
+                        metadata={
+                            "actionBlocked": "eta_cooldown_active",
+                            "actionBookingId": target_booking.id,
+                            "minutesSinceLastEtaRequest": mins_since,
+                        },
+                        requires_alert=False,
+                        created_at=action_now,
+                    )
+                    db.commit()
+                    db.refresh(assistant_msg)
+                else:
+                    case = _get_or_create_workflow_case(db, target_booking, action_now)
+                    action_result = execute_user_case_action(
+                        db,
+                        case_id=case.id,
+                        action=action_type,
+                        note=action_note,
+                        actor_role=sender_role,
+                    )
+                    action_msg_id = (action_result.get("assistantMessage") or {}).get("id")
+                    if action_msg_id:
+                        assistant_msg = (
+                            db.query(AppointmentAssistantMessage)
+                            .filter(AppointmentAssistantMessage.id == action_msg_id)
+                            .first()
+                        )
+                    confirm_text = (action_result.get("assistantMessage") or {}).get("text") or ""
+                    combined_text = (
+                        reply_text
+                        if (not confirm_text or confirm_text.lower() in reply_text.lower())
+                        else f"{reply_text}\n\n{confirm_text}"
+                    )
+                    if assistant_msg is not None:
+                        assistant_msg.text = _scrub_text(combined_text)
+                        meta = _parse_json_dict(assistant_msg.metadata_json)
+                        meta["executedAction"] = action_type
+                        meta["actionBookingId"] = target_booking.id
+                        assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
+                        db.commit()
+                        db.refresh(assistant_msg)
+                    else:
+                        assistant_msg, _ = post_assistant_message(
+                            db,
+                            sender="assistant",
+                            text_body=combined_text,
+                            case_id=case.id,
+                            booking_id=target_booking.id,
+                            metadata={
+                                "caseState": "awaiting_client_reply",
+                                "executedAction": action_type,
+                                "actionBookingId": target_booking.id,
+                            },
+                            requires_alert=False,
+                            created_at=action_now,
+                        )
+                        db.commit()
+                        db.refresh(assistant_msg)
+
+            elif action_type == "reschedule_booking":
+                new_start_raw = raw_action.get("newStartIso") or raw_action.get("newStartTime")
+                new_start_aware: Optional[datetime] = None
+                if new_start_raw:
+                    try:
+                        new_start_aware = parse_business_datetime(str(new_start_raw))
+                    except Exception:
+                        new_start_aware = None
+                if new_start_aware is None:
+                    reply_text = (
+                        f"{reply_text}\n\n"
+                        "(Could not reschedule because the requested date/time was missing or invalid.)"
+                    )
+                else:
+                    case = _get_or_create_workflow_case(db, target_booking, action_now)
+                    duration_minutes = max(
+                        15, int((target_booking.end_time - target_booking.start_time).total_seconds() // 60)
+                    )
+                    ok_resched, resched_err = _execute_reschedule_under_lock(
+                        db,
+                        booking=target_booking,
+                        case=case,
+                        new_start_aware=new_start_aware,
+                        duration_minutes=duration_minutes,
+                        include_buffers=False,
+                        now_utc=action_now,
+                        allow_overlap=True,
+                    )
+                    if not ok_resched:
+                        raise HTTPException(
+                            status_code=502,
+                            detail=_scrub_text(resched_err or "Calendar provider could not reschedule this booking."),
+                        )
+
+                    _clear_booking_reminder_marker(target_booking.id)
+                    _dyn("publish_user_event", publish_user_event)(
+                        "calendar_refresh",
+                        {"bookingId": target_booking.id, "reason": "chat_rescheduled"},
+                    )
+                    new_slot_label = new_start_aware.astimezone(TZ_HOBART).strftime("%a %d %b, %I:%M %p").replace(" 0", " ")
+                    record_audit_log(
+                        db,
+                        booking_id=target_booking.id,
+                        case_id=case.id,
+                        event_type="chat_rescheduled",
+                        actor=sender_role,
+                        summary=f"Rescheduled {target_label} to {new_slot_label} via Assistant chat.",
+                        details={
+                            "newStartTime": new_start_aware.isoformat(),
+                            "notifyClient": notify_client,
+                            "note": action_note,
+                        },
+                        created_at=action_now,
+                    )
+                    db.commit()
+
+                    # Check for Smart Ripple overlap outside CALENDAR_MUTATION_LOCK
+                    _check_and_trigger_ripple(
+                        db,
+                        moved_booking=target_booking,
+                        moved_case=case,
+                        now_utc=action_now,
+                        ripple_depth=0,
+                    )
+
+                    sms_suffix = ""
+                    if notify_client:
+                        if admin_paused:
+                            sms_suffix = (
+                                f" (Updated the calendar to {new_slot_label}, but didn't text "
+                                f"{target_label} because Admin is currently messaging them directly.)"
+                            )
+                        elif (target_booking.customer_phone or "").strip():
+                            transcript = _load_recent_thread_transcript(db, target_thread_id)
+                            sms_ok, _ = _send_post_commit_confirmation_sms(
+                                db,
+                                booking=target_booking,
+                                case=case,
+                                account_key=target_account,
+                                thread_id=target_thread_id,
+                                idempotency_key=f"appt-wf:{case.id}:chat-resched:{int(action_now.timestamp())}",
+                                now_utc=action_now,
+                                action_description=f"Rescheduled {target_label} to {new_slot_label}",
+                                task_directive=f"Let the client know casually and warmly that their booking has been moved to {new_slot_label}.",
+                                user_prompt=(
+                                    f"Booking: {target_label}\n"
+                                    f"New time: {new_slot_label}\n"
+                                    f"Extra context: {action_note}\n"
+                                    f"Recent SMS thread:\n{transcript}"
+                                ),
+                            )
+                            if not sms_ok:
+                                sms_suffix = " (Calendar updated, but confirmation SMS could not be sent.)"
+
+                    final_text = f"{reply_text}{sms_suffix}"
+                    assistant_msg, _ = post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=final_text,
+                        case_id=case.id,
+                        booking_id=target_booking.id,
+                        metadata={
+                            "caseState": "monitoring",
+                            "executedAction": "reschedule_booking",
+                            "actionBookingId": target_booking.id,
+                            "newStartTime": new_start_aware.isoformat(),
+                        },
+                        requires_alert=False,
+                        created_at=_now_utc(),
+                    )
+                    db.commit()
+                    db.refresh(assistant_msg)
+
+            elif action_type == "cancel_booking":
+                case = _get_or_create_workflow_case(db, target_booking, action_now)
+                action_result = execute_user_case_action(
+                    db,
+                    case_id=case.id,
+                    action="cancel_booking",
+                    note=action_note,
+                    actor_role=sender_role,
+                )
+                action_msg_id = (action_result.get("assistantMessage") or {}).get("id")
+                if action_msg_id:
+                    assistant_msg = (
+                        db.query(AppointmentAssistantMessage)
+                        .filter(AppointmentAssistantMessage.id == action_msg_id)
+                        .first()
+                    )
+
+                sms_suffix = ""
+                if notify_client:
+                    if admin_paused:
+                        sms_suffix = (
+                            f" (Cancelled {target_label} on the calendar, but didn't text the client "
+                            "because Admin is currently messaging them directly.)"
+                        )
+                    elif (target_booking.customer_phone or "").strip():
+                        transcript = _load_recent_thread_transcript(db, target_thread_id)
+                        sms_ok, _ = _send_post_commit_confirmation_sms(
+                            db,
+                            booking=target_booking,
+                            case=case,
+                            account_key=target_account,
+                            thread_id=target_thread_id,
+                            idempotency_key=f"appt-wf:{case.id}:chat-cancel:{int(action_now.timestamp())}",
+                            now_utc=action_now,
+                            action_description=f"Cancelled {target_label}",
+                            task_directive="Let the client know warmly and briefly that their appointment has been cancelled.",
+                            user_prompt=(
+                                f"Booking: {target_label}\n"
+                                f"Extra context: {action_note}\n"
+                                f"Recent SMS thread:\n{transcript}"
+                            ),
+                        )
+                        if not sms_ok:
+                            sms_suffix = " (Booking cancelled, but notification SMS could not be sent.)"
+
+                confirm_text = (action_result.get("assistantMessage") or {}).get("text") or ""
+                combined_text = (
+                    reply_text
+                    if (not confirm_text or confirm_text.lower() in reply_text.lower())
+                    else f"{reply_text}\n\n{confirm_text}"
+                ) + sms_suffix
+                if assistant_msg is not None:
+                    assistant_msg.text = _scrub_text(combined_text)
+                    meta = _parse_json_dict(assistant_msg.metadata_json)
+                    meta["executedAction"] = "cancel_booking"
+                    meta["actionBookingId"] = target_booking.id
+                    assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
+                    db.commit()
+                    db.refresh(assistant_msg)
+                else:
+                    assistant_msg, _ = post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=combined_text,
+                        case_id=case.id,
+                        booking_id=target_booking.id,
+                        metadata={
+                            "caseState": "resolved_cancelled",
+                            "executedAction": "cancel_booking",
+                            "actionBookingId": target_booking.id,
+                        },
+                        requires_alert=False,
+                        created_at=_now_utc(),
+                    )
+                    db.commit()
+                    db.refresh(assistant_msg)
 
     if assistant_msg is None:
         assistant_msg, _ = post_assistant_message(
@@ -2334,7 +3832,7 @@ def execute_user_case_action(
     cfg = _dyn("load_user_app_config", load_user_app_config)()
     if (
         actor_role == "user"
-        and normalized_action == "send_followup"
+        and normalized_action in ("send_followup", "send_message")
         and not bool(cfg.get("userAssistantAiEnabled", True))
     ):
         raise UserAssistantDisabledError("Assistant AI responses are currently turned off by admin.")
@@ -2431,19 +3929,33 @@ def execute_user_case_action(
         db.refresh(case)
         db.refresh(assistant_msg)
 
-    elif normalized_action == "send_followup":
+    elif normalized_action in ("send_followup", "send_message"):
         if not (booking.customer_phone or "").strip():
             raise HTTPException(status_code=400, detail="No customer phone number on file for this booking.")
+        admin_paused, _ = is_admin_takeover_paused(db, case.thread_id, now_utc)
+        if admin_paused:
+            raise HTTPException(
+                status_code=409,
+                detail="Admin is currently messaging this client directly; outbound SMS paused.",
+            )
+        transcript = _load_recent_thread_transcript(db, case.thread_id)
+        directive = (
+            "Draft a relaxed, natural follow-up text checking in on this client for their appointment "
+            "and asking for their rough ETA."
+            if normalized_action == "send_followup"
+            else "Draft a natural, casual text to this client conveying the requested message intent."
+        )
         try:
-            sms_text = _call_workflow_openai(
-                system_prompt=(
-                    f"{TORI_FIRST_PERSON_SMS_PERSONA} "
-                    "Draft a polite, concise follow-up SMS (<=180 chars) checking in on a client for their "
-                    "appointment and asking for their ETA. Return ONLY the SMS text."
+            raw_sms = _call_workflow_openai(
+                system_prompt=_build_tori_sms_system_prompt(directive),
+                user_prompt=(
+                    f"Booking: {label}\n"
+                    f"Message intent / context: {scrubbed_note or 'Manual check-in requested by Tori.'}\n"
+                    f"Recent SMS thread:\n{transcript}"
                 ),
-                user_prompt=f"Booking: {label}\nExtra context: {scrubbed_note or 'Manual follow-up requested by staff.'}",
                 expect_json=False,
             )
+            sms_text = _sanitize_workflow_sms_text(raw_sms)
         except Exception as exc:
             _fail_case_closed(
                 db,
@@ -2455,36 +3967,51 @@ def execute_user_case_action(
             )
             raise HTTPException(status_code=503, detail=f"OpenAI unavailable: {_scrub_text(str(exc))}") from exc
 
+        # L1-5: Always send SMS via _send_workflow_sms (mirrors to Message)
         ok_sms, sms_err = _send_workflow_sms(
             db,
             phone=booking.customer_phone,
             text_body=sms_text,
             account_key=account_key,
             thread_id=case.thread_id,
-            idempotency_key=f"appt-wf:{case.id}:manual-followup:{int(now_utc.timestamp())}",
+            idempotency_key=f"appt-wf:{case.id}:{normalized_action}:{int(now_utc.timestamp())}",
         )
         if not ok_sms:
-            raise HTTPException(status_code=502, detail=_scrub_text(sms_err or "Failed to send follow-up SMS."))
+            raise HTTPException(status_code=502, detail=_scrub_text(sms_err or "Failed to send SMS."))
+
+        # L1-5: Also mirror into active ArrivalSession chat if one exists (no nonexistent SSE event)
+        _mirror_provider_message_to_active_arrival_session(
+            db,
+            booking_id=booking.id,
+            text_body=sms_text,
+            now_utc=now_utc,
+        )
 
         case.followup_count = int(case.followup_count or 0) + 1
         case.last_client_contact_at = now_utc
         case.state = "awaiting_client_reply"
         case.requires_user_attention = False
         case.updated_at = now_utc
+        event_type = "manual_followup_sent" if normalized_action == "send_followup" else "manual_message_sent"
+        msg_body = (
+            f"Sent follow-up SMS for {label}. Waiting for client reply."
+            if normalized_action == "send_followup"
+            else f"Sent message to {label}."
+        )
         record_audit_log(
             db,
             booking_id=booking.id,
             case_id=case.id,
-            event_type="manual_followup_sent",
+            event_type=event_type,
             actor=actor_role,
-            summary=f"Sent manual follow-up SMS for {label}.",
+            summary=f"Sent manual SMS ({normalized_action}) for {label}.",
             details={"note": scrubbed_note},
             created_at=now_utc,
         )
         assistant_msg, _ = post_assistant_message(
             db,
             sender="assistant",
-            text_body=f"Sent follow-up SMS for {label}. Waiting for client reply.",
+            text_body=msg_body,
             case_id=case.id,
             booking_id=booking.id,
             metadata={"caseState": "awaiting_client_reply"},
@@ -2683,6 +4210,12 @@ __all__ = [
     "SUPPORTED_CASE_ACTIONS",
     "APPOINTMENT_WORKFLOW_POLL_SECONDS",
     "CASE_LEASE_SECONDS",
+    "ADMIN_TAKEOVER_PAUSE_MINUTES",
+    "ETA_REQUEST_COOLDOWN_MINUTES",
+    "RIPPLE_OVERLAP_THRESHOLD_MINUTES",
+    "RIPPLE_MIN_PUSHBACK_MINUTES",
+    "RIPPLE_MAX_DEPTH",
+    "is_admin_takeover_paused",
     "record_audit_log",
     "post_assistant_message",
     "has_active_appointment_workflow_case",
