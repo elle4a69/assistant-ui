@@ -11,6 +11,7 @@ import ArrivalClientView from './ArrivalClientView'
 import ArrivalCallView from './ArrivalCallView'
 import ArrivalProviderView from './ArrivalProviderView'
 import AppointmentAssistantView from './AppointmentAssistantView'
+import UserGuideModal from './UserGuideModal'
 import {
   acknowledgeAppointmentAssistantAlerts,
   acknowledgeArrivalSession,
@@ -81,6 +82,7 @@ import {
   RefreshCw,
   X,
   ReceiptText,
+  HelpCircle,
 } from 'lucide-react'
 
 const AgentConsole = lazy(() => import('./AgentConsole'))
@@ -199,6 +201,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [userBookingsTab, setUserBookingsTab] = useState<'bookings' | 'availability'>(resolveUserBookingsTab);
   const nativeBridge = getUserNativeBridge();
   const [voiceAlertModalOpen, setVoiceAlertModalOpen] = useState(false);
+  const [userGuideOpen, setUserGuideOpen] = useState(false);
   const [voiceAlertLoading, setVoiceAlertLoading] = useState(false);
   const [voiceAlertSaving, setVoiceAlertSaving] = useState(false);
   const [voiceAlertError, setVoiceAlertError] = useState('');
@@ -1351,15 +1354,26 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </div>
             )}
             {isUser && (
-              <button
-                type="button"
-                data-testid="user-voice-alert-button"
-                onClick={openVoiceAlertModal}
-                className="flex items-center gap-1.5 rounded-lg border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 hover:bg-rose-900 cursor-pointer"
-                title="Voice-Activated Alert Settings"
-              >
-                <Mic className="h-3.5 w-3.5" /> Voice Alert
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="user-guide-button"
+                  onClick={() => setUserGuideOpen(true)}
+                  className="flex items-center gap-1.5 rounded-lg border border-indigo-700 bg-indigo-950/60 px-2.5 py-2 text-[11px] font-bold text-indigo-200 hover:bg-indigo-900 cursor-pointer"
+                  title="Open User App Guide"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" /> Guide
+                </button>
+                <button
+                  type="button"
+                  data-testid="user-voice-alert-button"
+                  onClick={openVoiceAlertModal}
+                  className="flex items-center gap-1.5 rounded-lg border border-rose-700 bg-rose-950/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 hover:bg-rose-900 cursor-pointer"
+                  title="Voice-Activated Alert Settings"
+                >
+                  <Mic className="h-3.5 w-3.5" /> Voice Alert
+                </button>
+              </>
             )}
             {nativeBridge && (
               <button
@@ -1446,6 +1460,13 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                     action: () => navigateTo('assistant', '/assistant'),
                     badge: appointmentAssistantAlerts.length,
                   },
+                  {
+                    id: 'user-guide',
+                    active: userGuideOpen,
+                    label: 'Guide',
+                    icon: <HelpCircle className="w-4.5 h-4.5" />,
+                    action: () => setUserGuideOpen(true),
+                  },
                   ...(nativeBridge
                     ? [
                         {
@@ -1500,6 +1521,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             ))}
           </div>
         </nav>
+      )}
+
+      {isUser && userGuideOpen && !isStandalone && (
+        <UserGuideModal onClose={() => setUserGuideOpen(false)} />
       )}
 
       {isUser && voiceAlertModalOpen && !isStandalone && (
