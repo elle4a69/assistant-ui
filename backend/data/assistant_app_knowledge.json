@@ -1,0 +1,353 @@
+{
+  "version": "2026-04-17",
+  "timezone": "Australia/Hobart",
+  "surfaces": {
+    "user": {
+      "label": "Tori's User App",
+      "desktop_tabs": [
+        { "label": "Bookings", "route": "/bookings" },
+        { "label": "Daily Tally", "route": "/tally" },
+        { "label": "Arrivals", "route": "/arrivals" },
+        { "label": "Assistant", "route": "/assistant" },
+        { "label": "Guide", "route": "modal:user-guide" },
+        { "label": "Device Alerts", "route": "native:device-readiness", "android_only": true }
+      ],
+      "mobile_tabs": [
+        { "label": "Bookings", "route": "/bookings" },
+        { "label": "Tally", "route": "/tally" },
+        { "label": "Arrivals", "route": "/arrivals" },
+        { "label": "Assistant", "route": "/assistant" },
+        { "label": "Guide", "route": "modal:user-guide" },
+        { "label": "Device Alerts", "route": "native:device-readiness", "android_only": true }
+      ],
+      "pages": [
+        {
+          "route": "/bookings",
+          "name": "Bookings & Availability",
+          "tabs": ["Bookings", "Availability"],
+          "controls": [
+            "Date filter and upcoming bookings list (Client Name, Service, Date/Time, Price, Status — strictly phone-scrubbed)",
+            "Availability sub-tab (/bookings?tab=availability) to edit weekly working hours, open/close shift times, and enabled days"
+          ]
+        },
+        {
+          "route": "/tally",
+          "name": "Daily Tally",
+          "controls": [
+            "Date picker (Previous Day / Today / Next Day) in Australia/Hobart timezone",
+            "Columns: Client / Service | Arrived | Net | Extras | Gross | 40% Net",
+            "Fixed bottom totals footer summarizing arrived count, Net, Extras, Gross, and 40% Net"
+          ]
+        },
+        {
+          "route": "/arrivals",
+          "name": "Arrivals",
+          "controls": [
+            "Active client check-in cards with arrival status, waiting/deferred indicator, and arrival timestamp",
+            "Two-way SMS-mirrored Arrival Chat with customizable quick replies",
+            "Provider-initiated anonymized WebRTC Voice Call button (Start Call / Hang Up)",
+            "Overlapping arrival status badge (Waiting - In Room Deferred) when already with another client"
+          ]
+        },
+        {
+          "route": "/assistant",
+          "name": "Appointment Assistant",
+          "tabs": ["Chat", "Questions"],
+          "controls": [
+            "Docked Live Voice & Walkthrough Bar: Start Live Voice / Stop Voice (gpt-live-1), live status badge (Listening / Thinking / Speaking), Stop Walkthrough button, Voice Settings popover (Voice, Wake Word, Auto-Sleep, Walkthrough Speed)",
+            "Quick Action & Walkthrough Chips: What's my next booking?, Today's tally, Tour my app, Show me how to check arrivals",
+            "Chat tab: unified persistent thread logging text, Voice (Voice badge), and Walkthrough (Walkthrough badge) exchanges plus actionable case cards",
+            "Questions tab: pending forwarded client questions (Information Requests) with Save & Reply input that saves to learned knowledge automatically",
+            "Acknowledge Alerts and Refresh buttons"
+          ]
+        }
+      ],
+      "floating_voice_orb": {
+        "visible_on": ["/bookings", "/tally", "/arrivals"],
+        "hidden_on": ["/assistant"],
+        "behavior": "Operates the full gpt-live-1 voice assistant and GhostCursor walkthroughs from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
+      }
+    },
+    "client": {
+      "label": "Client-Facing Booking & Arrival Portals",
+      "routes": [
+        {
+          "route": "/booking",
+          "name": "Public Online Booking Form",
+          "controls": [
+            "Service & add-on selector, date/time slot picker respecting minimum advance notice (default 30 min) and working hours",
+            "Client details & confirmation screen"
+          ]
+        },
+        {
+          "route": "/a/{code}",
+          "redirects_to": "/arrival#invite={code}",
+          "name": "Self-Service Arrival Check-In Portal",
+          "controls": [
+            "Top Booking Summary Card (Service Booked, Australia/Hobart Date & Time, Price) visible even before check-in opens",
+            "I've arrived check-in button (unlocked inside check-in window: default 30 min prior to 30 min after start; shows Too Early or Window Closed modal outside window)",
+            "Reschedule button under Check-in with slot picker and confirmation modal (sends immediate SMS confirmation for client-initiated changes)",
+            "Cancel button under Check-in with confirmation modal (sends immediate SMS confirmation for client-initiated changes)",
+            "Two-way SMS-mirrored Arrival Chat and anonymized WebRTC Voice Call bar (/call#invite={token})"
+          ]
+        }
+      ]
+    },
+    "admin": {
+      "label": "Admin & Operations Portal",
+      "desktop_tabs": [
+        { "label": "Agent Console", "route": "/" },
+        { "label": "Coding Agent", "route": "/agent-console" },
+        { "label": "Messages", "route": "/chat" },
+        { "label": "SMS Sim", "route": "/sim" },
+        { "label": "Boot Camp", "route": "/bootcamp" },
+        { "label": "Arrivals", "route": "/arrivals" },
+        { "label": "Assistant", "route": "/assistant" },
+        { "label": "Bookings", "route": "/bookings" },
+        { "label": "Daily Tally", "route": "/tally" },
+        { "label": "Booking Form", "route": "/booking" },
+        { "label": "Settings", "route": "/settings" }
+      ],
+      "mobile_tabs": [
+        { "label": "Console", "route": "/" },
+        { "label": "Agent", "route": "/agent-console" },
+        { "label": "Messages", "route": "/chat" },
+        { "label": "SMS Sim", "route": "/sim" },
+        { "label": "Camp", "route": "/bootcamp" },
+        { "label": "Bookings", "route": "/bookings" },
+        { "label": "Tally", "route": "/tally" },
+        { "label": "Arrivals", "route": "/arrivals" },
+        { "label": "Assistant", "route": "/assistant" },
+        { "label": "Form", "route": "/booking" },
+        { "label": "Settings", "route": "/settings" },
+        { "label": "Log out", "route": "action:logout" }
+      ],
+      "header_controls": [
+        "User Online/Offline green/red status light opening the 250-entry User Login, Logout, Crash, Exit & JS-Error Diagnostics Log",
+        "User Alarm On (Manual Admin Siren) modal with custom message up to 240 characters triggering air-raid/squeal siren on Tori's device",
+        "Log out button"
+      ],
+      "pages": [
+        {
+          "route": "/",
+          "name": "Agent Console",
+          "controls": ["Live AI triage overview, pending review threads, and human takeover controls"]
+        },
+        {
+          "route": "/chat",
+          "name": "Messages Inbox",
+          "controls": ["Full SMS thread list, manual reply composer (triggers 30-min Admin takeover pause), Bulk SMS campaigns & DNC opt-out management"]
+        },
+        {
+          "route": "/sim",
+          "name": "SMS Simulator",
+          "controls": ["Interactive synthetic SMS conversation tester without sending real SMS"]
+        },
+        {
+          "route": "/bootcamp",
+          "name": "AI Boot Camp",
+          "controls": ["Training, prompt tuning, and learned_information.jsonl knowledge curation"]
+        },
+        {
+          "route": "/agent-console",
+          "name": "Coding Agent Console",
+          "controls": ["Operations coding tasks, review proposals, and deployment status"]
+        },
+        {
+          "route": "/bookings",
+          "name": "Bookings & Availability (Admin)",
+          "controls": ["All User controls plus full client phone visibility, manual booking creation, and Admin manual booking status override"]
+        },
+        {
+          "route": "/assistant",
+          "name": "Appointment Assistant (Admin)",
+          "controls": ["All User controls plus Admin-only Run Simulation quick chip, Delete button on pending Questions, and Admin-only Bulk SMS DNC action"]
+        },
+        {
+          "route": "/settings",
+          "name": "Portal Settings",
+          "controls": [
+            "User App & Notifications: userEnabled, userAssistantAiEnabled kill switch, muteAudioDuringActiveBooking, Quiet Hours, Arrival Window defaults",
+            "1-Click Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm)",
+            "Full 6-Scenario Assistant Simulation runner (in-memory DB, zero real SMS/Calendar writes)",
+            "Dual-Active SMS Transport (Android SMS Gateway / MobileMessage), Prompts, Services/Add-ons, and WebRTC TURN/Force-Relay settings"
+          ]
+        }
+      ]
+    }
+  },
+  "operational_rules": {
+    "user_and_client": [
+      {
+        "topic": "Arrivals & Overlapping Check-Ins",
+        "rules": [
+          "A booking only counts as Arrived after at least 1 client message/check-in activation; the legacy 'done' status is removed.",
+          "When Tori is already with an active client, an overlapping arriving client is marked 'Waiting (In Room Deferred)' and automatically receives a polite wait SMS."
+        ]
+      },
+      {
+        "topic": "Daily Tally",
+        "rules": [
+          "Displays arrived bookings for the selected Australia/Hobart date with columns: Client / Service | Arrived | Net | Extras | Gross | 40% Net and a fixed bottom totals footer.",
+          "Natural add-on extras are deducted from Gross to compute Net, and 40% Net is calculated from Net."
+        ]
+      },
+      {
+        "topic": "Notifications & Quiet Hours",
+        "rules": [
+          "Alert types: New Booking chime, Client Arrival siren, 5-minute End of Booking warning, Client Messages, Assistant Alerts, and Manual Admin Siren.",
+          "Audio alerts are ON from 30 minutes prior to shift start until shift end (Quiet Hours outside that window).",
+          "muteAudioDuringActiveBooking mutes audio alerts while Tori is in an active booking EXCEPT the 5-minute End of Booking warning and Manual Admin Alarm."
+        ]
+      },
+      {
+        "topic": "Unified Two-Sided AI Assistant",
+        "rules": [
+          "Texts clients in Tori's natural first-person voice (never robotic templates or third-person receptionist phrasing).",
+          "Bird-in-the-Hand autonomous rescheduling ignores buffer-only touches when a late client gives an ETA.",
+          "Smart Ripple Protocol: if a late reschedule creates >= 15 minutes of physical overlap with the next booking, the assistant asks the next client 'What's your ETA?' first before proposing a minimal pushback.",
+          "1-hour booking reminder ETA awareness with a strict 30-minute ETA follow-up cooldown.",
+          "25-minute silent no-show threshold triggers automatic cancellation.",
+          "30-minute Admin manual takeover pause prevents automated SMS from talking over manual replies.",
+          "Supports delayed scheduled tasks (schedule_task / cancel_scheduled_task), e.g., cancel in 25 minutes if not arrived.",
+          "Questions tab (Information Requests): answering saves knowledge to learned_information.jsonl automatically—even if the SMS conversation already moved on (saved_only).",
+          "Phone numbers are strictly redacted across all User App views, assistant messages, and voice replies."
+        ]
+      },
+      {
+        "topic": "Client-Facing Booking, Check-In & SMS Guardrails",
+        "rules": [
+          "Minimum booking advance notice defaults to 30 minutes.",
+          "Check-in window defaults to 30 minutes prior through 30 minutes after booking start; outside that window clients see Too Early or Window Closed modals.",
+          "Client-initiated Reschedule and Cancel buttons live under Check-in with confirmation modals and send immediate SMS confirmations for client-initiated changes only.",
+          "Conversational SMS AI enforces a 5-turn anti-banter guardrail to keep conversations focused on booking."
+        ]
+      },
+      {
+        "topic": "Unified Voice & Cross-Page Walkthroughs",
+        "rules": [
+          "Live voice runs on gpt-live-1 with client delegation.",
+          "Floating Voice & Walkthrough Orb appears on Bookings, Daily Tally, and Arrivals, and hides on /assistant where controls are docked in the top bar.",
+          "Every voice exchange, delegated operational command, and walkthrough turn is persisted chronologically to the /assistant Chat thread."
+        ]
+      },
+      {
+        "topic": "Permanent User Login Reliability",
+        "rules": [
+          "Tori stays permanently signed in with a 365-day rolling session cookie; the Log out button is hidden for User sessions and /api/auth/logout returns 403.",
+          "On Android, tapping Sign Out backgrounds the app (moveTaskToBack(true)) rather than logging Tori out."
+        ]
+      }
+    ],
+    "admin_only": [
+      {
+        "topic": "Admin Overrides, Kill Switch & Simulation",
+        "rules": [
+          "Admin can manually override booking status in Bookings.",
+          "userAssistantAiEnabled toggle in Settings immediately disables or enables Tori's Assistant chat, voice providers, GPT-Live voice sessions, and UI agent streams (403 for user while Admin retains access).",
+          "Admin can delete pending Questions in the Assistant Questions tab.",
+          "Full 6-Scenario Assistant Simulation in Settings runs against an isolated in-memory SQLite DB with zero real SMS, zero Calendar writes, and zero phone alerts."
+        ]
+      },
+      {
+        "topic": "Manual Admin Siren, Notification Test & Diagnostics",
+        "rules": [
+          "Manual Admin Siren ('User Alarm On') sends a custom message up to 240 characters with an air-raid/squeal siren that bypasses active-booking muting.",
+          "1-Click Guided Phone Notification Test in Settings supports 'Pop-up Only' and 'Pop-up & Audio Alarm' modes.",
+          "Admin header green/red online light opens the 250-entry diagnostics log (login, logout, online/offline, Android crashes, exit reasons, and WebView JS errors)."
+        ]
+      },
+      {
+        "topic": "Bulk SMS DNC Protection",
+        "rules": [
+          "Inbound opt-outs and AI-detected DNC requests automatically record BulkSmsOptOut rows and skip pending campaign recipients.",
+          "Admin can also add a booking or phone number to Bulk SMS DNC directly via Assistant chat/voice (add_to_bulk_sms_dnc); strictly denied for User role and raw phone numbers are never persisted into Assistant chat history."
+        ]
+      }
+    ]
+  },
+  "walkthrough_playbooks": {
+    "user": [
+      {
+        "id": "check_arrivals",
+        "title": "Check Arrivals & Quick Replies",
+        "steps": [
+          "Navigate to /arrivals.",
+          "Point out active client check-in cards, arrival status badges (including Waiting - In Room Deferred for overlaps), and arrival timestamps.",
+          "Highlight the two-way Arrival Chat box, quick reply buttons, and the anonymized Voice Call control without clicking Hang Up or sending a live SMS."
+        ]
+      },
+      {
+        "id": "view_daily_tally",
+        "title": "View Daily Tally & 40% Net",
+        "steps": [
+          "Navigate to /tally.",
+          "Highlight the Australia/Hobart date selector at the top.",
+          "Explain the columns (Client / Service, Arrived, Net, Extras, Gross, 40% Net) and the fixed bottom totals footer."
+        ]
+      },
+      {
+        "id": "edit_working_hours",
+        "title": "Edit Working Hours in Bookings -> Availability",
+        "steps": [
+          "Navigate to /bookings.",
+          "Switch to the Availability tab (/bookings?tab=availability).",
+          "Highlight the weekly shift toggles and open/close time controls, noting that audio alerts activate 30 minutes before shift start until shift end."
+        ]
+      },
+      {
+        "id": "answer_questions",
+        "title": "Answer Pending Client Questions",
+        "steps": [
+          "Navigate to /assistant.",
+          "Click the Questions tab.",
+          "Explain how typing an answer and clicking Save & Reply both replies to the client (if still relevant) and saves the fact to learned knowledge automatically."
+        ]
+      },
+      {
+        "id": "app_tour",
+        "title": "Quick Tour of Tori's User App",
+        "steps": [
+          "Visit /bookings (schedule & Availability tab), /tally (Daily Tally 40% net), /arrivals (live check-ins & chat), and /assistant (docked Live Voice, Chat & Questions).",
+          "Remind Tori that the floating Voice Orb is available on every non-Assistant screen and logs everything to /assistant."
+        ]
+      }
+    ],
+    "admin": [
+      {
+        "id": "test_phone_notifications",
+        "title": "Run 1-Click Guided Phone Notification Test",
+        "steps": [
+          "Navigate to /settings.",
+          "Scroll to the Guided Phone Notification Test panel.",
+          "Explain the Pop-up Only vs Pop-up & Audio Alarm modes so the admin can trigger the desired test on Tori's Android device."
+        ]
+      },
+      {
+        "id": "run_assistant_simulation",
+        "title": "Run the 6-Scenario Assistant Simulation",
+        "steps": [
+          "Navigate to /settings.",
+          "Locate the Full Assistant Simulation section.",
+          "Explain that it tests all 6 autonomous workflow scenarios against an isolated in-memory database with zero real SMS or Google Calendar mutations."
+        ]
+      },
+      {
+        "id": "manual_admin_siren",
+        "title": "Use the Manual Admin Siren",
+        "steps": [
+          "Highlight the User Alarm On button in the Admin header.",
+          "Explain that Admin can enter a custom message (up to 240 characters) to trigger the air-raid/squeal siren on Tori's phone even during an active booking."
+        ]
+      },
+      {
+        "id": "check_diagnostics_log",
+        "title": "Check the Online & Crash Diagnostics Log",
+        "steps": [
+          "Highlight the green/red User Online status indicator in the Admin header.",
+          "Explain that clicking it opens the 250-entry diagnostics history showing logins, online/offline transitions, Android crashes, exit reasons, and WebView JS errors."
+        ]
+      }
+    ]
+  }
+}

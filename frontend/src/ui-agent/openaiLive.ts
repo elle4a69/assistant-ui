@@ -1,3 +1,5 @@
+import { getUserNativeBridge } from '../useArrivalVoiceCall';
+
 export interface OpenAILiveOptions {
   apiBase: string;
   greet?: boolean;
@@ -48,9 +50,20 @@ export const startOpenAILive = async ({
     audio.play().catch(() => {});
   };
 
-  const mic = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true },
-  });
+  getUserNativeBridge()?.enterCallAudioMode?.(true);
+  let mic: MediaStream;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (err) {
+    try {
+      getUserNativeBridge()?.exitCallAudioMode?.();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
   mic.getAudioTracks().forEach((t) => pc.addTrack(t, mic));
 
   const dc = pc.createDataChannel('oai-events');
@@ -78,6 +91,11 @@ export const startOpenAILive = async ({
       // ignore
     }
     audio.srcObject = null;
+    try {
+      getUserNativeBridge()?.exitCallAudioMode?.();
+    } catch {
+      // ignore
+    }
     onEnd();
   };
 

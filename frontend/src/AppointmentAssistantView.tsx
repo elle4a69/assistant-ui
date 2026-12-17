@@ -1,16 +1,23 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AudioLines,
   BellRing,
   Bot,
   CalendarClock,
   CheckCircle2,
+  Compass,
+  Ear,
   Loader2,
   MessageSquare,
+  Mic,
+  MicOff,
   RefreshCw,
   Send,
+  Settings,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +37,16 @@ import {
   type AppointmentWorkflowSettings,
   type PendingInformationRequest,
 } from './api';
+import {
+  OPENAI_LIVE_VOICES,
+  SLEEP_OPTIONS,
+  useAgent,
+  useVoice,
+  type AgentSpeed,
+} from './ui-agent';
+
+const WALKTHROUGH_INTENT_RE =
+  /^(?:please\s+)?(?:show me|walk me through|give me a (?:quick )?tour|tour(?:\s+(?:my|the))?\b|take me to|open (?:the\s+)?[\w\s]+(?:page|tab|screen|view|modal|guide|settings)|navigate to)\b/i;
 
 const BUSINESS_TIME_ZONE = 'Australia/Hobart';
 
@@ -66,6 +83,9 @@ export interface AppointmentAssistantViewProps {
 
 export default function AppointmentAssistantView({ role = 'admin' }: AppointmentAssistantViewProps) {
   const isUser = role === 'user';
+  const agent = useAgent();
+  const voice = useVoice();
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const safeText = useCallback(
     (value: string | null | undefined): string => {
       const raw = String(value ?? '');
@@ -136,14 +156,19 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     const handleSse = () => {
       void loadThread(false);
     };
+    const handleThreadUpdated = () => {
+      void loadThread(false);
+    };
     document.addEventListener('visibilitychange', refreshIfVisible);
     window.addEventListener('user-native-sse', handleSse);
     window.addEventListener('employee-native-sse', handleSse);
+    window.addEventListener('assistant-thread-updated', handleThreadUpdated);
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', refreshIfVisible);
       window.removeEventListener('user-native-sse', handleSse);
       window.removeEventListener('employee-native-sse', handleSse);
+      window.removeEventListener('assistant-thread-updated', handleThreadUpdated);
     };
   }, [loadThread]);
 
@@ -154,9 +179,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     prevMessageCountRef.current = messages.length;
   }, [messages.length]);
 
-  const handleSend = async (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = draft.trim();
+  const sendOperationalPrompt = async (promptText: string) => {
+    const trimmed = promptText.trim();
     if (!trimmed || sending || isUserAiDisabled) return;
     setSending(true);
     setError(null);
@@ -180,6 +204,32 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       setError(err instanceof Error ? err.message : 'Failed to send message to Appointment Assistant.');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSend = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || sending || agent.busy || isUserAiDisabled) return;
+    if (WALKTHROUGH_INTENT_RE.test(trimmed)) {
+      setDraft('');
+      setError(null);
+      await agent.send(trimmed, { source: 'assistant_page' });
+      void loadThread(false);
+      return;
+    }
+    await sendOperationalPrompt(trimmed);
+  };
+
+  const handleQuickChip = async (promptText: string, mode: 'operational' | 'walkthrough') => {
+    if (isUserAiDisabled || sending || agent.busy) return;
+    setActiveTab('chat');
+    setError(null);
+    if (mode === 'walkthrough') {
+      await agent.send(promptText, { source: 'assistant_page' });
+      void loadThread(false);
+    } else {
+      await sendOperationalPrompt(promptText);
     }
   };
 
@@ -438,6 +488,295 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       </div>
 
+      {/* Docked Live Voice & Walkthrough Bar */}
+      {!isUserAiDisabled && (
+        <div
+          data-testid="assistant-voice-walkthrough-bar"
+          className="relative border-b border-slate-800/90 bg-slate-900/75 px-4 py-2.5 shrink-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Voice Controls + Live Status */}
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                type="button"
+                data-testid={voice.active ? 'assistant-voice-stop-btn' : 'assistant-voice-start-btn'}
+                onClick={voice.toggle}
+                disabled={!voice.available || voice.state === 'connecting'}
+                title={voice.available ? 'Toggle GPT-Live voice' : 'Voice requires OPENAI_API_KEY on server'}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition-all disabled:opacity-45 cursor-pointer ${
+                  voice.active
+                    ? 'bg-pink-500 text-white shadow-[0_0_16px_rgba(236,72,153,0.45)] hover:bg-pink-400'
+                    : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                }`}
+              >
+                {voice.state === 'connecting' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : voice.active ? (
+                  <MicOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+                {voice.state === 'connecting'
+                  ? 'Connecting…'
+                  : voice.active
+                    ? 'Stop Voice'
+                    : 'Start Live Voice'}
+              </button>
+
+              {voice.active && (
+                <span
+                  data-testid="assistant-voice-state-badge"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                    voice.state === 'speaking'
+                      ? 'border-pink-400/50 bg-pink-500/15 text-pink-200'
+                      : 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                  }`}
+                >
+                  <AudioLines className="h-3 w-3 animate-pulse" />
+                  {agent.busy ? 'Thinking' : voice.state === 'speaking' ? 'Speaking' : 'Listening'}
+                  {voice.idleLeft !== null && voice.idleLeft <= 10 && (
+                    <span className="ml-0.5 text-amber-300">· {Math.max(voice.idleLeft, 0)}s</span>
+                  )}
+                </span>
+              )}
+
+              {voice.wakeListening && !voice.active && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
+                  <Ear className="h-3 w-3 animate-pulse" />
+                  “{voice.wakePhrase}”
+                </span>
+              )}
+
+              {agent.busy && (
+                <button
+                  type="button"
+                  data-testid="assistant-stop-walkthrough-btn"
+                  onClick={agent.stop}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop Walkthrough
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="assistant-voice-settings-btn"
+                onClick={() => setVoiceSettingsOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  voiceSettingsOpen
+                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+                aria-expanded={voiceSettingsOpen}
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Voice Settings
+              </button>
+            </div>
+
+            {/* Quick Action & Walkthrough Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="assistant-chip-next-booking"
+                disabled={sending || agent.busy}
+                onClick={() => void handleQuickChip("What's my next booking?", 'operational')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-45 cursor-pointer"
+              >
+                <CalendarClock className="h-3 w-3 text-amber-400" />
+                What&apos;s my next booking?
+              </button>
+              <button
+                type="button"
+                data-testid="assistant-chip-today-tally"
+                disabled={sending || agent.busy}
+                onClick={() => void handleQuickChip("Today's tally", 'operational')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-45 cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3 text-emerald-400" />
+                Today&apos;s tally
+              </button>
+              <button
+                type="button"
+                data-testid="assistant-chip-tour"
+                disabled={sending || agent.busy}
+                onClick={() => void handleQuickChip('Tour my app', 'walkthrough')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-45 cursor-pointer"
+              >
+                <Compass className="h-3 w-3 text-cyan-400" />
+                Tour my app
+              </button>
+              <button
+                type="button"
+                data-testid="assistant-chip-arrivals-walkthrough"
+                disabled={sending || agent.busy}
+                onClick={() => void handleQuickChip('Show me how to check arrivals', 'walkthrough')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-45 cursor-pointer"
+              >
+                <Compass className="h-3 w-3 text-cyan-400" />
+                Show me how to check arrivals
+              </button>
+              {role === 'admin' && (
+                <button
+                  type="button"
+                  data-testid="assistant-chip-admin-sim"
+                  disabled={sending || agent.busy}
+                  onClick={() =>
+                    void handleQuickChip(
+                      'Take me to Settings and show the Full Assistant Simulation',
+                      'walkthrough',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3 text-indigo-300" />
+                  Run Simulation
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Live Caption / Voice Error Strip */}
+          {(voice.caption || voice.error || (!voice.active && voice.notice)) && (
+            <div
+              data-testid="assistant-voice-caption-strip"
+              className={`mt-2 rounded-lg border px-3 py-1.5 text-[11px] ${
+                voice.error
+                  ? 'border-rose-500/40 bg-rose-950/60 text-rose-200'
+                  : 'border-cyan-500/25 bg-slate-950/80 text-slate-200'
+              }`}
+            >
+              {voice.error
+                ? voice.error
+                : voice.caption
+                  ? `“${voice.caption}”`
+                  : voice.notice}
+            </div>
+          )}
+
+          {/* Voice Settings Popover */}
+          {voiceSettingsOpen && (
+            <div
+              data-testid="assistant-voice-settings-popover"
+              className="mt-2.5 grid gap-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-xl sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="assistant-voice-select"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-slate-400"
+                >
+                  Voice (GPT-Live)
+                </label>
+                <select
+                  id="assistant-voice-select"
+                  data-testid="assistant-voice-select"
+                  value={voice.voice}
+                  disabled={voice.active || !voice.available}
+                  onChange={(e) => voice.setVoice(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs capitalize text-slate-100 disabled:opacity-50"
+                >
+                  {OPENAI_LIVE_VOICES.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                {!voice.available && (
+                  <p className="text-[10px] text-amber-300/90">
+                    Requires OPENAI_API_KEY on server.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Wake Word
+                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    data-testid="assistant-wake-phrase-input"
+                    value={voice.wakePhrase}
+                    onChange={(e) => voice.setWakePhrase(e.target.value)}
+                    disabled={!voice.wakeSupported}
+                    aria-label="Wake phrase"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 disabled:opacity-45"
+                  />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={voice.wakeEnabled}
+                    data-testid="assistant-wake-word-toggle"
+                    disabled={!voice.wakeSupported || !voice.available}
+                    onClick={() => voice.setWakeEnabled(!voice.wakeEnabled)}
+                    className={`relative h-5 w-10 shrink-0 rounded-full transition-colors disabled:opacity-35 cursor-pointer ${
+                      voice.wakeEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                        voice.wakeEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  {!voice.wakeSupported
+                    ? 'Unavailable in this WebView/browser.'
+                    : voice.wakeEnabled
+                      ? `Listening for “${voice.wakePhrase}”`
+                      : 'Off'}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Auto-Sleep
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {SLEEP_OPTIONS.map((sec) => (
+                    <button
+                      type="button"
+                      key={sec}
+                      onClick={() => voice.setSleepAfter(sec)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                        voice.sleepAfter === sec
+                          ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-700 text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {sec === 0 ? 'Never' : sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Walkthrough Speed
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {(['slow', 'realistic', 'fast'] as AgentSpeed[]).map((spd) => (
+                    <button
+                      type="button"
+                      key={spd}
+                      onClick={() => agent.setSpeed(spd)}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
+                        agent.speed === spd
+                          ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-700 text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {spd}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Inline Error Banner (Fail-Closed Visibility) */}
       {error && (
         <div
@@ -650,6 +989,10 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
 
                 const isOutgoing = msg.role === 'user';
                 const actions = Array.isArray(msg.metadata?.actions) ? msg.metadata.actions : [];
+                const msgSource = typeof msg.metadata?.source === 'string' ? msg.metadata.source : null;
+                const msgKind = typeof msg.metadata?.kind === 'string' ? msg.metadata.kind : null;
+                const showVoiceBadge = msgSource === 'voice';
+                const showWalkthroughBadge = msgKind === 'ui_walkthrough';
 
                 return (
                   <div
@@ -663,18 +1006,46 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                           : 'border border-slate-800 bg-slate-900 text-slate-100 rounded-bl-sm'
                       }`}
                     >
-                      {(msg.bookingSummary || msg.bookingId) && (
-                        <div className="mb-1.5 flex items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                              isOutgoing
-                                ? 'bg-indigo-500/60 text-indigo-100'
-                                : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
-                            }`}
-                          >
-                            <CalendarClock className="h-3 w-3" />
-                            {safeText(msg.bookingSummary || msg.bookingId)}
-                          </span>
+                      {(msg.bookingSummary || msg.bookingId || showVoiceBadge || showWalkthroughBadge) && (
+                        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                          {(msg.bookingSummary || msg.bookingId) && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isOutgoing
+                                  ? 'bg-indigo-500/60 text-indigo-100'
+                                  : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                              }`}
+                            >
+                              <CalendarClock className="h-3 w-3" />
+                              {safeText(msg.bookingSummary || msg.bookingId)}
+                            </span>
+                          )}
+                          {showVoiceBadge && (
+                            <span
+                              data-testid="assistant-msg-voice-badge"
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isOutgoing
+                                  ? 'bg-pink-500/35 text-pink-100'
+                                  : 'border border-pink-500/35 bg-pink-500/10 text-pink-300'
+                              }`}
+                            >
+                              <Mic className="h-2.5 w-2.5" />
+                              Voice
+                            </span>
+                          )}
+                          {showWalkthroughBadge && (
+                            <span
+                              data-testid="assistant-msg-walkthrough-badge"
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isOutgoing
+                                  ? 'bg-cyan-500/35 text-cyan-100'
+                                  : 'border border-cyan-500/35 bg-cyan-500/10 text-cyan-300'
+                              }`}
+                            >
+                              <Compass className="h-2.5 w-2.5" />
+                              Walkthrough
+                            </span>
+                          )}
                         </div>
                       )}
 

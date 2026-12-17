@@ -37,11 +37,13 @@ export interface HighlightState {
   label?: string;
 }
 
+export type AgentSendSource = 'voice' | 'assistant_page' | 'widget';
+
 export interface AgentMessageItem {
   id?: string;
   role: 'user' | 'agent' | 'error';
   text: string;
-  source?: 'text' | 'voice';
+  source?: AgentSendSource | 'text';
 }
 
 export interface AgentLogItem {
@@ -51,7 +53,7 @@ export interface AgentLogItem {
 }
 
 export interface AgentContextValue {
-  send: (text: string, opts?: { source?: 'text' | 'voice' }) => Promise<string | null>;
+  send: (text: string, opts?: { source?: AgentSendSource | 'text' }) => Promise<string | null>;
   stop: () => void;
   reset: () => void;
   busy: boolean;
@@ -66,6 +68,27 @@ export interface AgentContextValue {
 }
 
 const MAX_STEPS = 12;
+const MAX_VOICE_SUMMARY_CHARS = 1750;
+
+function truncateSentenceBounded(text: string, maxLen = MAX_VOICE_SUMMARY_CHARS): string {
+  const cleaned = text.trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, maxLen);
+  const lastSentenceEnd = Math.max(
+    slice.lastIndexOf('. '),
+    slice.lastIndexOf('! '),
+    slice.lastIndexOf('? '),
+    slice.lastIndexOf('.\n'),
+  );
+  if (lastSentenceEnd > maxLen * 0.5) {
+    return slice.slice(0, lastSentenceEnd + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > maxLen * 0.6) {
+    return `${slice.slice(0, lastSpace).trim()}…`;
+  }
+  return `${slice.slice(0, maxLen - 1).trim()}…`;
+}
 
 const AgentCtx = createContext<AgentContextValue | null>(null);
 
@@ -174,18 +197,20 @@ export function AgentProvider({
   );
 
   const send = useCallback(
-    async (text: string, { source = 'text' }: { source?: 'text' | 'voice' } = {}) => {
+    async (text: string, { source = 'widget' }: { source?: AgentSendSource | 'text' } = {}) => {
       if (busyRef.current || !text.trim()) return null;
+      const apiSource: AgentSendSource = source === 'text' ? 'widget' : source;
       busyRef.current = true;
       abortRef.current = false;
       t0.current = Date.now();
       setBusy(true);
-      setMessages((m) => [...m, { role: 'user', text, source }]);
+      setMessages((m) => [...m, { role: 'user', text, source: apiSource }]);
 
       let body: Record<string, unknown> = {
         session_id: sessionRef.current,
         message: text,
         page_state: snapshot(),
+        source: apiSource,
       };
       const said: string[] = [];
 
@@ -203,6 +228,9 @@ export function AgentProvider({
           const data = await streamChat(`${apiBase}/chat/stream`, body, (chunk) =>
             upsert((cur) => cur + chunk),
           );
+          if (data.thread_updated) {
+            window.dispatchEvent(new CustomEvent('assistant-thread-updated'));
+          }
           if (data.say) {
             upsert(() => data.say);
             said.push(data.say);
@@ -225,6 +253,7 @@ export function AgentProvider({
             session_id: sessionRef.current,
             observation: results,
             page_state: snapshot(),
+            source: apiSource,
           };
         }
       } catch (e) {
@@ -238,7 +267,7 @@ export function AgentProvider({
         setHighlight(null);
         setCursor((c) => ({ ...c, visible: false }));
       }
-      return said.slice(-2).join(' ');
+      return truncateSentenceBounded(said.slice(-2).join(' '));
     },
     [apiBase, execute, log, snapshot],
   );

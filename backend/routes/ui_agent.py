@@ -7,6 +7,7 @@ from collections import OrderedDict
 import json
 import logging
 import os
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,11 +18,25 @@ from pydantic import BaseModel, Field
 import requests
 
 try:
+    from backend.core.database import db_session
+    from backend.core.utils import _dyn
+    from backend.services.appointment_workflow_service import (
+        UserAssistantDisabledError,
+        handle_user_enquiry_message,
+        post_assistant_message,
+    )
     from backend.services.auth_service import resolve_request_role
-    from backend.services.user_service import redact_phone_numbers
+    from backend.services.user_service import load_user_app_config, redact_phone_numbers
 except ImportError:
+    from core.database import db_session
+    from core.utils import _dyn
+    from services.appointment_workflow_service import (
+        UserAssistantDisabledError,
+        handle_user_enquiry_message,
+        post_assistant_message,
+    )
     from services.auth_service import resolve_request_role
-    from services.user_service import redact_phone_numbers
+    from services.user_service import load_user_app_config, redact_phone_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -53,20 +68,24 @@ MAX_TURNS_PER_SESSION = 20  # 20 turns = 40 messages (user/observation + assista
 _SESSION_HISTORIES: "OrderedDict[Tuple[str, str], List[Dict[str, str]]]" = OrderedDict()
 
 USER_VOICE_INSTRUCTIONS = (
-    "You are the warm, concise voice guide for Tori's User App (Bookings, Daily Tally, Arrivals, "
+    "You are the warm, concise voice assistant and app guide for Tori's User App (Bookings, Daily Tally, Arrivals, "
     "Assistant, and the App Guide). Keep spoken replies short, friendly, and natural. "
-    "Remind Tori when helpful that you can tap through screens and demonstrate features live on her screen. "
-    "Whenever Tori asks to see a screen, walk through a feature, check what is on screen, or take an action in the app, "
+    "You can BOTH answer live operational requests (next booking, schedule, Today's Tally/earnings, Working Hours/availability, "
+    "client ETA, Pending Questions, messaging a client, rescheduling, cancelling, or scheduling/cancelling delayed tasks) "
+    "AND tap through screens to demonstrate features live on her screen. "
+    "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, or take an action in the app, "
     "hand the request off to the UI agent instead of guessing. While it works, give a brief acknowledgement. "
     "When the agent's result arrives, relay it conversationally. "
-    "Never read out or expose raw client phone numbers, and never send real SMS messages or click destructive actions during walkthroughs."
+    "Never read out or expose raw client phone numbers, and never click destructive actions during demos or walkthroughs."
 )
 
 ADMIN_VOICE_INSTRUCTIONS = (
-    "You are the concise, helpful voice guide for the Admin Portal (Agent Console, Messages/Inbox, Bookings, "
+    "You are the concise, helpful voice assistant and UI guide for the Admin Portal (Agent Console, Messages/Inbox, Bookings, "
     "Daily Tally, Arrivals, Assistant, Settings including Guided Phone Notification Test and Full Assistant Simulation). "
-    "Keep spoken replies short and natural. You can navigate screens and demonstrate features live in the UI. "
-    "Whenever the admin asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
+    "Keep spoken replies short and natural. You can BOTH execute live operational requests (next booking, schedule, Today's Tally, "
+    "Working Hours, client ETA, Pending Questions, messaging clients, rescheduling, cancelling, delayed tasks, and Bulk SMS DNC) "
+    "AND navigate screens to demonstrate features live in the UI. "
+    "Whenever the admin asks an operational question/command or asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
     "While it works, give a brief acknowledgement, then relay the agent's result conversationally."
 )
 
@@ -88,11 +107,21 @@ Available actions:
 - {"type":"check","ref":"<ref>","checked":true|false}
 - {"type":"scroll","ref":"<ref>"}
 - {"type":"wait","ms":500}
+- {"type":"delegate_assistant","query":"<exact user request>"}
+
+ROUTING: UI WALKTHROUGHS vs LIVE OPERATIONAL REQUESTS
+1. Use DOM actions (navigate/click/type/select/scroll/wait) ONLY for UI walkthroughs, app tours, opening screens/tabs/modals, or demonstrating how a feature works. Never click destructive buttons (Cancel, Delete, Close Session, Hang Up, Logout) during a demo or walkthrough.
+2. Use {"type":"delegate_assistant","query":"<exact user request>"} for ALL live operational requests, including:
+   - Checking bookings, next booking, schedule, late/overdue clients, or client ETA
+   - Checking Today's Tally / earnings, Working Hours / availability, or Pending Questions
+   - Messaging/following up with a client, rescheduling a booking, cancelling a booking, scheduling or cancelling a delayed task
+   - (Admin only) Adding a contact/number to Bulk SMS DNC
+3. CRITICAL DELEGATION FORMAT: Whenever you emit `delegate_assistant`, you MUST set `"say": ""`, emit ONLY the single `delegate_assistant` object in `"actions"`, and set `"continue": false` so there is no filler prose collision.
 
 Rules:
 - Only use refs that exist in the latest page state. After navigating, set "continue": true with no further actions so you receive the new page state before acting on it.
 - Set "continue": true when you need to observe the result of your actions (new page, modal opened, reading data). Set "continue": false when you are finished or need the user's input.
-- Keep "say" concise, warm, and clear."""
+- Keep "say" concise, warm, and clear (or "" when emitting delegate_assistant)."""
 
 USER_SYSTEM_PROMPT = (
     "You are an interactive UI walkthrough and help agent embedded inside Tori's User App. "
@@ -138,6 +167,7 @@ class UiAgentChatIn(BaseModel):
     message: Optional[str] = None
     observation: Optional[Any] = None
     page_state: Optional[dict] = None
+    source: Optional[str] = None
 
 
 _ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/", "r": ""}
@@ -228,15 +258,178 @@ def _sanitize_for_user(text: str) -> str:
     return redact_phone_numbers(text) if text else text
 
 
+def _is_user_assistant_ai_enabled() -> bool:
+    loader = _dyn("load_user_app_config", load_user_app_config)
+    cfg = loader() if callable(loader) else {}
+    if not isinstance(cfg, dict):
+        return True
+    return bool(cfg.get("userAssistantAiEnabled", True))
+
+
+def _run_delegated_assistant(query_text: str, role: str, source: str) -> str:
+    """Execute handle_user_enquiry_message inside a short-lived DB session."""
+    with db_session() as db:
+        out = handle_user_enquiry_message(
+            db,
+            message=query_text,
+            sender_role=role,
+            source=source,
+        )
+        assistant_msg = out.get("assistantMessage") or {}
+        return str(assistant_msg.get("text") or "").strip()
+
+
+def _persist_walkthrough_message(
+    *,
+    sender: str,
+    text_body: str,
+    source: str,
+) -> None:
+    """Persist a single walkthrough turn message into AppointmentAssistantMessage."""
+    cleaned = (text_body or "").strip()
+    if not cleaned:
+        return
+    with db_session() as db:
+        post_assistant_message(
+            db,
+            sender=sender,
+            text_body=cleaned,
+            metadata={"source": source, "kind": "ui_walkthrough"},
+            requires_alert=False,
+        )
+        db.commit()
+
+
+def _extract_delegate_query(actions: Any, fallback_query: str) -> Optional[str]:
+    if not isinstance(actions, list):
+        return None
+    for act in actions:
+        if isinstance(act, dict) and str(act.get("type") or "").strip().lower() == "delegate_assistant":
+            q = str(act.get("query") or "").strip()
+            return q or fallback_query.strip()
+    return None
+
+
+APP_KNOWLEDGE_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "assistant_app_knowledge.json"
+)
+
+
+def load_assistant_app_knowledge(path: Optional[Path] = None) -> Dict[str, Any]:
+    """Load and validate the structured assistant app knowledge JSON. Fails closed on error."""
+    target = path or APP_KNOWLEDGE_PATH
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Assistant app knowledge file missing or unreadable: {target}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"Assistant app knowledge file contains invalid JSON: {target}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("Assistant app knowledge root must be a JSON object.")
+    surfaces = data.get("surfaces")
+    if not isinstance(surfaces, dict) or not {"user", "client", "admin"}.issubset(surfaces.keys()):
+        raise RuntimeError("Assistant app knowledge missing required surfaces (user, client, admin).")
+    if not isinstance(data.get("operational_rules"), dict) or not isinstance(
+        data.get("walkthrough_playbooks"), dict
+    ):
+        raise RuntimeError("Assistant app knowledge missing operational_rules or walkthrough_playbooks.")
+    return data
+
+
+def render_app_knowledge_for_role(role: str, knowledge: Optional[Dict[str, Any]] = None) -> str:
+    """Render a concise, role-scoped app knowledge & walkthrough index for prompt injection."""
+    data = knowledge if knowledge is not None else load_assistant_app_knowledge()
+    is_admin = role == "admin"
+    surfaces = data["surfaces"]
+    rules_map = data["operational_rules"]
+    playbooks_map = data["walkthrough_playbooks"]
+
+    lines: List[str] = [f"APP KNOWLEDGE (v{data.get('version', 'unknown')} | TZ: {data.get('timezone', 'Australia/Hobart')}):"]
+
+    # 1. User surface (visible to both user and admin)
+    user_surface = surfaces["user"]
+    u_desk = ", ".join(f"{t['label']} ({t['route']})" for t in user_surface.get("desktop_tabs", []))
+    u_mob = ", ".join(f"{t['label']}" for t in user_surface.get("mobile_tabs", []))
+    lines.append(f"- User App Desktop Tabs: {u_desk}")
+    lines.append(f"- User App Mobile Tabs: {u_mob}")
+    for page in user_surface.get("pages", []):
+        ctrls = "; ".join(page.get("controls", []))
+        lines.append(f"  * {page['route']} ({page['name']}): {ctrls}")
+
+    # 2. Client surface (visible to both user and admin)
+    client_surface = surfaces["client"]
+    lines.append("- Client-Facing Portals:")
+    for route_info in client_surface.get("routes", []):
+        ctrls = "; ".join(route_info.get("controls", []))
+        lines.append(f"  * {route_info['route']} ({route_info['name']}): {ctrls}")
+
+    # 3. Admin surface (strictly admin only)
+    if is_admin:
+        admin_surface = surfaces["admin"]
+        a_desk = ", ".join(f"{t['label']} ({t['route']})" for t in admin_surface.get("desktop_tabs", []))
+        a_mob = ", ".join(f"{t['label']}" for t in admin_surface.get("mobile_tabs", []))
+        lines.append(f"- Admin Desktop Tabs: {a_desk}")
+        lines.append(f"- Admin Mobile Tabs: {a_mob}")
+        if admin_surface.get("header_controls"):
+            lines.append(f"- Admin Header Controls: {'; '.join(admin_surface['header_controls'])}")
+        for page in admin_surface.get("pages", []):
+            ctrls = "; ".join(page.get("controls", []))
+            lines.append(f"  * {page['route']} ({page['name']}): {ctrls}")
+
+    # 4. Operational rules
+    lines.append("- Operational Rules:")
+    for group in rules_map.get("user_and_client", []):
+        joined = " ".join(group.get("rules", []))
+        lines.append(f"  * {group['topic']}: {joined}")
+    if is_admin:
+        for group in rules_map.get("admin_only", []):
+            joined = " ".join(group.get("rules", []))
+            lines.append(f"  * {group['topic']}: {joined}")
+
+    # 5. Walkthrough playbooks
+    lines.append("- Walkthrough Playbooks:")
+    for pb in playbooks_map.get("user", []):
+        steps = " -> ".join(pb.get("steps", []))
+        lines.append(f"  * {pb['title']}: {steps}")
+    if is_admin:
+        for pb in playbooks_map.get("admin", []):
+            steps = " -> ".join(pb.get("steps", []))
+            lines.append(f"  * {pb['title']}: {steps}")
+
+    return "\n".join(lines)
+
+
+def build_voice_instructions(role: str) -> str:
+    base = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
+    return f"{base}\n\n{render_app_knowledge_for_role(role)}"
+
+
+def build_system_prompt(role: str) -> str:
+    base = USER_SYSTEM_PROMPT if role == "user" else ADMIN_SYSTEM_PROMPT
+    return f"{base}\n\n{render_app_knowledge_for_role(role)}"
+
+
 @router.get("/voice/providers")
-async def ui_agent_voice_providers():
+async def ui_agent_voice_providers(request: Request):
     """Return whether OpenAI GPT-Live voice walkthroughs are configured."""
+    role = _resolve_caller_role(request)
+    if role == "user" and not _is_user_assistant_ai_enabled():
+        return {"openai": False}
     return {"openai": bool(_get_openai_api_key())}
 
 
 @router.post("/voice/openai/session")
 async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     """Create an OpenAI GPT-Live WebRTC session using client delegation."""
+    role = _resolve_caller_role(request)
+    if role == "user" and not _is_user_assistant_ai_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Assistant AI is currently disabled by Admin.",
+        )
+
     api_key = _get_openai_api_key()
     if not api_key:
         raise HTTPException(status_code=503, detail="OpenAI API key is not configured.")
@@ -245,8 +438,7 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     if voice not in OPENAI_LIVE_VOICES:
         raise HTTPException(status_code=400, detail=f"Unknown GPT-Live voice '{voice}'.")
 
-    role = _resolve_caller_role(request)
-    instructions = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
+    instructions = build_voice_instructions(role)
     body = {
         "session": {
             "model": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1",
@@ -288,15 +480,23 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
 @router.post("/chat/stream")
 async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     """Stream UI agent reasoning and structured DOM actions as Server-Sent Events."""
+    role = _resolve_caller_role(request)
+    if role == "user" and not _is_user_assistant_ai_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Assistant AI is currently disabled by Admin.",
+        )
+
     api_key = _get_openai_api_key()
     if not api_key:
         raise HTTPException(status_code=503, detail="OpenAI API key is not configured.")
 
-    role = _resolve_caller_role(request)
-    system_prompt = USER_SYSTEM_PROMPT if role == "user" else ADMIN_SYSTEM_PROMPT
+    system_prompt = build_system_prompt(role)
+    raw_user_message = (payload.message or "").strip() if payload.message is not None else ""
+    source_val = (payload.source or "").strip().lower() or None
 
-    if payload.message is not None and payload.message.strip():
-        brief = f"USER: {payload.message.strip()}"
+    if raw_user_message:
+        brief = f"USER: {raw_user_message}"
     else:
         obs_str = (
             payload.observation
@@ -346,6 +546,52 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             result = parse_agent_json(raw)
             if role == "user":
                 result["say"] = _sanitize_for_user(result["say"])
+
+            delegate_query = _extract_delegate_query(result.get("actions"), raw_user_message)
+            if delegate_query is not None:
+                effective_query = raw_user_message if (role == "admin" and raw_user_message) else delegate_query
+                try:
+                    reply_text = await asyncio.to_thread(
+                        _run_delegated_assistant,
+                        effective_query,
+                        role,
+                        source_val or "voice",
+                    )
+                except UserAssistantDisabledError as exc:
+                    raise RuntimeError(str(exc)) from exc
+                except HTTPException as exc:
+                    raise RuntimeError(str(exc.detail or "Assistant request failed.")) from exc
+                if role == "user":
+                    reply_text = _sanitize_for_user(reply_text)
+                result = {
+                    "say": reply_text,
+                    "actions": [],
+                    "continue": False,
+                    "thread_updated": True,
+                }
+                if not sent and reply_text:
+                    yield f"data: {json.dumps({'type': 'delta', 'text': reply_text})}\n\n"
+            elif source_val in ("voice", "assistant_page"):
+                persisted = False
+                if raw_user_message:
+                    await asyncio.to_thread(
+                        _persist_walkthrough_message,
+                        sender=role,
+                        text_body=raw_user_message,
+                        source=source_val,
+                    )
+                    persisted = True
+                if not result.get("continue") and result.get("say"):
+                    await asyncio.to_thread(
+                        _persist_walkthrough_message,
+                        sender="assistant",
+                        text_body=result["say"],
+                        source=source_val,
+                    )
+                    persisted = True
+                if persisted:
+                    result["thread_updated"] = True
+
             _append_session_entry(role, payload.session_id, "assistant", json.dumps(result))
             yield f"data: {json.dumps({'type': 'result', **result})}\n\n"
         except Exception as exc:
@@ -362,11 +608,16 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
 
 __all__ = [
     "router",
+    "APP_KNOWLEDGE_PATH",
     "OPENAI_LIVE_VOICES",
     "MAX_SESSIONS",
     "MAX_TURNS_PER_SESSION",
     "UiAgentSdpIn",
     "UiAgentChatIn",
+    "load_assistant_app_knowledge",
+    "render_app_knowledge_for_role",
+    "build_voice_instructions",
+    "build_system_prompt",
     "extract_say",
     "parse_agent_json",
     "ui_agent_voice_providers",

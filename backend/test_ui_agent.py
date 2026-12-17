@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -16,7 +17,16 @@ from sqlalchemy.pool import StaticPool
 import backend.core.database as core_db
 import backend.main as main
 import backend.routes.ui_agent as ui_agent_routes
+import backend.services.appointment_workflow_service as wf_svc
 from backend.core.database import Base, get_db
+from backend.models.domain import (
+    AppointmentAssistantMessage,
+    BulkSmsOptOut,
+    CalendarEvent,
+    Message,
+    Thread,
+    ThreadEvent,
+)
 
 
 @pytest.fixture
@@ -272,3 +282,381 @@ def test_chat_stream_emits_delta_and_result_for_user_and_admin_and_fails_closed(
     assert len(captured_calls) == 2
     assert "Tori's User App" in captured_calls[0]["messages"][0]["content"]
     assert "Admin Portal" in captured_calls[1]["messages"][0]["content"]
+
+
+def test_user_assistant_ai_kill_switch_blocks_user_allows_admin(isolated_clients, monkeypatch):
+    admin_client, user_client, _ = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-kill-switch")
+
+    # Disable User App Assistant AI while keeping Tori's user account enabled
+    disable_res = admin_client.post(
+        "/api/settings/user-app",
+        json={
+            "userEnabled": True,
+            "userUsername": "tori",
+            "userAssistantAiEnabled": False,
+        },
+    )
+    assert disable_res.status_code == 200
+
+    # 1. /voice/providers -> False for user, True for admin
+    assert user_client.get("/api/ui-agent/voice/providers").json() == {"openai": False}
+    assert admin_client.get("/api/ui-agent/voice/providers").json() == {"openai": True}
+
+    # 2. /voice/openai/session -> 403 for user, 200 for admin
+    class FakeResp:
+        status_code = 200
+        ok = True
+        text = '{"id":"s1","transport":{"type":"webrtc","sdp":"v=0\\r\\nans"}}'
+
+        def json(self):
+            return {"id": "s1", "transport": {"type": "webrtc", "sdp": "v=0\r\nans"}}
+
+    monkeypatch.setattr(ui_agent_routes.requests, "post", lambda *a, **kw: FakeResp())
+    r_user_voice = user_client.post(
+        "/api/ui-agent/voice/openai/session",
+        json={"sdp": "v=0\r\noffer", "voice": "marin"},
+    )
+    assert r_user_voice.status_code == 403
+    r_admin_voice = admin_client.post(
+        "/api/ui-agent/voice/openai/session",
+        json={"sdp": "v=0\r\noffer", "voice": "marin"},
+    )
+    assert r_admin_voice.status_code == 200
+
+    # 3. /chat/stream -> 403 for user, 200 for admin
+    class FakeStream:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content='{"say":"Hi","actions":[],"continue":false}'))]
+            )
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        async def _create(self, **kwargs):
+            return FakeStream()
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", FakeAsyncOpenAI)
+    r_user_chat = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={"session_id": "ks-user", "message": "Tour my app"},
+    )
+    assert r_user_chat.status_code == 403
+    r_admin_chat = admin_client.post(
+        "/api/ui-agent/chat/stream",
+        json={"session_id": "ks-admin", "message": "Tour my app"},
+    )
+    assert r_admin_chat.status_code == 200
+
+
+def test_delegate_assistant_executes_enquiry_persists_once_and_includes_snapshots(
+    isolated_clients, monkeypatch
+):
+    _, user_client, _ = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-delegate")
+
+    now_hobart = wf_svc.to_hobart_naive(datetime.utcnow().replace(tzinfo=wf_svc.timezone.utc))
+    today_start = now_hobart.replace(hour=10, minute=0, second=0, microsecond=0)
+
+    with core_db.db_session() as db:
+        db.add(
+            CalendarEvent(
+                id="bk-tally-1",
+                summary="Alex - 1hr Massage",
+                customer_phone="+61411222333",
+                start_time=today_start,
+                end_time=today_start + timedelta(hours=1),
+                status="arrived",
+                amount=300,
+            )
+        )
+        t = Thread(
+            id="th-q-1",
+            customer_phone="+61499888777",
+            sms_account_key="primary",
+            state="needs-human",
+            sla_due_at=datetime.utcnow() + timedelta(hours=2),
+        )
+        db.add(t)
+        db.add(
+            Message(
+                id="msg-q-1",
+                thread_id="th-q-1",
+                role="customer",
+                text="Do you offer couples bookings? Call 0499888777",
+                at=datetime.utcnow(),
+            )
+        )
+        db.add(
+            ThreadEvent(
+                id="ev-q-1",
+                thread_id="th-q-1",
+                type="information-request",
+                meta=json.dumps({"customer_message_id": "msg-q-1", "reason": "Needs provider info"}),
+                at=datetime.utcnow(),
+            )
+        )
+        db.commit()
+
+    captured_workflow_payloads: List[Dict[str, Any]] = []
+
+    def fake_workflow_openai(*, system_prompt, user_prompt, expect_json=False):
+        parsed = json.loads(user_prompt)
+        captured_workflow_payloads.append(parsed)
+        return {
+            "reply": "Today you have 1 arrived booking totalling $300 gross and $120 at 40%.",
+            "action": None,
+        }
+
+    monkeypatch.setattr(wf_svc, "_call_workflow_openai", fake_workflow_openai)
+
+    class FakeStream:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "say": "",
+                                    "actions": [
+                                        {
+                                            "type": "delegate_assistant",
+                                            "query": "What is today's tally?",
+                                        }
+                                    ],
+                                    "continue": False,
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        async def _create(self, **kwargs):
+            return FakeStream()
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", FakeAsyncOpenAI)
+
+    res = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "sess-delegate-1",
+            "message": "What is today's tally?",
+            "source": "voice",
+            "page_state": {"path": "/bookings", "elements": []},
+        },
+    )
+    assert res.status_code == 200
+    events = _parse_sse_events(res.text)
+    deltas = [ev["text"] for ev in events if ev.get("type") == "delta"]
+    results = [ev for ev in events if ev.get("type") == "result"]
+
+    assert len(results) == 1
+    assert results[0]["actions"] == []
+    assert results[0]["continue"] is False
+    assert results[0]["thread_updated"] is True
+    assert "$300" in results[0]["say"]
+    assert "".join(deltas) == results[0]["say"]
+
+    # Verify enriched snapshots passed to workflow LLM
+    assert len(captured_workflow_payloads) == 1
+    snap = captured_workflow_payloads[0]
+    assert snap["todayTally"]["arrivedCount"] == 1
+    assert snap["todayTally"]["grossTotal"] == 300.0
+    assert snap["todayTally"]["share40Total"] == 120.0
+    assert len(snap["workingHours"]) == 4
+    assert snap["pendingQuestions"]["count"] == 1
+    assert "0499888777" not in json.dumps(snap["pendingQuestions"])
+
+    # Verify persisted ONCE (1 user + 1 assistant = 2 rows, zero duplicates)
+    with core_db.db_session() as db:
+        rows = (
+            db.query(AppointmentAssistantMessage)
+            .order_by(AppointmentAssistantMessage.created_at.asc())
+            .all()
+        )
+        assert len(rows) == 2
+        assert rows[0].sender == "user"
+        assert rows[1].sender == "assistant"
+        assert json.loads(rows[0].metadata_json)["source"] == "voice"
+        assert json.loads(rows[1].metadata_json)["source"] == "voice"
+
+
+def test_walkthrough_persistence_no_duplicates_across_multistep(isolated_clients, monkeypatch):
+    _, user_client, _ = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-walk")
+
+    step_responses = [
+        '{"say":"Opening Bookings now.","actions":[{"type":"navigate","path":"/bookings"}],"continue":true}',
+        '{"say":"Scrolling to schedule.","actions":[{"type":"wait","ms":200}],"continue":true}',
+        '{"say":"Here are your bookings for today!","actions":[],"continue":false}',
+    ]
+    call_idx = {"n": 0}
+
+    class FakeStream:
+        def __init__(self, payload_text: str):
+            self._payload_text = payload_text
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content=self._payload_text))]
+            )
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        async def _create(self, **kwargs):
+            txt = step_responses[call_idx["n"]]
+            call_idx["n"] += 1
+            return FakeStream(txt)
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", FakeAsyncOpenAI)
+
+    # Step 0: user prompt -> persists user message once
+    r0 = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={"session_id": "walk-1", "message": "Show me Bookings", "source": "voice"},
+    )
+    assert r0.status_code == 200
+    ev0 = [e for e in _parse_sse_events(r0.text) if e.get("type") == "result"][0]
+    assert ev0["continue"] is True
+    assert ev0.get("thread_updated") is True
+
+    with core_db.db_session() as db:
+        assert db.query(AppointmentAssistantMessage).count() == 1
+
+    # Step 1: intermediate observation (continue=True) -> persists 0 new rows
+    r1 = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={"session_id": "walk-1", "observation": [{"ok": True}], "source": "voice"},
+    )
+    assert r1.status_code == 200
+    with core_db.db_session() as db:
+        assert db.query(AppointmentAssistantMessage).count() == 1
+
+    # Step 2: final observation (continue=False) -> persists assistant reply once
+    r2 = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={"session_id": "walk-1", "observation": [{"ok": True}], "source": "voice"},
+    )
+    assert r2.status_code == 200
+    ev2 = [e for e in _parse_sse_events(r2.text) if e.get("type") == "result"][0]
+    assert ev2["continue"] is False
+    assert ev2.get("thread_updated") is True
+
+    with core_db.db_session() as db:
+        rows = (
+            db.query(AppointmentAssistantMessage)
+            .order_by(AppointmentAssistantMessage.created_at.asc())
+            .all()
+        )
+        assert len(rows) == 2
+        assert rows[0].sender == "user"
+        assert rows[0].text == "Show me Bookings"
+        assert json.loads(rows[0].metadata_json) == {"source": "voice", "kind": "ui_walkthrough"}
+        assert rows[1].sender == "assistant"
+        assert rows[1].text == "Here are your bookings for today!"
+        assert json.loads(rows[1].metadata_json) == {"source": "voice", "kind": "ui_walkthrough"}
+
+
+def test_add_to_bulk_sms_dnc_admin_only_and_no_phone_leak(isolated_clients, monkeypatch):
+    monkeypatch.setattr(
+        wf_svc,
+        "_call_workflow_openai",
+        lambda **kwargs: {
+            "reply": "Processing Bulk SMS Do-Not-Contact request.",
+            "action": {
+                "type": "add_to_bulk_sms_dnc",
+                "reason": "Requested opt-out",
+            },
+        },
+    )
+
+    # 1. User role is strictly denied fail-closed
+    with core_db.db_session() as db:
+        out_user = wf_svc.handle_user_enquiry_message(
+            db,
+            message="Add +61455123456 to bulk SMS DNC",
+            sender_role="user",
+            source="voice",
+        )
+        assert "admin only" in out_user["assistantMessage"]["text"].lower()
+        assert db.query(BulkSmsOptOut).count() == 0
+
+    # 2. Admin role succeeds and NEVER persists raw phone number in AppointmentAssistantMessage
+    with core_db.db_session() as db:
+        out_admin = wf_svc.handle_user_enquiry_message(
+            db,
+            message="Add +61455123456 to bulk SMS DNC",
+            sender_role="admin",
+            source="voice",
+        )
+        assert "do-not-contact" in out_admin["assistantMessage"]["text"].lower()
+        opt_outs = db.query(BulkSmsOptOut).all()
+        assert len(opt_outs) == 1
+        assert opt_outs[0].customer_phone == "+61455123456"
+
+        all_msgs = db.query(AppointmentAssistantMessage).all()
+        for msg in all_msgs:
+            assert "455123456" not in (msg.text or "")
+            assert "455123456" not in (msg.metadata_json or "")
+
+
+def test_app_knowledge_loader_and_role_filtering(tmp_path):
+    knowledge = ui_agent_routes.load_assistant_app_knowledge()
+    assert set(knowledge["surfaces"].keys()) >= {"user", "client", "admin"}
+    assert knowledge["operational_rules"]["user_and_client"]
+    assert knowledge["operational_rules"]["admin_only"]
+    assert knowledge["walkthrough_playbooks"]["user"]
+    assert knowledge["walkthrough_playbooks"]["admin"]
+
+    # User-rendered knowledge includes User + Client rules/surfaces and excludes Admin-only details
+    user_block = ui_agent_routes.render_app_knowledge_for_role("user", knowledge)
+    assert "Daily Tally" in user_block
+    assert "Bird-in-the-Hand" in user_block
+    assert "Quiet Hours" in user_block
+    assert "/arrival" in user_block
+    assert "/settings" not in user_block
+    assert "/agent-console" not in user_block
+    assert "User Alarm On" not in user_block
+    assert "Run Simulation" not in user_block
+
+    # Admin-rendered knowledge includes all three surfaces + Admin controls
+    admin_block = ui_agent_routes.render_app_knowledge_for_role("admin", knowledge)
+    assert "Daily Tally" in admin_block
+    assert "/arrival" in admin_block
+    assert "/settings" in admin_block
+    assert "/agent-console" in admin_block
+    assert "User Alarm On" in admin_block
+    assert "Run Simulation" in admin_block
+
+    # Fail closed on missing or invalid JSON
+    with pytest.raises(RuntimeError):
+        ui_agent_routes.load_assistant_app_knowledge(tmp_path / "missing.json")
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        ui_agent_routes.load_assistant_app_knowledge(bad_file)

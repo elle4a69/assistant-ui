@@ -3927,12 +3927,211 @@ def _build_enquiry_booking_snapshots(
     return booking_snapshots
 
 
+def _round_currency(value: float) -> float:
+    return round(float(value) * 100.0) / 100.0
+
+
+def _load_service_addons_safe() -> List[Dict[str, Any]]:
+    loader = _dyn("load_service_addons", None)
+    if loader is None:
+        try:
+            from backend.services.settings_service import load_service_addons as loader
+        except ImportError:
+            try:
+                from services.settings_service import load_service_addons as loader
+            except ImportError:
+                return []
+    try:
+        items = loader() if callable(loader) else []
+        return items if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
+def _build_today_tally_snapshot(db: Session, now_hobart: datetime) -> Dict[str, Any]:
+    """Build today's Daily Tally summary (Australia/Hobart) matching DailyTallyView/bookingTotals."""
+    day_start = now_hobart.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+    today_bookings = (
+        db.query(CalendarEvent)
+        .filter(
+            CalendarEvent.start_time >= day_start,
+            CalendarEvent.start_time < day_end,
+        )
+        .order_by(CalendarEvent.start_time.asc())
+        .all()
+    )
+
+    raw_addons = _load_service_addons_safe()
+    seen_addons: set[str] = set()
+    natural_addons: List[Tuple[str, float]] = []
+    for addon in raw_addons:
+        if not isinstance(addon, dict):
+            continue
+        name = re.sub(r"\s+", " ", str(addon.get("name") or "").strip().lower())
+        if not name or "natural" not in name or name in seen_addons:
+            continue
+        try:
+            price = float(addon.get("price", 0))
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        seen_addons.add(name)
+        natural_addons.append((name, price))
+
+    arrived_count = 0
+    gross_total = 0.0
+    extras_total = 0.0
+    net_total = 0.0
+
+    for booking in today_bookings:
+        if booking.amount is None:
+            continue
+        status_low = (booking.status or "").strip().lower()
+        if status_low in ("cancelled", "no_show", "not_arrived"):
+            continue
+        is_arrived = status_low in ("arrived", "completed") or _booking_has_arrived(
+            db, booking, booking.thread_id
+        )
+        if not is_arrived:
+            continue
+
+        arrived_count += 1
+        gross = _round_currency(booking.amount)
+        _, parsed_service, _ = _parse_summary_parts(booking.summary or "")
+        text_sources = [
+            re.sub(r"\s+", " ", src.strip().lower())
+            for src in (parsed_service, booking.summary or "")
+            if src and src.strip()
+        ]
+        deduction = 0.0
+        for addon_name, addon_price in natural_addons:
+            pat = re.compile(rf"(?:^|[^a-z0-9]){re.escape(addon_name)}(?:$|[^a-z0-9])", re.IGNORECASE)
+            if any(pat.search(src) for src in text_sources):
+                deduction = _round_currency(deduction + addon_price)
+
+        net = _round_currency(max(0.0, gross - deduction))
+        gross_total = _round_currency(gross_total + gross)
+        extras_total = _round_currency(extras_total + deduction)
+        net_total = _round_currency(net_total + net)
+
+    share_40_total = _round_currency(net_total * 0.4)
+    return {
+        "date": day_start.strftime("%Y-%m-%d"),
+        "arrivedCount": arrived_count,
+        "netTotal": net_total,
+        "extrasTotal": extras_total,
+        "grossTotal": gross_total,
+        "share40Total": share_40_total,
+    }
+
+
+def _build_working_hours_snapshot(now_hobart: datetime, days: int = 4) -> List[Dict[str, Any]]:
+    """Return concise working hours / availability for today and the next 3 days."""
+    avail_loader = _dyn("load_availability_config", load_availability_config)
+    cfg = avail_loader() if callable(avail_loader) else {}
+    weekly = cfg.get("weeklyHours") if isinstance(cfg, dict) else []
+    by_day: Dict[str, Dict[str, Any]] = {}
+    if isinstance(weekly, list):
+        for entry in weekly:
+            if isinstance(entry, dict) and entry.get("day"):
+                by_day[str(entry["day"]).strip().lower()] = entry
+
+    summary: List[Dict[str, Any]] = []
+    for offset in range(max(1, int(days))):
+        target_date = now_hobart.date() + timedelta(days=offset)
+        day_name = DAY_NAMES[target_date.weekday()] if target_date.weekday() < len(DAY_NAMES) else target_date.strftime("%A")
+        entry = by_day.get(day_name.lower(), {})
+        enabled = bool(entry.get("enabled", False))
+        summary.append({
+            "date": target_date.isoformat(),
+            "day": day_name,
+            "enabled": enabled,
+            "open": entry.get("open") if enabled else None,
+            "close": entry.get("close") if enabled else None,
+        })
+    return summary
+
+
+def _build_pending_questions_snapshot(db: Session, limit: int = 10) -> Dict[str, Any]:
+    """Return phone-scrubbed summary of pending forwarded information requests."""
+    events = (
+        db.query(ThreadEvent)
+        .filter(ThreadEvent.type.in_(["information-request", "catch-up-handoff"]))
+        .order_by(ThreadEvent.at.desc(), ThreadEvent.id.desc())
+        .limit(50)
+        .all()
+    )
+    unresolved: List[Dict[str, Any]] = []
+    for event in events:
+        meta = _parse_json_dict(event.meta)
+        if meta.get("status") == "resolved":
+            continue
+        customer_message = None
+        customer_message_id = meta.get("customer_message_id")
+        if customer_message_id:
+            customer_message = (
+                db.query(Message)
+                .filter(
+                    Message.id == customer_message_id,
+                    Message.thread_id == event.thread_id,
+                    Message.role == "customer",
+                )
+                .first()
+            )
+        if customer_message is None:
+            customer_message = (
+                db.query(Message)
+                .filter(
+                    Message.thread_id == event.thread_id,
+                    Message.role == "customer",
+                )
+                .order_by(Message.at.desc(), Message.id.desc())
+                .first()
+            )
+        question = _scrub_text(customer_message.text if customer_message and customer_message.text else "")
+        reason = _scrub_text(meta.get("reason") or "More business information is needed.")
+        unresolved.append({
+            "requestEventId": event.id,
+            "question": question[:220],
+            "reason": reason[:180],
+            "createdAt": _format_utc_iso(event.at),
+        })
+    return {
+        "count": len(unresolved),
+        "items": unresolved[: max(1, int(limit))],
+    }
+
+
+def _extract_raw_phone_from_message(raw_message: str) -> Optional[str]:
+    """Extract a candidate phone number from an unscrubbed admin message."""
+    for match in re.finditer(r"(?:\+?\d[\d\s\-()]{7,18}\d)", str(raw_message or "")):
+        candidate = match.group(0).strip()
+        digits = re.sub(r"\D", "", candidate)
+        if 8 <= len(digits) <= 15:
+            return candidate
+    return None
+
+
+def _record_bulk_sms_opt_out_fn():
+    fn = _dyn("record_bulk_sms_opt_out", None)
+    if fn is not None:
+        return fn
+    try:
+        from backend.services.bulk_sms_service import record_bulk_sms_opt_out as fn
+    except ImportError:
+        from services.bulk_sms_service import record_bulk_sms_opt_out as fn
+    return fn
+
+
 def handle_user_enquiry_message(
     db: Session,
     *,
     message: str,
     booking_id: Optional[str] = None,
     sender_role: str = "user",
+    source: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Answer a natural-language staff/user enquiry using deterministic live DB context + OpenAI."""
     now_utc = _now_utc()
@@ -3941,12 +4140,21 @@ def handle_user_enquiry_message(
     if sender_role == "user" and not bool(cfg.get("userAssistantAiEnabled", True)):
         raise UserAssistantDisabledError("Assistant AI responses are currently turned off by admin.")
     settings = _extract_workflow_settings(cfg)
+    normalized_source = str(source).strip() if source and str(source).strip() else None
+
+    def _with_source(meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        if not normalized_source:
+            return meta
+        merged = dict(meta or {})
+        merged["source"] = normalized_source
+        return merged
 
     user_msg, _ = post_assistant_message(
         db,
         sender=sender_role,
         text_body=message,
         booking_id=booking_id,
+        metadata=_with_source(),
         requires_alert=False,
         created_at=now_utc,
     )
@@ -4018,25 +4226,34 @@ def handle_user_enquiry_message(
         for row in pending_task_rows
     ]
 
+    today_tally = _build_today_tally_snapshot(db, now_hobart)
+    working_hours_snapshot = _build_working_hours_snapshot(now_hobart, days=4)
+    pending_questions = _build_pending_questions_snapshot(db, limit=10)
+
     enquiry_payload = {
         "currentLocalTime": format_hobart_iso(now_hobart),
+        "callerRole": sender_role,
         "workflowEnabled": settings["appointmentWorkflowEnabled"],
         "graceMinutes": settings["appointmentGraceMinutes"],
         "overdueNotCheckedInCount": overdue_not_checked_in_count,
         "upcomingCount": upcoming_count,
         "bookings": booking_snapshots,
+        "todayTally": today_tally,
+        "workingHours": working_hours_snapshot,
+        "pendingQuestions": pending_questions,
         "pendingScheduledTasks": pending_scheduled_tasks,
         "recentConversation": recent_conversation,
         "staffMessage": _scrub_text(message),
     }
 
     system_prompt = (
-        "You are Tori's Appointment Assistant helping her check on bookings, late clients, ETAs, "
-        "arrival check-ins, messages, reschedules, cancellations, and delayed scheduled tasks. "
+        "You are Tori's Appointment Assistant helping her (and Admin) check on bookings, late clients, ETAs, "
+        "arrival check-ins, Today's Tally/earnings, Working Hours/availability, Pending Questions, messages, "
+        "reschedules, cancellations, delayed scheduled tasks, and (Admin only) Bulk SMS Do-Not-Contact requests. "
         "Answer clearly and concisely using ONLY the verified live data provided. Never invent "
-        "bookings, ETAs, scheduled tasks, or phone numbers, and never include raw phone numbers.\n\n"
+        "bookings, tally figures, working hours, ETAs, scheduled tasks, or phone numbers, and never include raw phone numbers.\n\n"
         "MANDATORY REPORTING RULES:\n"
-        "1. Whenever ANY booking has timingStatus == \"overdue_not_checked_in\", ALWAYS report it FIRST "
+        "1. Whenever ANY booking has timingStatus == \"overdue_not_checked_in\" and the user asks about bookings/schedule/next booking, ALWAYS report it FIRST "
         "(include client name, scheduled time, exact minutesOverdue, arrivalStatus, and whether auto-follow-up "
         "is still in its grace period using autoFollowupDueInMinutes or if workflowEnabled is false), and THEN "
         "mention the next \"upcoming\" booking.\n"
@@ -4048,15 +4265,19 @@ def handle_user_enquiry_message(
         "4. If `etaCooldownActive` is true (30 minutes or less since the last ETA request), DO NOT offer to send "
         "another ETA follow-up and DO NOT emit action `send_followup`.\n"
         "5. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n"
-        "6. Use `pendingScheduledTasks[]` to answer questions like \"what tasks are scheduled?\" and to find `taskId` when cancelling a scheduled task.\n\n"
+        "6. Use `pendingScheduledTasks[]` to answer questions like \"what tasks are scheduled?\" and to find `taskId` when cancelling a scheduled task.\n"
+        "7. Use `todayTally` (arrivedCount, netTotal, extrasTotal, grossTotal, share40Total) to answer questions about today's tally or earnings.\n"
+        "8. Use `workingHours` to answer questions about working hours or availability for today and the next 3 days.\n"
+        "9. Use `pendingQuestions` to report how many client questions are waiting in the Questions tab and summarize them concisely.\n\n"
         "RESPONSE FORMAT (STRICT JSON ONLY, NO MARKDOWN FENCES):\n"
         "{\"reply\": \"<concise answer>\", \"action\": null | {\n"
-        "  \"type\": \"send_followup\" | \"send_message\" | \"reschedule_booking\" | \"cancel_booking\" | \"schedule_task\" | \"cancel_scheduled_task\",\n"
-        "  \"bookingId\": \"<verified bookingId from bookings[]>\",\n"
+        "  \"type\": \"send_followup\" | \"send_message\" | \"reschedule_booking\" | \"cancel_booking\" | \"schedule_task\" | \"cancel_scheduled_task\" | \"add_to_bulk_sms_dnc\",\n"
+        "  \"bookingId\": \"<verified bookingId from bookings[] (optional for add_to_bulk_sms_dnc if phone was provided in admin message)>\",\n"
         "  \"messageIntent\": \"<optional: what Tori wants to say to the client>\",\n"
         "  \"newStartIso\": \"<ISO-8601 Australia/Hobart datetime, required for reschedule_booking or schedule_task with scheduledAction=reschedule_booking>\",\n"
         "  \"notifyClient\": true,\n"
         "  \"note\": \"<optional context or message instruction>\",\n"
+        "  \"reason\": \"<optional reason for add_to_bulk_sms_dnc>\",\n"
         "  \"scheduledAction\": \"<for schedule_task: cancel_booking | send_message | reschedule_booking>\",\n"
         "  \"delayMinutes\": \"<for schedule_task: integer 1..10080 (alternative to runAtIso)>\",\n"
         "  \"runAtIso\": \"<for schedule_task: ISO-8601 Australia/Hobart datetime (alternative to delayMinutes)>\",\n"
@@ -4064,8 +4285,9 @@ def handle_user_enquiry_message(
         "  \"taskId\": \"<for cancel_scheduled_task: verified taskId from pendingScheduledTasks[]>\"\n"
         "}}\n\n"
         "CRITICAL ACTION RULE:\n"
-        "- Only emit \"action\" when Tori EXPLICITLY asks or confirms in the current staffMessage to "
-        "message/text/follow up, reschedule, cancel, schedule a delayed task, or cancel a scheduled task.\n"
+        "- Only emit \"action\" when staff EXPLICITLY asks or confirms in the current staffMessage to "
+        "message/text/follow up, reschedule, cancel, schedule a delayed task, cancel a scheduled task, or (Admin only) add a contact to Bulk SMS DNC.\n"
+        "- `add_to_bulk_sms_dnc` is STRICTLY ADMIN ONLY (`callerRole == \"admin\"`). If `callerRole == \"user\"`, politely explain that only Admin can add numbers to the Bulk SMS DNC list.\n"
         "- You CAN schedule delayed actions (e.g. \"cancel Davo's booking in 25 minutes\", \"cancel Michael in 20 minutes if he hasn't arrived\", "
         "\"message Chris at 7:30 PM asking if he's still on\") using `action.type = \"schedule_task\"`! "
         "When staff asks to do an action LATER (in X minutes, at a specific time, or conditionally if they haven't arrived), "
@@ -4118,7 +4340,7 @@ def handle_user_enquiry_message(
             sender="assistant",
             text_body=err_text,
             booking_id=booking_id,
-            metadata={"error": True},
+            metadata=_with_source({"error": True}),
             requires_alert=False,
             created_at=_now_utc(),
         )
@@ -4197,10 +4419,10 @@ def handle_user_enquiry_message(
                         sender="assistant",
                         text_body=pause_note,
                         booking_id=target_booking.id,
-                        metadata={
+                        metadata=_with_source({
                             "actionBlocked": "admin_takeover_paused",
                             "actionBookingId": target_booking.id,
-                        },
+                        }),
                         requires_alert=False,
                         created_at=action_now,
                     )
@@ -4232,11 +4454,11 @@ def handle_user_enquiry_message(
                         text_body=cooldown_note,
                         case_id=target_case_existing.id if target_case_existing else None,
                         booking_id=target_booking.id,
-                        metadata={
+                        metadata=_with_source({
                             "actionBlocked": "eta_cooldown_active",
                             "actionBookingId": target_booking.id,
                             "minutesSinceLastEtaRequest": mins_since,
-                        },
+                        }),
                         requires_alert=False,
                         created_at=action_now,
                     )
@@ -4269,6 +4491,8 @@ def handle_user_enquiry_message(
                         meta = _parse_json_dict(assistant_msg.metadata_json)
                         meta["executedAction"] = action_type
                         meta["actionBookingId"] = target_booking.id
+                        if normalized_source:
+                            meta["source"] = normalized_source
                         assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
                         db.commit()
                         db.refresh(assistant_msg)
@@ -4279,11 +4503,11 @@ def handle_user_enquiry_message(
                             text_body=combined_text,
                             case_id=case.id,
                             booking_id=target_booking.id,
-                            metadata={
+                            metadata=_with_source({
                                 "caseState": "awaiting_client_reply",
                                 "executedAction": action_type,
                                 "actionBookingId": target_booking.id,
-                            },
+                            }),
                             requires_alert=False,
                             created_at=action_now,
                         )
@@ -4391,12 +4615,12 @@ def handle_user_enquiry_message(
                         text_body=final_text,
                         case_id=case.id,
                         booking_id=target_booking.id,
-                        metadata={
+                        metadata=_with_source({
                             "caseState": "monitoring",
                             "executedAction": "reschedule_booking",
                             "actionBookingId": target_booking.id,
                             "newStartTime": new_start_aware.isoformat(),
-                        },
+                        }),
                         requires_alert=False,
                         created_at=_now_utc(),
                     )
@@ -4459,6 +4683,8 @@ def handle_user_enquiry_message(
                     meta = _parse_json_dict(assistant_msg.metadata_json)
                     meta["executedAction"] = "cancel_booking"
                     meta["actionBookingId"] = target_booking.id
+                    if normalized_source:
+                        meta["source"] = normalized_source
                     assistant_msg.metadata_json = json.dumps(sanitize_user_payload(meta), ensure_ascii=False)
                     db.commit()
                     db.refresh(assistant_msg)
@@ -4469,11 +4695,11 @@ def handle_user_enquiry_message(
                         text_body=combined_text,
                         case_id=case.id,
                         booking_id=target_booking.id,
-                        metadata={
+                        metadata=_with_source({
                             "caseState": "resolved_cancelled",
                             "executedAction": "cancel_booking",
                             "actionBookingId": target_booking.id,
-                        },
+                        }),
                         requires_alert=False,
                         created_at=_now_utc(),
                     )
@@ -4617,14 +4843,14 @@ def handle_user_enquiry_message(
                     sender="assistant",
                     text_body=combined_text,
                     booking_id=target_booking.id,
-                    metadata={
+                    metadata=_with_source({
                         "executedAction": "schedule_task",
                         "scheduledTaskId": task.id,
                         "scheduledAction": scheduled_action,
                         "actionBookingId": target_booking.id,
                         "runAtLocal": format_hobart_iso(run_at_hobart),
                         "onlyIfNotArrived": only_if_not_arrived,
-                    },
+                    }),
                     requires_alert=False,
                     created_at=action_now,
                 )
@@ -4693,15 +4919,149 @@ def handle_user_enquiry_message(
                 sender="assistant",
                 text_body=combined_text,
                 booking_id=matched_tasks[0].booking_id,
-                metadata={
+                metadata=_with_source({
                     "executedAction": "cancel_scheduled_task",
                     "cancelledTaskIds": cancelled_ids,
-                },
+                }),
                 requires_alert=False,
                 created_at=action_now,
             )
             db.commit()
             db.refresh(assistant_msg)
+
+    elif action_type == "add_to_bulk_sms_dnc":
+        action_now = _now_utc()
+        if sender_role != "admin":
+            denial_text = (
+                "Adding contacts to the Bulk SMS Do-Not-Contact list is restricted to Admin only."
+            )
+            assistant_msg, _ = post_assistant_message(
+                db,
+                sender="assistant",
+                text_body=denial_text,
+                booking_id=booking_id,
+                metadata=_with_source({
+                    "actionBlocked": "admin_only",
+                    "requestedAction": "add_to_bulk_sms_dnc",
+                }),
+                requires_alert=False,
+                created_at=action_now,
+            )
+            db.commit()
+            db.refresh(assistant_msg)
+        else:
+            target_booking_id = str(raw_action.get("bookingId") or booking_id or "").strip()
+            target_booking: Optional[CalendarEvent] = None
+            if target_booking_id:
+                bookings_by_id = {b.id: b for b in bookings}
+                target_booking = bookings_by_id.get(target_booking_id) or (
+                    db.query(CalendarEvent)
+                    .filter(CalendarEvent.id == target_booking_id)
+                    .first()
+                )
+            dnc_phone: Optional[str] = None
+            dnc_account_key = "primary"
+            dnc_thread: Optional[Thread] = None
+            target_label = "that contact"
+            if target_booking is not None:
+                target_label = _scrub_text(target_booking.summary or f"Booking {target_booking.id}")
+                dnc_account_key = target_booking.sms_account_key or "primary"
+                if (target_booking.customer_phone or "").strip():
+                    dnc_phone = target_booking.customer_phone.strip()
+                dnc_thread = _resolve_booking_thread(db, target_booking)
+                if not dnc_phone and dnc_thread is not None and (dnc_thread.customer_phone or "").strip():
+                    dnc_phone = dnc_thread.customer_phone.strip()
+                if not dnc_phone:
+                    sess = (
+                        db.query(ArrivalSession)
+                        .filter(ArrivalSession.booking_id == target_booking.id)
+                        .order_by(ArrivalSession.created_at.desc())
+                        .first()
+                    )
+                    if sess is not None and sess.thread_id:
+                        sess_thread = db.query(Thread).filter(Thread.id == sess.thread_id).first()
+                        if sess_thread is not None and (sess_thread.customer_phone or "").strip():
+                            dnc_phone = sess_thread.customer_phone.strip()
+                            dnc_thread = sess_thread
+                            dnc_account_key = sess_thread.sms_account_key or dnc_account_key
+
+            if not dnc_phone:
+                dnc_phone = _extract_raw_phone_from_message(message)
+
+            dnc_reason = _scrub_text(
+                raw_action.get("reason")
+                or raw_action.get("note")
+                or "Added via Admin Assistant"
+            )[:300] or "Added via Admin Assistant"
+
+            if not dnc_phone:
+                reply_text = (
+                    f"{reply_text}\n\n"
+                    "(Could not add to Bulk SMS DNC because no valid booking or phone number was found.)"
+                )
+            else:
+                try:
+                    opt_out_fn = _record_bulk_sms_opt_out_fn()
+                    opt_out = opt_out_fn(
+                        db,
+                        dnc_account_key,
+                        dnc_phone,
+                        source="assistant_dnc",
+                        trigger_text=dnc_reason,
+                    )
+                    if dnc_thread is None:
+                        finder = _dyn("find_thread_by_phone", find_thread_by_phone)
+                        dnc_thread = finder(db, opt_out.customer_phone, dnc_account_key)
+                    if dnc_thread is not None:
+                        db.add(ThreadEvent(
+                            id=str(uuid.uuid4()),
+                            thread_id=dnc_thread.id,
+                            type="bulk-sms-opted-out",
+                            agent_id=None,
+                            meta=json.dumps({
+                                "source": "assistant_dnc",
+                                "reason": dnc_reason,
+                                "phone": opt_out.customer_phone,
+                            }),
+                            at=action_now,
+                        ))
+                    if target_booking is not None:
+                        record_audit_log(
+                            db,
+                            booking_id=target_booking.id,
+                            event_type="bulk_sms_dnc_added",
+                            actor=sender_role,
+                            summary=f"Added {target_label} to Bulk SMS Do-Not-Contact list.",
+                            details={"reason": dnc_reason, "accountKey": dnc_account_key},
+                            created_at=action_now,
+                        )
+                    confirm_text = f"Added {target_label} to the Bulk SMS Do-Not-Contact list."
+                    combined_text = (
+                        reply_text
+                        if confirm_text.lower() in reply_text.lower()
+                        else f"{reply_text}\n\n{confirm_text}"
+                    )
+                    assistant_msg, _ = post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=combined_text,
+                        booking_id=target_booking.id if target_booking else booking_id,
+                        metadata=_with_source({
+                            "executedAction": "add_to_bulk_sms_dnc",
+                            "optOutId": opt_out.id,
+                            "accountKey": dnc_account_key,
+                        }),
+                        requires_alert=False,
+                        created_at=action_now,
+                    )
+                    db.commit()
+                    db.refresh(assistant_msg)
+                except HTTPException as exc:
+                    db.rollback()
+                    reply_text = (
+                        f"{reply_text}\n\n"
+                        f"(Could not add to Bulk SMS DNC: {_scrub_text(str(exc.detail))})"
+                    )
 
     if assistant_msg is None:
         assistant_msg, _ = post_assistant_message(
@@ -4709,6 +5069,7 @@ def handle_user_enquiry_message(
             sender="assistant",
             text_body=reply_text,
             booking_id=booking_id,
+            metadata=_with_source(),
             requires_alert=False,
             created_at=_now_utc(),
         )

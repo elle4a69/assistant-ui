@@ -2471,7 +2471,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       onNavigate={handleUiAgentNavigate}
     >
       {portalShell}
-      <UiAgentWidget />
+      <UiAgentWidget isAssistantPage={view === 'assistant'} />
       <GhostCursor />
     </UiAgentProvider>
   );

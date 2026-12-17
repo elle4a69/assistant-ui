@@ -5,6 +5,7 @@ export interface StreamChatResult {
   say: string;
   actions: AgentAction[];
   continue: boolean;
+  thread_updated?: boolean;
 }
 
 export const streamChat = async (

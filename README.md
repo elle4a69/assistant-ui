@@ -15,6 +15,7 @@ Assistant UI is a full-stack SMS operations console, AI booking assistant, self-
   - `frontend/src/ArrivalClientView.tsx`, `frontend/src/ArrivalProviderView.tsx` & `frontend/src/useArrivalVoiceCall.ts`: Customer `/arrival` portal (`sessionStorage` token persistence before `history.replaceState`, top booking summary card, live check-in unlock, inline reschedule/cancel, two-way chat, and `10s` fail-closed WebRTC voice call bar) and Provider `/arrivals` workspace.
   - `frontend/src/SettingsView.tsx`: Admin configuration for prompts, services, availability, Dual-Active SMS Transport (`outboundProvider`, Android SMS Gateway, MobileMessage), and User App / Arrival Window / WebRTC TURN settings.
 - `android/`: Thin native Kotlin Android shell (`minSdk 26`, `targetSdk 34`) providing a live server WebView, origin-locked WebRTC audio bridge (`MODE_IN_COMMUNICATION`), `specialUse` SSE ForegroundService, offline SMS trigger receiver, and crash-safe 100%-volume `AlarmEngine`.
+- `docs/APPLICATION_MANUAL.md` & `backend/data/assistant_app_knowledge.json`: Complete human-readable Application Manual (User, Admin/Operations, and Client surfaces + Quick Reference defaults) and the structured agent-readable knowledge & walkthrough playbook injected by role into `backend/routes/ui_agent.py`.
 - `docs/INTEGRATION_SPECIFICATION.md` & `docs/refactor/route_baseline.json`: System integration specification and automated FastAPI route parity baseline.
 
 ## 3. Setup, Configuration & Dependencies

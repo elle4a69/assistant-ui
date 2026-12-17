@@ -191,7 +191,7 @@ function SettingsView({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function UiAgentWidget() {
+export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: boolean } = {}) {
   const { send, stop, reset, busy, status, messages, logs, role } = useAgent();
   const v = useVoice();
   const [open, setOpen] = useState(false);
@@ -240,6 +240,10 @@ export function UiAgentWidget() {
     (v.active && v.caption
       ? `“${v.caption}”`
       : bubble || v.error || (!v.active ? v.notice : ''));
+
+  if (isAssistantPage) {
+    return null;
+  }
 
   return (
     <div data-agent-ignore="true" data-testid="ui-agent-widget">
