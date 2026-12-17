@@ -1044,17 +1044,10 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                       data-testid={`assistant-info-request-${req.requestEventId}`}
                       className="rounded-xl border border-amber-500/35 bg-slate-900/90 p-3.5 space-y-2.5"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {req.clientName && (
-                            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
-                              {safeText(req.clientName)}
-                            </span>
-                          )}
-                          <span className="text-[11px] font-bold text-amber-200">
-                            {safeText(req.reason)}
-                          </span>
-                        </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="min-w-0 flex-1 text-sm font-semibold leading-snug text-white">
+                          {safeText(req.reason || req.question)}
+                        </p>
                         <div className="flex items-center gap-2 shrink-0">
                           {req.createdAt && (
                             <span className="text-[10px] text-slate-500 shrink-0">
@@ -1079,11 +1072,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                           )}
                         </div>
                       </div>
-                      {req.question && (
-                        <p className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-200 whitespace-pre-wrap">
-                          &ldquo;{safeText(req.question)}&rdquo;
-                        </p>
-                      )}
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <input
                           type="text"
