@@ -431,14 +431,180 @@ def test_monitoring_cadence_grace_followup_noshow_and_atomic_lease(wf_env, monke
     assert process_appointment_workflow_tick(now_utc=t_followup_due + timedelta(seconds=65)) == 1
     assert len(stub_sms.sent) == 2
 
-    # At +26 min (past 25m no-show threshold) -> resolved_no_show + burst alert
+    # Seed an open (non-arrived) ArrivalSession and stub calendar delete to verify
+    # auto-cancellation on no-show when we haven't heard from the client at all.
+    deleted_event_ids = []
+    cache_invalidated = []
+
+    class _StubCalendarForNoShow:
+        service = object()
+
+        def delete_booking_event(self, event_id: str):
+            deleted_event_ids.append(event_id)
+
+        def invalidate_bookings_cache(self):
+            cache_invalidated.append(True)
+
+    monkeypatch.setattr(main, "calendar_service", _StubCalendarForNoShow())
+
+    db = TestingSession()
+    open_session = ArrivalSession(
+        id="sess-cadence-1",
+        invite_token_hash="tok-cadence-1",
+        booking_id="bk-cadence-1",
+        status="pending",
+        created_at=start_utc - timedelta(minutes=10),
+        expires_at=start_utc + timedelta(hours=2),
+    )
+    db.add(open_session)
+    db.commit()
+    db.close()
+
+    # At +26 min (past 25m no-show threshold, no arrival & no client reply):
+    # auto-cancels booking, closes open ArrivalSession, publishes calendar_refresh,
+    # and posts a quiet informational message (requires_alert=False, zero alert popups).
     assert process_appointment_workflow_tick(now_utc=start_utc + timedelta(minutes=26)) == 1
     db = TestingSession()
     case = db.query(AppointmentWorkflowCase).filter_by(booking_id="bk-cadence-1").one()
+    booking_after = db.query(CalendarEvent).filter_by(id="bk-cadence-1").one()
+    session_after = db.query(ArrivalSession).filter_by(id="sess-cadence-1").one()
+    no_show_msgs = (
+        db.query(AppointmentAssistantMessage)
+        .filter_by(booking_id="bk-cadence-1")
+        .order_by(AppointmentAssistantMessage.created_at.desc())
+        .all()
+    )
     assert case.state == "resolved_no_show"
-    assert case.requires_user_attention is True
+    assert case.requires_user_attention is False
     assert case.closed_at is not None
-    assert any(ev[0] == "appointment_assistant_alert" for ev in published_events)
+    assert booking_after.status == "cancelled"
+    assert deleted_event_ids == ["bk-cadence-1"]
+    assert len(cache_invalidated) >= 1
+    assert session_after.status == "closed"
+    assert session_after.closed_at is not None
+    assert any(
+        ev[0] == "calendar_refresh" and ev[1].get("bookingId") == "bk-cadence-1"
+        for ev in published_events
+    )
+    assert not any(ev[0] == "appointment_assistant_alert" for ev in published_events)
+    latest_msg = no_show_msgs[0]
+    assert latest_msg.requires_alert is False
+    assert "automatically cancelled" in latest_msg.text.lower()
+    latest_meta = json.loads(latest_msg.metadata_json or "{}")
+    assert latest_meta.get("caseState") == "resolved_no_show"
+    assert latest_meta.get("autoCancelled") is True
+    assert latest_meta.get("severity") == "info"
+    assert latest_meta.get("actionRequired") is False
+    db.close()
+
+
+def test_noshow_auto_cancel_fails_closed_on_calendar_error_and_respects_client_reply(wf_env, monkeypatch):
+    TestingSession, _, _, published_events = wf_env
+    start_hobart = datetime(2026, 12, 10, 15, 0, 0)
+    start_utc = hobart_naive_to_utc_naive(start_hobart)
+
+    # Part A: Calendar 500 error during no-show auto-cancel fails closed (booking stays scheduled)
+    db = TestingSession()
+    _seed_booking_and_thread(
+        db,
+        booking_id="bk-noshow-err",
+        start_hobart=start_hobart,
+        duration_minutes=30,
+        summary="Jordan - 30min",
+        phone="+61400111222",
+    )
+    db.close()
+
+    class _FailingCalendar:
+        service = object()
+        invalidated = 0
+
+        def delete_booking_event(self, event_id: str):
+            raise RuntimeError("Calendar API 503 unavailable")
+
+        def invalidate_bookings_cache(self):
+            self.invalidated += 1
+
+    failing_cal = _FailingCalendar()
+    monkeypatch.setattr(main, "calendar_service", failing_cal)
+
+    assert process_appointment_workflow_tick(now_utc=start_utc + timedelta(minutes=26)) == 0
+    db = TestingSession()
+    booking_err = db.query(CalendarEvent).filter_by(id="bk-noshow-err").one()
+    case_err = db.query(AppointmentWorkflowCase).filter_by(booking_id="bk-noshow-err").one()
+    err_audit = (
+        db.query(AppointmentAuditLog)
+        .filter_by(booking_id="bk-noshow-err", event_type="no_show_auto_cancel_error")
+        .first()
+    )
+    assert booking_err.status == "scheduled"
+    assert case_err.state != "resolved_no_show"
+    assert failing_cal.invalidated >= 1
+    assert err_audit is not None
+    assert not any(ev[0] == "appointment_assistant_alert" for ev in published_events)
+    db.close()
+
+    # Part B: Client replied during monitoring -> quiet resolved_no_show WITHOUT auto-cancelling
+    db = TestingSession()
+    _, thread_replied = _seed_booking_and_thread(
+        db,
+        booking_id="bk-noshow-replied",
+        start_hobart=start_hobart,
+        duration_minutes=30,
+        summary="Casey - 30min",
+        phone="+61400333444",
+    )
+    db.add(
+        Message(
+            id="msg-client-reply-1",
+            thread_id=thread_replied.id,
+            role="customer",
+            text="Stuck in traffic, sorry!",
+            at=start_utc + timedelta(minutes=8),
+        )
+    )
+    db.commit()
+    db.close()
+
+    deleted_ids = []
+
+    class _TrackingCalendar:
+        service = object()
+
+        def delete_booking_event(self, event_id: str):
+            deleted_ids.append(event_id)
+
+        def invalidate_bookings_cache(self):
+            pass
+
+    monkeypatch.setattr(main, "calendar_service", _TrackingCalendar())
+
+    # Mark error booking cancelled so tick only processes bk-noshow-replied
+    db = TestingSession()
+    db.query(CalendarEvent).filter_by(id="bk-noshow-err").update({"status": "cancelled"})
+    db.commit()
+    db.close()
+
+    assert process_appointment_workflow_tick(now_utc=start_utc + timedelta(minutes=26)) == 1
+    db = TestingSession()
+    booking_rep = db.query(CalendarEvent).filter_by(id="bk-noshow-replied").one()
+    case_rep = db.query(AppointmentWorkflowCase).filter_by(booking_id="bk-noshow-replied").one()
+    rep_msg = (
+        db.query(AppointmentAssistantMessage)
+        .filter_by(booking_id="bk-noshow-replied")
+        .order_by(AppointmentAssistantMessage.created_at.desc())
+        .first()
+    )
+    assert booking_rep.status == "scheduled"
+    assert deleted_ids == []
+    assert case_rep.state == "resolved_no_show"
+    assert case_rep.requires_user_attention is False
+    assert rep_msg is not None
+    assert rep_msg.requires_alert is False
+    rep_meta = json.loads(rep_msg.metadata_json or "{}")
+    assert rep_meta.get("severity") == "info"
+    assert rep_meta.get("actionRequired") is False
+    assert not any(ev[0] == "appointment_assistant_alert" for ev in published_events)
     db.close()
 
 

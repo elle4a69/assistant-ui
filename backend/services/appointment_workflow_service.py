@@ -1338,6 +1338,55 @@ def _find_recent_client_eta_message(
     return None
 
 
+def _has_client_replied_since_monitoring(
+    db: Session,
+    *,
+    case: AppointmentWorkflowCase,
+    booking: CalendarEvent,
+    thread_id: Optional[str],
+    now_utc: datetime,
+) -> bool:
+    """Return True if any client reply is recorded on the case or thread since monitoring started."""
+    ctx = _parse_json_dict(case.context_json)
+    if ctx.get("last_client_reply_at") or ctx.get("last_client_reply"):
+        return True
+    start_utc = hobart_naive_to_utc_naive(booking.start_time)
+    monitoring_since = min(case.created_at, start_utc) if case.created_at else start_utc
+    if thread_id:
+        recent_sms = (
+            db.query(Message.id)
+            .filter(
+                Message.thread_id == thread_id,
+                Message.role == "customer",
+                Message.at >= monitoring_since,
+                Message.at <= now_utc,
+            )
+            .first()
+        )
+        if recent_sms is not None:
+            return True
+    session = (
+        db.query(ArrivalSession)
+        .filter(ArrivalSession.booking_id == booking.id)
+        .order_by(ArrivalSession.created_at.desc())
+        .first()
+    )
+    if session is not None:
+        recent_chat = (
+            db.query(ArrivalChatMessage.id)
+            .filter(
+                ArrivalChatMessage.session_id == session.id,
+                ArrivalChatMessage.sender == "client",
+                ArrivalChatMessage.created_at >= monitoring_since,
+                ArrivalChatMessage.created_at <= now_utc,
+            )
+            .first()
+        )
+        if recent_chat is not None:
+            return True
+    return False
+
+
 def _fail_case_closed(
     db: Session,
     *,
@@ -1854,8 +1903,133 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
 
                 # 1. No-show threshold
                 if elapsed_minutes >= no_show_threshold:
+                    client_replied = _has_client_replied_since_monitoring(
+                        db,
+                        case=case,
+                        booking=booking,
+                        thread_id=thread_id,
+                        now_utc=now,
+                    )
+                    if not client_replied:
+                        cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
+                        cancel_error: Optional[Exception] = None
+                        with cal_lock:
+                            cs = _dyn("calendar_service", calendar_service)
+                            if getattr(cs, "service", None):
+                                try:
+                                    if hasattr(cs, "delete_booking_event"):
+                                        cs.delete_booking_event(booking.id)
+                                    else:
+                                        calendar_id = os.getenv("CALENDAR_ID", "primary")
+                                        cs.service.events().delete(calendarId=calendar_id, eventId=booking.id).execute()
+                                except Exception as exc:
+                                    resp_status = getattr(getattr(exc, "resp", None), "status", None)
+                                    if resp_status not in {404, 410}:
+                                        cancel_error = exc
+                                        db.rollback()
+                                finally:
+                                    if hasattr(cs, "invalidate_bookings_cache"):
+                                        cs.invalidate_bookings_cache()
+                                    elif hasattr(cs, "_cache"):
+                                        cs._cache.clear()
+                            elif hasattr(cs, "invalidate_bookings_cache"):
+                                cs.invalidate_bookings_cache()
+                            elif hasattr(cs, "_cache"):
+                                cs._cache.clear()
+
+                            if cancel_error is None:
+                                booking.status = "cancelled"
+                                open_sessions = (
+                                    db.query(ArrivalSession)
+                                    .filter(
+                                        ArrivalSession.booking_id == booking.id,
+                                        ArrivalSession.status != "closed",
+                                    )
+                                    .all()
+                                )
+                                for sess in open_sessions:
+                                    sess.status = "closed"
+                                    sess.closed_at = now
+                                    sess.next_alert_at = None
+                                    sess.followup_alert_active = False
+                                    sess.booking_end_alarm_active = False
+                                    sess.last_activity_at = now
+
+                                case.state = "resolved_no_show"
+                                case.requires_user_attention = False
+                                case.next_followup_at = None
+                                case.closed_at = now
+                                case.updated_at = now
+                                db.commit()
+
+                        if cancel_error is not None:
+                            logger.warning(
+                                "Auto-cancel on no-show failed for booking %s: %s",
+                                booking.id,
+                                cancel_error,
+                            )
+                            record_audit_log(
+                                db,
+                                booking_id=booking.id,
+                                case_id=case.id,
+                                event_type="no_show_auto_cancel_error",
+                                actor="system",
+                                summary=f"Failed to auto-cancel {label} as no-show due to calendar error.",
+                                details={
+                                    "elapsedMinutes": round(elapsed_minutes, 1),
+                                    "followupCount": case.followup_count,
+                                    "error": _scrub_text(str(cancel_error)),
+                                },
+                                created_at=now,
+                            )
+                            db.commit()
+                            continue
+
+                        _clear_booking_reminder_marker(booking.id)
+                        _dyn("publish_user_event", publish_user_event)(
+                            "calendar_refresh",
+                            {"bookingId": booking.id, "reason": "workflow_no_show_auto_cancelled"},
+                        )
+                        record_audit_log(
+                            db,
+                            booking_id=booking.id,
+                            case_id=case.id,
+                            event_type="no_show_auto_cancelled",
+                            actor="system",
+                            summary=f"Auto-cancelled {label} as no-show after {int(elapsed_minutes)} min past start with no arrival or client reply.",
+                            details={
+                                "elapsedMinutes": round(elapsed_minutes, 1),
+                                "followupCount": case.followup_count,
+                                "autoCancelled": True,
+                            },
+                            created_at=now,
+                        )
+                        post_assistant_message(
+                            db,
+                            sender="assistant",
+                            text_body=(
+                                f"{label} was automatically cancelled as a no-show after {int(elapsed_minutes)} "
+                                "minutes past start with no arrival or reply from the client."
+                            ),
+                            case_id=case.id,
+                            booking_id=booking.id,
+                            metadata={
+                                "caseState": "resolved_no_show",
+                                "autoCancelled": True,
+                                "severity": "info",
+                                "actionRequired": False,
+                            },
+                            requires_alert=False,
+                            severity="info",
+                            action_required=False,
+                            created_at=now,
+                        )
+                        db.commit()
+                        processed += 1
+                        continue
+
                     case.state = "resolved_no_show"
-                    case.requires_user_attention = True
+                    case.requires_user_attention = False
                     case.next_followup_at = None
                     case.closed_at = now
                     case.updated_at = now
@@ -1869,30 +2043,30 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                         details={"elapsedMinutes": round(elapsed_minutes, 1), "followupCount": case.followup_count},
                         created_at=now,
                     )
-                    _, event_spec = post_assistant_message(
+                    post_assistant_message(
                         db,
                         sender="assistant",
                         text_body=(
                             f"{label} is now {int(elapsed_minutes)} minutes past start with no arrival confirmed. "
-                            "Flagged as a no-show."
+                            "Flagged as a potential no-show."
                         ),
                         case_id=case.id,
                         booking_id=booking.id,
                         metadata={
                             "caseState": "resolved_no_show",
+                            "severity": "info",
+                            "actionRequired": False,
                             "actions": [
                                 {"action": "cancel_booking", "label": "Cancel Booking", "caseId": case.id, "bookingId": booking.id, "style": "danger"},
                                 {"action": "dismiss", "label": "Dismiss", "caseId": case.id, "bookingId": booking.id, "style": "secondary"},
                             ],
                         },
-                        requires_alert=True,
-                        alert_title="Potential No-Show",
-                        severity="urgent",
-                        action_required=True,
+                        requires_alert=False,
+                        severity="info",
+                        action_required=False,
                         created_at=now,
                     )
                     db.commit()
-                    _emit_alert_event(event_spec)
                     processed += 1
                     continue
 
