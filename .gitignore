@@ -78,3 +78,12 @@ android/app/src/main/assets/model-en-us/
 *.aab
 *.keystore
 *.jks
+
+# Browser automation artifacts and caches
+browser_automation/frontend/build/
+browser_automation/.ruff_cache/
+browser_automation/.emergent/recordings/
+browser_automation/memory/test_credentials.md
+browser_automation/**/*.log
+browser_automation/backend/qa_artifacts/
+browser_automation/backend/uploads/

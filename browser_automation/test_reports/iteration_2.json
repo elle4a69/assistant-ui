@@ -1,0 +1,35 @@
+{
+  "summary": "Full backend + frontend testing of iteration 2 (custom dropdowns + session replay). Backend: 8/8 pytest pass including new /api/agent/sessions list/timeline/final/delete coverage (incl. 404 for unknown session and kind field validation). Frontend: (a) manual Onboarding with shadcn Select (Industry=Finance) + Popover+Calendar date picker works end-to-end, submits a client with industry+kickoff_date in YYYY-MM-DD; (b) Agent command 'Set industry to Finance and kickoff date to 2027-02-10' completes in ~5s on fast speed, UI shows 'Finance' and 'February 10th, 2027', action log shows 'Selected \"Finance\" in select-industry' and 'Picked 2027-02-10 in datepicker-kickoff'; (c) full demo-data flow produces client with industry=Technology, kickoff_date=2026-11-03 persisted; (d) /sessions page lists sessions (replay-session-{id}), timeline builds steps, counter/first/prev/play/next/last/progress all work, play auto-advances ~1s per step, 'Filled so far' panel grows (industry Finance -> + kickoff 2027-02-10), delete works; (e) agent-reset-btn starts a new session while keeping old sessions available for replay. One minor UX issue: 'Re-enact up to this step' silently fails if the user is on a different page than the session's recorded path because replayOnScreen() does not prepend a navigate action based on the step.path.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Session Replay -> Re-enact up to this step",
+        "issue": "If the current URL does not match the session's recorded path (e.g., user is on /sessions and session was recorded on /onboarding with no explicit navigate action), re-enact fails with '[replay] select failed: Element not found' because replayOnScreen() filters navigate actions in only if they were already in the trajectory; it does not inject a navigate to steps[i].path before replaying field actions. Workaround: navigate to the target page manually first. Suggested fix in Replay.jsx replayOnScreen(): if the first filtered action is not a navigate and cur.path exists, prepend {type:'navigate', path: cur.path}.",
+        "affected_selectors": ["replay-on-screen-btn"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Minor UX: make 'Re-enact up to this step' auto-navigate to the step's recorded path if the current path differs, so re-enact works from the /sessions page without manual navigation."
+  ],
+  "critical_code_review_comments": [
+    "Replay.jsx replayOnScreen(): filtered actions keep navigate but if the recorded session never emitted a navigate (user was already on the page when they chatted), replay from a different page fails silently. Prepend {type:'navigate', path: cur.path} when current window.location.pathname !== cur.path.",
+    "replaySteps.js buildSteps(): kind:'final' messages' results are attached to pending actions via attach(m.results || []) — matches observation handling, works correctly.",
+    "server.py GET /api/agent/sessions/{id}/timeline excludes content/brief fields on model_dump but still returns 'role' and 'content'=\"\" default — not an issue because content is excluded.",
+    "In Replay.jsx the <div data-testid='replay-steps'> inner buttons use data-testid=`replay-step-${idx}` — note that this prefix also matches 'replay-step-counter' via a startsWith selector; use exact-match or distinct prefix when writing tests."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": { "backend": "100%", "frontend": "95%" },
+  "test_credentials": "None (no auth)",
+  "seed_data_creation": "Created and cleaned up: TEST Manual Picker (manual Select+DatePicker submit) and Jordan Lee (agent demo-fill). All agent sessions created during the run were deleted via DELETE /api/agent/sessions/{id}.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "shadcn Select is wrapped so option refs become 'select-industry-option-<lowercase>'. DatePicker trigger is 'datepicker-kickoff' with data-agent-kind=datepicker and calendar popover under 'datepicker-kickoff-calendar'. On fast speed, select+pick_date for a single-turn command completes in ~5s. Replay page is at /sessions (nav-replay href=/sessions). Known limitation: 'Re-enact up to this step' needs the user to already be on the session's recorded path (or the session to contain a navigate action); otherwise field actions fail with 'Element not found'."
+}

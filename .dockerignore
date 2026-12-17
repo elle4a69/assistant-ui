@@ -38,4 +38,5 @@ docs/training-rag-replacement/
 # Secret keys and Android shell exclusions
 backend/data/*.key
 android/
+browser_automation/
 tmp/

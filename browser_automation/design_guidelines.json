@@ -1,0 +1,146 @@
+{
+  "project_name": "Aether UI Agent Plugin & Autonomous UI Navigator",
+  "theme": "Dark Kinetic Tech & Glassmorphism (Cyber-Indigo & Cyan Glow)",
+  "design_principles": {
+    "fusion": "Combines high-tech IDE command center aesthetics with polished SaaS form UI and fluid ghost cursor motion animations.",
+    "emotion": "Autonomous, hyper-responsive, transparent, and authoritative. Gives the user complete visual feedback while the agent operates.",
+    "content_first": "Every UI element features dedicated data attributes (data-testid, data-agent-target) so the AI agent can query, navigate, highlight, and autofill seamlessly.",
+    "contrast": "Deep void obsidian backgrounds (#0B0F19) paired with neon cyan (#06B6D4) cursor trails, indigo-violet active borders (#6366F1), and amber action status badges (#F59E0B)."
+  },
+  "typography": {
+    "headings": "Plus Jakarta Sans, sans-serif (Font weight 700 / 800, tracking-tight)",
+    "body": "Inter, sans-serif (Font weight 400 / 500)",
+    "monospace": "Fira Code, JetBrains Mono, monospace (Used for ghost cursor coordinates, live action logs, selector targets, and agent terminal outputs)",
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight",
+      "h3": "text-xl sm:text-2xl font-semibold",
+      "card_title": "text-lg font-semibold",
+      "label": "text-xs font-mono uppercase tracking-wider text-cyan-400/90",
+      "body": "text-sm text-slate-300 leading-relaxed"
+    }
+  },
+  "colors": {
+    "background": {
+      "main": "#070A11",
+      "surface": "#0F172A",
+      "card": "#1E293B",
+      "card_hover": "#334155",
+      "sidebar": "#0D1322"
+    },
+    "text": {
+      "primary": "#F8FAFC",
+      "secondary": "#94A3B8",
+      "muted": "#64748B",
+      "accent": "#38BDF8"
+    },
+    "brand": {
+      "primary": "#6366F1",
+      "primary_hover": "#4F46E5",
+      "secondary": "#06B6D4",
+      "secondary_hover": "#0891B2",
+      "accent_pink": "#EC4899",
+      "status_amber": "#F59E0B",
+      "status_green": "#10B981",
+      "ghost_cursor": "#38BDF8"
+    },
+    "borders": {
+      "default": "rgba(255, 255, 255, 0.08)",
+      "active": "rgba(99, 102, 241, 0.5)",
+      "agent_target": "rgba(6, 182, 212, 0.8)"
+    }
+  },
+  "layout_and_components": {
+    "plugin_sidebar": {
+      "title": "Agent Control Sidebar (Plugin)",
+      "position": "Fixed right sidebar (width 380px on desktop, collapsible to 64px or floating toggle button)",
+      "features": [
+        "Interactive chat console with prompt templates ('Autofill startup client profile', 'Navigate to records & summarize', 'Clean & reset form')",
+        "Live Agent State Pill ('IDLE', 'NAVIGATING', 'TYPING', 'CLICKING', 'ANALYZING')",
+        "Action Stream Timeline with timestamped micro-logs ('[0.4s] Moved to #fullName', '[0.9s] Typed: Alex Vance')",
+        "Execution Speed Control slider (Slow / Realistic / Fast)",
+        "Pause / Resume / Stop execution trigger buttons"
+      ]
+    },
+    "visualizer": {
+      "ghost_cursor": "Pulsing glowing circle cursor with pointer tail, dynamic x/y smooth SVG path translation, and trailing particle glow",
+      "target_highlighter": "Animated 2px cyan glowing bounding box ring over active target element with tooltip text callout (e.g. 'Agent: Typing into Email')",
+      "typing_simulator": "Character-by-character text insertion with active blue caret indicator in target inputs"
+    },
+    "pages": {
+      "home": {
+        "hero": "Autonomous Agent UI Navigator Hero with live interactive prompt simulator",
+        "quick_actions": "One-click scenario runner cards (Startup Onboarding, Enterprise Client, Quick Records Audit)",
+        "features": "4 Bento feature cards showcasing live form typing, page routing, read-extraction, and backend FastAPI sync"
+      },
+      "onboarding": {
+        "title": "Client Onboarding Workspace",
+        "fields": [
+          "Full Name (text input)",
+          "Work Email (email input)",
+          "Phone Number (tel input)",
+          "Company Name (text input)",
+          "Industry Sector (custom select dropdown)",
+          "Company Size (radio group: 1-10, 11-50, 51-200, 200+)",
+          "Subscription Tier (interactive cards: Starter, Scale, Enterprise)",
+          "Requested Modules (checkbox group: AI Assistant, Analytics, API Webhooks, SLA Support)",
+          "Project Kickoff Date (date picker)",
+          "Special Instructions (textarea)",
+          "Agree to Terms (toggle switch)",
+          "Submit Client Registration (CTA button)"
+        ]
+      },
+      "records": {
+        "title": "Client Records Vault",
+        "features": [
+          "Data grid table with client avatars, status badges, tiers, and created timestamps",
+          "Search bar and industry filter tabs",
+          "Agent Record Inspection & Data Extraction drawer",
+          "Delete/Edit record actions synced with FastAPI backend API"
+        ]
+      }
+    }
+  },
+  "image_urls": {
+    "avatars": [
+      {
+        "description": "3D styled user avatar male",
+        "url": "https://images.unsplash.com/photo-1740252117013-4fb21771e7ca?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHw0fHxwcm9mZXNzaW9uYWwlMjB1c2VyJTIwcG9ydHJhaXQlMjBhdmF0YXJ8ZW58MHx8fHwxNzkxODYwMDg1fDA&ixlib=rb-4.1.0&q=85"
+      },
+      {
+        "description": "3D styled user avatar female",
+        "url": "https://images.unsplash.com/photo-1740252117027-4275d3f84385?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHszfHxwcm9mZXNzaW9uYWwlMjB1c2VyJTIwcG9ydHJhaXQlMjBhdmF0YXJ8ZW58MHx8fHwxNzkxODYwMDg1fDA&ixlib=rb-4.1.0&q=85"
+      }
+    ],
+    "tech_dashboards": [
+      {
+        "description": "AI Agent analytics dashboard screen",
+        "url": "https://images.unsplash.com/photo-1551288049-bebda4e38f71?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Nzd8MHwxfHNlYXJjaHxfHxhaSUyMGFnZW50JTIwYXV0b21hdGlvbiUyMGRhc2hib2FyZCUyMGludGVyZmFjZSUyMHRlY2h8ZW58MHx8fHwxNzkxODYwMDgyfDA&ixlib=rb-4.1.0&q=85"
+      }
+    ]
+  },
+  "motion_and_effects": {
+    "library": "framer-motion",
+    "micro_interactions": [
+      "Smooth cursor spring transitions (stiffness 200, damping 25)",
+      "Subtle 1px glowing neon border pulsing on active focused field",
+      "Collapsible right sidebar smooth translate-x slide",
+      "Staggered entrance animations for chat messages and log items"
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Ensure the application works in React JavaScript (.js / .jsx files).",
+    "Implement the reusable Agent Plugin sidebar as a standalone component that can be toggled or embedded on any page.",
+    "Ensure all form controls have unambiguous data-testid attributes (e.g., data-testid='input-full-name', data-testid='select-industry', data-testid='button-submit-client').",
+    "Implement realistic character-by-character typing with delay and ghost cursor movement recalculation when target elements shift on window resize.",
+    "Support full FastAPI backend integration for storing and reading client records (/api/clients, /api/agent/command).",
+    "Provide pre-configured prompt shortcut chips in the agent chat (e.g., 'Fill Onboarding Form', 'Inspect Records', 'Go Home') so the user can see autonomous execution in one click."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "Do not use dark colors as gradients. Keep surfaces dark slate or obsidian with subtle borders.",
+    "Do not center-align body text or entire app containers. Use structured left-aligned grid layouts.",
+    "Include data-testid attributes on ALL buttons, inputs, links, cards, tabs, and action logs.",
+    "Ensure interactive states (hover, focus, active) have explicit text colors that contrast against hover backgrounds.",
+    "Never use generic AI emojis like 🤖, 🧠 for key UI navigation; use Lucide icons like Bot, Sparkles, Command, Cpu, Terminal, Sliders."
+  ]
+}

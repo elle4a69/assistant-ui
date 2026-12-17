@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aether Pilot</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <!-- Header Bar -->
+  <header class="app-header">
+    <div class="brand">
+      <div id="statusDot" class="status-dot online"></div>
+      <span class="brand-name">Aether Pilot</span>
+    </div>
+    <div class="header-right">
+      <span id="sessionStatus" class="session-status">Ready</span>
+      <button id="clearChatBtn" class="icon-btn" title="Clear Chat Thread">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"></polyline>
+          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+        </svg>
+      </button>
+      <button id="settingsBtn" class="icon-btn" title="Settings">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Settings Drawer -->
+  <section id="settings" class="settings-drawer hidden">
+    <div class="settings-group">
+      <label for="apiInput">Backend Server Address</label>
+      <div class="settings-row">
+        <input id="apiInput" placeholder="http://localhost:8350" autocomplete="off" />
+        <button id="saveApi" class="btn ghost">Save</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main 2-Way Chat Viewport -->
+  <main class="chat-viewport">
+    <div id="chatMessages" class="chat-thread">
+      <div class="chat-welcome">
+        <div class="welcome-icon">⚡</div>
+        <div class="welcome-title">Aether Pilot</div>
+        <div class="welcome-desc">Your AI browser assistant. Tell me what to search, read, click, or fill on this page, or attach a benchmark/data file.</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Chat Composer Bar -->
+  <footer class="composer-bar">
+    <!-- Attachment Pill Preview Area -->
+    <div id="attachmentContainer" class="attachment-container hidden">
+      <div class="attachment-pill">
+        <span class="attachment-icon">📄</span>
+        <span id="attachmentName" class="attachment-name"></span>
+        <span id="attachmentSize" class="attachment-size"></span>
+        <button id="removeAttachmentBtn" type="button" class="remove-attachment-btn" title="Remove attachment">✕</button>
+      </div>
+    </div>
+
+    <form id="chatForm" class="composer-form">
+      <div class="composer-input-wrapper">
+        <textarea
+          id="chatInput"
+          rows="4"
+          placeholder="Type a message, research goal, or paste text... (Shift+Enter for newline)"
+          autocomplete="off"
+        ></textarea>
+      </div>
+      <div class="composer-actions">
+        <input type="file" id="fileUploadInput" accept=".json,.csv,.tsv,.txt,.md,.pdf,.doc,.docx" style="display:none">
+        <button id="attachBtn" type="button" class="attach-btn" title="Upload document (.json, .csv, .txt, .md, .pdf, .docx)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+          </svg>
+        </button>
+        <span class="composer-hint">Shift+Enter for newline</span>
+        <button id="sendBtn" type="submit" class="send-btn" title="Send message (Enter)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </div>
+    </form>
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="runner.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

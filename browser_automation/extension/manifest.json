@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Aether Pilot",
+  "version": "1.4.0",
+  "description": "AI agent that operates any web page in your own browser: navigate, fill forms, click and extract data, all visible live.",
+  "permissions": ["sidePanel", "tabs", "scripting", "activeTab", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "bg.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "Open Aether Pilot" }
+}

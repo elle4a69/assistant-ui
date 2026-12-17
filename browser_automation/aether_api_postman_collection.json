@@ -1,0 +1,2412 @@
+{
+  "info": {
+    "_postman_id": "09c1a781-d761-4f5a-9536-d54052b88311",
+    "name": "Aether Browser Automation & Agent Control API",
+    "description": "\n# Aether Autonomous Browser Automation & Agent Control Hub\n\nWelcome to the **Aether API Specification**. Aether is an end-to-end framework enabling autonomous AI agents and human operators to steer, automate, extract, and QA-test modern web applications.\n\n### Core Capabilities:\n- **Cognitive Agent Loop**: Multi-turn planning, element reference indexing (`data-agent-ref`), and atomic browser actuation.\n- **Tripartite Collaboration Hub**: Real-time steering and message routing between Human Users, Extension Pilot Agents, and Coding Agents.\n- **Headless Cloud & Extension Relay**: Execute automations in server-side Playwright browsers or tunnel commands to local Chrome via the Aether Pilot extension.\n- **Automated QA Sentinel**: Synthetic multi-step browser journeys with DOM assertions, console error auditing, and screenshot artifacts.\n- **DOM Heuristics & Schema Templates**: Automatic form and table discovery for robust data extraction.\n- **Realtime Voice Stream**: Low-latency WebRTC bidirectional voice integration with OpenAI Realtime and xAI Grok Voice.\n",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "version": "1.2.0"
+  },
+  "item": [
+    {
+      "name": "Core & Status",
+      "description": "System health, root diagnostics, and client profile management.",
+      "item": [
+        {
+          "name": "API System Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                ""
+              ],
+              "variable": []
+            },
+            "description": "Returns basic health, availability, and diagnostic confirmation for the Aether Agent UI Control API."
+          },
+          "response": []
+        },
+        {
+          "name": "List Client Records",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves a list of up to 500 registered client profiles sorted by creation timestamp descending."
+          },
+          "response": []
+        },
+        {
+          "name": "Register New Client",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ],
+              "variable": []
+            },
+            "description": "Creates a new client record in the database with validated full name and email.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agreed_terms\": true,\n  \"company\": \"Cyberdyne Systems Corp\",\n  \"company_size\": \"50-250\",\n  \"email\": \"sconnor@cyberdyne-defense.com\",\n  \"full_name\": \"Sarah Connor\",\n  \"industry\": \"Technology & Defense\",\n  \"kickoff_date\": \"2026-12-01\",\n  \"modules\": [\n    \"browser_automation\",\n    \"qa_sentinel\"\n  ],\n  \"notes\": \"Requires custom legal scraper automation for precedent cases.\",\n  \"phone\": \"+1 (555) 019-2834\",\n  \"tier\": \"Enterprise\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Client Record",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{client_id}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                ":client_id"
+              ],
+              "variable": [
+                {
+                  "key": "client_id",
+                  "value": "6728abcd1234ef5678901234",
+                  "description": "Target parameter client_id"
+                }
+              ]
+            },
+            "description": "Permanently deletes a registered client record identified by its MongoDB ObjectId."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Agent & Reasoning",
+      "description": "Autonomous agent reasoning turns, streaming cognitive loop, session timelines, and task execution.",
+      "item": [
+        {
+          "name": "Agent Reasoning Turn (Synchronous)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/chat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "chat"
+              ],
+              "variable": []
+            },
+            "description": "Executes a single cognitive turn for the autonomous UI agent. Evaluates page state, user prompt, and recent history, returning next planned actions and natural language explanation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Navigate to the billing portal and export unpaid invoice records.\",\n  \"observation\": {\n    \"last_action\": \"click_login\",\n    \"status\": \"success\"\n  },\n  \"page_state\": {\n    \"elements\": [\n      {\n        \"label\": \"Export CSV\",\n        \"ref\": \"ref_1\",\n        \"tag\": \"button\",\n        \"type\": \"button\"\n      },\n      {\n        \"label\": \"Filter by Month\",\n        \"ref\": \"ref_2\",\n        \"tag\": \"input\",\n        \"type\": \"text\"\n      }\n    ],\n    \"page_text\": \"Invoices and Billing Overview\",\n    \"title\": \"Billing Dashboard\",\n    \"url\": \"https://example.com/billing\"\n  },\n  \"sender\": \"USER\",\n  \"session_id\": \"sess_01J9XYZ456AB\",\n  \"telemetry\": {\n    \"console_errors\": 0,\n    \"load_time_ms\": 380\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Agent Reasoning Turn (Streaming SSE)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/chat/stream",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "chat",
+                "stream"
+              ],
+              "variable": []
+            },
+            "description": "Executes a cognitive turn with real-time Server-Sent Events (SSE) streaming the agent's thought process, incremental speech deltas, and final action package.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Navigate to the billing portal and export unpaid invoice records.\",\n  \"observation\": {\n    \"last_action\": \"click_login\",\n    \"status\": \"success\"\n  },\n  \"page_state\": {\n    \"elements\": [\n      {\n        \"label\": \"Export CSV\",\n        \"ref\": \"ref_1\",\n        \"tag\": \"button\",\n        \"type\": \"button\"\n      },\n      {\n        \"label\": \"Filter by Month\",\n        \"ref\": \"ref_2\",\n        \"tag\": \"input\",\n        \"type\": \"text\"\n      }\n    ],\n    \"page_text\": \"Invoices and Billing Overview\",\n    \"title\": \"Billing Dashboard\",\n    \"url\": \"https://example.com/billing\"\n  },\n  \"sender\": \"USER\",\n  \"session_id\": \"sess_01J9XYZ456AB\",\n  \"telemetry\": {\n    \"console_errors\": 0,\n    \"load_time_ms\": 380\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Record Final Session Results",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/sessions/{session_id}/final",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "sessions",
+                ":session_id",
+                "final"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Appends a final result summary document to the session timeline for persistent audit and record-keeping.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"path\": \"/billing/invoices\",\n  \"results\": [\n    {\n      \"amount\": \"$450.00\",\n      \"invoice_id\": \"INV-1092\",\n      \"status\": \"PAID\"\n    },\n    {\n      \"amount\": \"$1,200.00\",\n      \"invoice_id\": \"INV-1093\",\n      \"status\": \"UNPAID\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check Pending Steering Commands",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/command/pending",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "command",
+                "pending"
+              ],
+              "variable": []
+            },
+            "description": "Polls for any pending external steering commands for active agent tasks."
+          },
+          "response": []
+        },
+        {
+          "name": "List Agent Sessions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/sessions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "sessions"
+              ],
+              "variable": []
+            },
+            "description": "Lists the 200 most recent agent sessions with title, total step count, and timestamps."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Session Action Timeline",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/sessions/{session_id}/timeline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "sessions",
+                ":session_id",
+                "timeline"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Returns the chronological execution history and audit trail of actions taken in an agent session."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Agent Session",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/sessions/{session_id}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "sessions",
+                ":session_id"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Purges an agent session and all associated timeline message documents from the database."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Voice & Live Audio",
+      "description": "Realtime WebRTC voice negotiation for OpenAI Realtime and xAI Grok Voice.",
+      "item": [
+        {
+          "name": "Check Voice Provider Availability",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/voice/providers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "voice",
+                "providers"
+              ],
+              "variable": []
+            },
+            "description": "Checks configuration status of third-party voice providers (OpenAI Realtime and xAI Grok voice)."
+          },
+          "response": []
+        },
+        {
+          "name": "Create OpenAI Realtime WebRTC Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/voice/openai/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "voice",
+                "openai",
+                "session"
+              ],
+              "variable": []
+            },
+            "description": "Negotiates a WebRTC session with the OpenAI Live API for two-way natural voice streaming and agent delegation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sdp\": \"v=0\\r\\no=- 42000 2 IN IP4 127.0.0.1\\r\\ns=-\\r\\nt=0 0\\r\\na=sendrecv\\r\\n...\",\n  \"voice\": \"marin\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Generate xAI Grok Voice Token",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/voice/xai/token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "voice",
+                "xai",
+                "token"
+              ],
+              "variable": []
+            },
+            "description": "Creates an ephemeral client secret token for direct client-side WebRTC connection to xAI Grok Voice."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Browser Automation & Runs",
+      "description": "Cloud Playwright execution workflows, ad-hoc runs, frame capture, approval gates, and dataset export.",
+      "item": [
+        {
+          "name": "List Automation Templates",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automations"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves a list of up to 200 saved browser automation templates sorted by creation date descending."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Automation Template",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/automations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automations"
+              ],
+              "variable": []
+            },
+            "description": "Creates a persistent browser automation template containing starting URL, task description, and optional authentication cookies.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clear_cookies\": false,\n  \"cookies\": \"session_id=samp_cookie_9876; token=eyJhbGciOi...\",\n  \"name\": \"Stripe Invoice Scraper\",\n  \"start_url\": \"https://dashboard.stripe.com/invoices\",\n  \"task\": \"Extract all unpaid invoices from this month into a structured table.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Automation Template",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/automations/{aid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automations",
+                ":aid"
+              ],
+              "variable": [
+                {
+                  "key": "aid",
+                  "value": "6728abcd1234ef5678909999",
+                  "description": "Target parameter aid"
+                }
+              ]
+            },
+            "description": "Updates an existing automation template's name, target URL, task instructions, or cookie credentials.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clear_cookies\": false,\n  \"cookies\": \"session_id=samp_cookie_9876; token=eyJhbGciOi...\",\n  \"name\": \"Stripe Invoice Scraper\",\n  \"start_url\": \"https://dashboard.stripe.com/invoices\",\n  \"task\": \"Extract all unpaid invoices from this month into a structured table.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Automation Template",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automations/{aid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automations",
+                ":aid"
+              ],
+              "variable": [
+                {
+                  "key": "aid",
+                  "value": "6728abcd1234ef5678909999",
+                  "description": "Target parameter aid"
+                }
+              ]
+            },
+            "description": "Permanently deletes an automation template by its MongoDB ObjectId."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute Automation Template",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automations/{aid}/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automations",
+                ":aid",
+                "run"
+              ],
+              "variable": [
+                {
+                  "key": "aid",
+                  "value": "6728abcd1234ef5678909999",
+                  "description": "Target parameter aid"
+                }
+              ]
+            },
+            "description": "Launches a cloud Playwright browser run executing the task predefined in the specified automation template."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Ad-hoc Cloud Automation Run",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs"
+              ],
+              "variable": []
+            },
+            "description": "Spins up a headless Playwright instance in the cloud to autonomously execute a natural language task on the specified URL.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Hacker News Top Stories\",\n  \"start_url\": \"https://news.ycombinator.com\",\n  \"task\": \"Scrape top 10 articles with their titles, point counts, and comments links.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Recent Automation Runs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves recent automation runs with status, execution kind, starting URL, and total extracted row counts. Automatically prunes stale extension runs."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Automation Run Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs/{rid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs",
+                ":rid"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Retrieves comprehensive telemetry, execution logs, agent messages, extracted structured tables, and pending confirmation prompts for a run."
+          },
+          "response": []
+        },
+        {
+          "name": "Stream Live Automation Run Frame",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs/{rid}/frame",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs",
+                ":rid",
+                "frame"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Returns the latest JPEG visual viewport snapshot or video frame from an active cloud or extension browser run."
+          },
+          "response": []
+        },
+        {
+          "name": "Approve or Reject Sensitive Action",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs/{rid}/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs",
+                ":rid",
+                "confirm"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Submits a human operator decision (approve or deny) for an automation run paused at a risky action gate (e.g. payment, deletion).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approve\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Stop Active Automation Run",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs/{rid}/stop",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs",
+                ":rid",
+                "stop"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Terminates an in-progress cloud or extension browser automation run immediately, cancelling pending tasks and closing contexts."
+          },
+          "response": []
+        },
+        {
+          "name": "Export Extracted Dataset as CSV",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/automation-runs/{rid}/csv",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "automation-runs",
+                ":rid",
+                "csv"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Generates and streams a CSV file of the named structured dataset extracted during an automation run."
+          },
+          "response": []
+        },
+        {
+          "name": "Initialize Extension Browser Run",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs"
+              ],
+              "variable": []
+            },
+            "description": "Registers a new automation run originating from the Aether Pilot Chrome extension, enabling local browser task execution.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"automation_id\": \"6728abcd1234ef5678901234\",\n  \"kind\": \"case_search\",\n  \"limit\": 25,\n  \"name\": \"AustLII Precedent Extraction\",\n  \"start_url\": \"https://www.austlii.edu.au\",\n  \"task\": \"Find all high court precedent judgments regarding breach of fiduciary duty\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Process Extension Agent Step",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/step",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "step"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Receives current page state and observation from the Chrome extension, evaluates it through the LLM agent reasoning loop, and returns planned atomic actions.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"observation\": {\n    \"last_action\": \"click_submit\",\n    \"status\": \"success\"\n  },\n  \"page_state\": {\n    \"elements\": [\n      {\n        \"label\": \"Shipping Address\",\n        \"ref\": \"e1\",\n        \"tag\": \"input\",\n        \"type\": \"text\"\n      },\n      {\n        \"label\": \"Continue to Payment\",\n        \"ref\": \"e2\",\n        \"tag\": \"button\",\n        \"type\": \"button\"\n      }\n    ],\n    \"title\": \"Shipping Details\",\n    \"url\": \"https://example.com/checkout/step2\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Submit Extension Execution Logs",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/log",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "log"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Ingests execution logs, status transitions, and current URL updates from the running Chrome extension.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"logs\": [\n    {\n      \"ok\": true,\n      \"text\": \"Loaded results page; 34 items found\"\n    },\n    {\n      \"ok\": true,\n      \"text\": \"Extracting pagination links...\"\n    }\n  ],\n  \"status\": \"running\",\n  \"url\": \"https://example.com/search?q=contracts\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Upload Extension Screenshot Frame",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/frame",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "frame"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Receives a Base64-encoded JPEG frame captured by the Chrome extension to provide live visual streaming to the Aether dashboard.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD...\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Record Scraped Legal Case Item",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/case",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "case"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Persists a scraped legal precedent/judgment case item into the database and updates the case table dataset for the run.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"case\": {\n    \"citation\": \"[1983] HCA 14\",\n    \"heading\": \"Commercial Bank of Australia Ltd v Amadio\",\n    \"stats\": {\n      \"links\": 22,\n      \"paragraphs\": 54,\n      \"sections\": 8\n    },\n    \"title\": \"Commercial Bank of Australia v Amadio [1983] HCA 14\",\n    \"url\": \"https://www.austlii.edu.au/cases/cth/HCA/1983/14.html\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Export Case Search Results as JSON",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/case-runs/{rid}/json",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "case-runs",
+                ":rid",
+                "json"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Streams the complete array of legal case items collected during a case search run as a formatted JSON document."
+          },
+          "response": []
+        },
+        {
+          "name": "Register Sensitive Action for Confirmation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/pending",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "pending"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Pauses the extension automation and registers a risky action prompt awaiting human confirmation on the dashboard.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"label\": \"Confirm \\\\$500.00 Wire Transfer\",\n    \"reason\": \"High-value financial transaction requires human operator confirmation\",\n    \"ref\": \"e88\",\n    \"type\": \"click\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Poll Operator Control Signals",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/runs/{rid}/control",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "runs",
+                ":rid",
+                "control"
+              ],
+              "variable": [
+                {
+                  "key": "rid",
+                  "value": "6728abcd1234ef5678905678",
+                  "description": "Target parameter rid"
+                }
+              ]
+            },
+            "description": "Allows the Chrome extension to poll for human operator decisions (approval or stop request)."
+          },
+          "response": []
+        },
+        {
+          "name": "Download Configured Extension Package",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/extension/download",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "extension",
+                "download"
+              ],
+              "variable": []
+            },
+            "description": "Generates and serves a dynamically configured ZIP archive of the Aether Pilot Chrome extension pre-pointed to this API server."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Browser Tools & Direct CDP",
+      "description": "Fine-grained browser session primitives: open tab, snapshot DOM refs, actuate clicks/typing, screenshot, and CDP inspection.",
+      "item": [
+        {
+          "name": "Get Tools API Documentation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/docs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "docs"
+              ],
+              "variable": []
+            },
+            "description": "Returns the markdown developer reference documentation for the direct Browser Tools API."
+          },
+          "response": []
+        },
+        {
+          "name": "Download Python Browser Automation Helper",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/python",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "python"
+              ],
+              "variable": []
+            },
+            "description": "Serves the standalone Python client script (`aether_browser.py`) for interacting directly with Aether tools without third-party dependencies."
+          },
+          "response": []
+        },
+        {
+          "name": "Browser Tools Directory Index",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools"
+              ],
+              "variable": []
+            },
+            "description": "Returns a directory listing of all available local browser tool endpoints, capabilities, and accepted action primitives."
+          },
+          "response": []
+        },
+        {
+          "name": "List Active Cloud Browser Sessions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser"
+              ],
+              "variable": []
+            },
+            "description": "Lists all open Playwright browser sessions with their session IDs, current page URLs, and titles."
+          },
+          "response": []
+        },
+        {
+          "name": "Open Cloud Browser Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser/open",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser",
+                "open"
+              ],
+              "variable": []
+            },
+            "description": "Launches an isolated headless Chromium session, navigates to the specified URL, passes bot challenges, and returns the DOM snapshot with agent element references.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://en.wikipedia.org/wiki/Autonomous_agent\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Cloud Browser DOM Snapshot",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser/{sid}/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser",
+                ":sid",
+                "snapshot"
+              ],
+              "variable": [
+                {
+                  "key": "sid",
+                  "value": "sess_browser_01",
+                  "description": "Target parameter sid"
+                }
+              ]
+            },
+            "description": "Extracts the current interactive DOM snapshot from an active cloud browser session, assigning unique `data-agent-ref` IDs to clickable and typable elements."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute Action in Cloud Browser",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser/{sid}/act",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser",
+                ":sid",
+                "act"
+              ],
+              "variable": [
+                {
+                  "key": "sid",
+                  "value": "sess_browser_01",
+                  "description": "Target parameter sid"
+                }
+              ]
+            },
+            "description": "Executes a single atomic action (click, type, select, check, press, scroll, wait, navigate) against the target cloud browser session.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"ref\": \"e7\",\n    \"submit\": true,\n    \"text\": \"Artificial Intelligence\",\n    \"type\": \"type\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Cloud Browser Screenshot",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser/{sid}/screenshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser",
+                ":sid",
+                "screenshot"
+              ],
+              "variable": [
+                {
+                  "key": "sid",
+                  "value": "sess_browser_01",
+                  "description": "Target parameter sid"
+                }
+              ]
+            },
+            "description": "Captures and returns a live JPEG screenshot of the current page in the cloud browser session."
+          },
+          "response": []
+        },
+        {
+          "name": "Close Cloud Browser Session",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/browser/{sid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "browser",
+                ":sid"
+              ],
+              "variable": [
+                {
+                  "key": "sid",
+                  "value": "sess_browser_01",
+                  "description": "Target parameter sid"
+                }
+              ]
+            },
+            "description": "Closes the specified Playwright browser context, terminating tabs and freeing server resources."
+          },
+          "response": []
+        },
+        {
+          "name": "Long-Poll Next Extension Command",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/commands/next",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "commands",
+                "next"
+              ],
+              "variable": []
+            },
+            "description": "Long-poll endpoint used by the Aether Pilot Chrome extension to receive queued agent commands to execute in the user's real browser."
+          },
+          "response": []
+        },
+        {
+          "name": "Submit Extension Command Result",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ext/commands/{cid}/result",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ext",
+                "commands",
+                ":cid",
+                "result"
+              ],
+              "variable": [
+                {
+                  "key": "cid",
+                  "value": "cmd_01J9XYZ",
+                  "description": "Target parameter cid"
+                }
+              ]
+            },
+            "description": "Delivers the execution result or error back from the Chrome extension for a previously assigned command ID.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ok\": true,\n  \"result\": {\n    \"title\": \"Dashboard\",\n    \"url\": \"https://example.com/dashboard\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check Chrome Extension Connection Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "status"
+              ],
+              "variable": []
+            },
+            "description": "Verifies whether the Aether Pilot Chrome extension is actively connected and heartbeat is current."
+          },
+          "response": []
+        },
+        {
+          "name": "List Chrome Tabs via Extension",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/tabs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "tabs"
+              ],
+              "variable": []
+            },
+            "description": "Queries the connected Chrome extension to list all open browser tabs with their IDs, URLs, and titles."
+          },
+          "response": []
+        },
+        {
+          "name": "Open URL in Chrome Tab via Extension",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/open",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "open"
+              ],
+              "variable": []
+            },
+            "description": "Commands the connected Chrome extension to open a new tab navigating to the specified URL.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"ref\": \"e3\",\n    \"type\": \"click\"\n  },\n  \"limit\": 50,\n  \"tab_id\": 482910,\n  \"url\": \"https://google.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Capture DOM Snapshot from Chrome Tab",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "snapshot"
+              ],
+              "variable": []
+            },
+            "description": "Captures the interactive DOM snapshot and element references from a tab in the user's real Chrome browser."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute Action in Chrome Tab via Extension",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/act",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "act"
+              ],
+              "variable": []
+            },
+            "description": "Relays an atomic action (click, type, scroll, keypress) to execute directly inside the user's real Chrome tab.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"ref\": \"e3\",\n    \"type\": \"click\"\n  },\n  \"limit\": 50,\n  \"tab_id\": 482910,\n  \"url\": \"https://google.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Screenshot from Chrome Tab",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/screenshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "screenshot"
+              ],
+              "variable": []
+            },
+            "description": "Captures and streams a JPEG screenshot of a Chrome tab via the extension."
+          },
+          "response": []
+        },
+        {
+          "name": "Close Chrome Tab via Extension",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/close",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "close"
+              ],
+              "variable": []
+            },
+            "description": "Commands the Chrome extension to close the specified browser tab.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"ref\": \"e3\",\n    \"type\": \"click\"\n  },\n  \"limit\": 50,\n  \"tab_id\": 482910,\n  \"url\": \"https://google.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Launch Extension Legal Case Search",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tools/ext/case-search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tools",
+                "ext",
+                "case-search"
+              ],
+              "variable": []
+            },
+            "description": "Triggers an autonomous legal case law extraction run in the user's Chrome browser targeting precedent databases.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"ref\": \"e3\",\n    \"type\": \"click\"\n  },\n  \"limit\": 50,\n  \"tab_id\": 482910,\n  \"url\": \"https://google.com\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Templates & Field Discovery",
+      "description": "Heuristic DOM structure discovery, form field detection, and persistent scraping templates.",
+      "item": [
+        {
+          "name": "Discover DOM Forms and Interactive Fields",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/templates/discover",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "templates",
+                "discover"
+              ],
+              "variable": []
+            },
+            "description": "Analyzes the target webpage via heuristic JavaScript inspection to discover input fields, buttons, forms, and table structures.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://example.com/signup\",\n  \"via\": \"cloud\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Saved Extraction Templates",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/templates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "templates"
+              ],
+              "variable": []
+            },
+            "description": "Lists all saved extraction and form interaction templates sorted by last update date."
+          },
+          "response": []
+        },
+        {
+          "name": "Save Extraction Template",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/templates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "templates"
+              ],
+              "variable": []
+            },
+            "description": "Persists a newly authored or discovered field extraction template for future automated runs.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"buttons\": [\n    {\n      \"selector\": \"button[type='submit']\",\n      \"text\": \"Create Account\"\n    }\n  ],\n  \"fields\": [\n    {\n      \"label\": \"Email Address\",\n      \"name\": \"email\",\n      \"selector\": \"#user_email\",\n      \"type\": \"email\"\n    },\n    {\n      \"label\": \"Full Name\",\n      \"name\": \"full_name\",\n      \"selector\": \"#user_name\",\n      \"type\": \"text\"\n    }\n  ],\n  \"forms\": [\n    {\n      \"action\": \"/api/users\",\n      \"id\": \"registration-form\",\n      \"method\": \"POST\"\n    }\n  ],\n  \"name\": \"User Registration Form Template\",\n  \"notes\": \"Verify that email domain is approved before triggering submission.\",\n  \"url\": \"https://example.com/register\",\n  \"via\": \"cloud\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Extraction Template",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/templates/{tid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "templates",
+                ":tid"
+              ],
+              "variable": [
+                {
+                  "key": "tid",
+                  "value": "6728abcd1234ef5678903333",
+                  "description": "Target parameter tid"
+                }
+              ]
+            },
+            "description": "Updates field definitions, buttons, or notes for a saved template.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"buttons\": [\n    {\n      \"selector\": \"button[type='submit']\",\n      \"text\": \"Create Account\"\n    }\n  ],\n  \"fields\": [\n    {\n      \"label\": \"Email Address\",\n      \"name\": \"email\",\n      \"selector\": \"#user_email\",\n      \"type\": \"email\"\n    },\n    {\n      \"label\": \"Full Name\",\n      \"name\": \"full_name\",\n      \"selector\": \"#user_name\",\n      \"type\": \"text\"\n    }\n  ],\n  \"forms\": [\n    {\n      \"action\": \"/api/users\",\n      \"id\": \"registration-form\",\n      \"method\": \"POST\"\n    }\n  ],\n  \"name\": \"User Registration Form Template\",\n  \"notes\": \"Verify that email domain is approved before triggering submission.\",\n  \"url\": \"https://example.com/register\",\n  \"via\": \"cloud\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Extraction Template",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/templates/{tid}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "templates",
+                ":tid"
+              ],
+              "variable": [
+                {
+                  "key": "tid",
+                  "value": "6728abcd1234ef5678903333",
+                  "description": "Target parameter tid"
+                }
+              ]
+            },
+            "description": "Removes a saved template permanently."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Tripartite Chat & Steering",
+      "description": "Real-time tripartite collaboration between User, Coding Agent, and Extension Pilot with steering queues and WebSockets.",
+      "item": [
+        {
+          "name": "Retrieve Session Chat History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/sessions/{session_id}/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "sessions",
+                ":session_id",
+                "history"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Returns the complete chronological log of messages exchanged between the Human User, Coding Agent, and Extension Pilot within the specified `session_id`. Stored in SQLite for instant retrieval."
+          },
+          "response": []
+        },
+        {
+          "name": "Broadcast Chat Message to Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/sessions/{session_id}/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "sessions",
+                ":session_id",
+                "messages"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Injects a message into the specified session from any actor (`USER`, `CODING_AGENT`, `EXTENSION_AGENT`, or `SYSTEM`). Automatically persists the message to SQLite and broadcasts it in real-time over connected WebSockets.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"metadata\": {\n    \"channel\": \"slack_bridge\",\n    \"priority\": \"high\",\n    \"target_agent\": \"EXTENSION_AGENT\"\n  },\n  \"sender\": \"USER\",\n  \"text\": \"Please navigate to the invoice dashboard and export this month's PDF records.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Peek Pending Steering Directives",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/sessions/{session_id}/steering",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "sessions",
+                ":session_id",
+                "steering"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Inspects unconsumed steering instructions sent by the user for an in-flight autonomous agent run. Allows agents to preview upcoming steering changes without acknowledging or removing them."
+          },
+          "response": []
+        },
+        {
+          "name": "Drain and Consume Steering Directives",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/sessions/{session_id}/steering/consume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "sessions",
+                ":session_id",
+                "steering",
+                "consume"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Retrieves all queued user steering messages for the agent run and purges them from the queue, confirming that the agent has acknowledged and incorporated the human's direction."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Active Global Session ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/active-session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "active-session"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves the session ID currently marked as globally active and focused across connected panels and extension instances."
+          },
+          "response": []
+        },
+        {
+          "name": "Set Active Global Session ID",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat/active-session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "active-session"
+              ],
+              "variable": []
+            },
+            "description": "Switches the globally active session focus to `session_id`, notifying all connected WebSocket listeners so their user interfaces switch views in sync.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"session_id\": \"sess_pilot_88492a\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Retrieve Session Chat History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/chat/sessions/{session_id}/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "sessions",
+                ":session_id",
+                "history"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Returns the complete chronological log of messages exchanged between the Human User, Coding Agent, and Extension Pilot within the specified `session_id`. Stored in SQLite for instant retrieval."
+          },
+          "response": []
+        },
+        {
+          "name": "Broadcast Chat Message to Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/chat/sessions/{session_id}/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "sessions",
+                ":session_id",
+                "messages"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Injects a message into the specified session from any actor (`USER`, `CODING_AGENT`, `EXTENSION_AGENT`, or `SYSTEM`). Automatically persists the message to SQLite and broadcasts it in real-time over connected WebSockets.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"metadata\": {\n    \"channel\": \"slack_bridge\",\n    \"priority\": \"high\",\n    \"target_agent\": \"EXTENSION_AGENT\"\n  },\n  \"sender\": \"USER\",\n  \"text\": \"Please navigate to the invoice dashboard and export this month's PDF records.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Peek Pending Steering Directives",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/chat/sessions/{session_id}/steering",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "sessions",
+                ":session_id",
+                "steering"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Inspects unconsumed steering instructions sent by the user for an in-flight autonomous agent run. Allows agents to preview upcoming steering changes without acknowledging or removing them."
+          },
+          "response": []
+        },
+        {
+          "name": "Drain and Consume Steering Directives",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/chat/sessions/{session_id}/steering/consume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "sessions",
+                ":session_id",
+                "steering",
+                "consume"
+              ],
+              "variable": [
+                {
+                  "key": "session_id",
+                  "value": "sess_01J9XYZ456AB",
+                  "description": "Target parameter session_id"
+                }
+              ]
+            },
+            "description": "Retrieves all queued user steering messages for the agent run and purges them from the queue, confirming that the agent has acknowledged and incorporated the human's direction."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Active Global Session ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/chat/active-session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "active-session"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves the session ID currently marked as globally active and focused across connected panels and extension instances."
+          },
+          "response": []
+        },
+        {
+          "name": "Set Active Global Session ID",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/chat/active-session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat",
+                "active-session"
+              ],
+              "variable": []
+            },
+            "description": "Switches the globally active session focus to `session_id`, notifying all connected WebSocket listeners so their user interfaces switch views in sync.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"session_id\": \"sess_pilot_88492a\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "QA Sentinel",
+      "description": "Automated regression testing engine, browser assertion workflows, artifact capture, and failure isolation.",
+      "item": [
+        {
+          "name": "List QA Test Runs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/qa/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "qa",
+                "runs"
+              ],
+              "variable": []
+            },
+            "description": "Retrieves a list of recent synthetic browser QA test runs, sorted chronologically descending (up to 30 runs). Provides status, pass/fail counters, and execution timestamps."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute Synthetic QA Test Run",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/qa/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "qa",
+                "runs"
+              ],
+              "variable": []
+            },
+            "description": "Spins up an isolated headless Playwright browser context, navigates to `start_url`, and executes each sequential action and assertion. Automatically logs console errors, unhandled exceptions, and failed HTTP requests, capturing step screenshots as visual artifacts.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actions\": [\n    {\n      \"selector\": \".product-card:first-child .add-to-cart\",\n      \"type\": \"click\"\n    },\n    {\n      \"ms\": 500,\n      \"type\": \"wait\"\n    },\n    {\n      \"selector\": \"#cart-checkout-btn\",\n      \"type\": \"click\"\n    },\n    {\n      \"expected\": \"Order Checkout\",\n      \"selector\": \"h1.checkout-title\",\n      \"type\": \"assert_text\"\n    }\n  ],\n  \"name\": \"User Checkout Flow Verification\",\n  \"start_url\": \"https://example.com/store\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get QA Test Run Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/qa/runs/{run_id}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "qa",
+                "runs",
+                ":run_id"
+              ],
+              "variable": [
+                {
+                  "key": "run_id",
+                  "value": "sample_id",
+                  "description": "Target parameter run_id"
+                }
+              ]
+            },
+            "description": "Retrieves full telemetry, step outcomes, browser errors, and screenshot artifact paths for a specific QA run identified by `run_id`."
+          },
+          "response": []
+        },
+        {
+          "name": "Retrieve QA Step Screenshot Artifact",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/qa/artifacts/{filename}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "qa",
+                "artifacts",
+                ":filename"
+              ],
+              "variable": [
+                {
+                  "key": "filename",
+                  "value": "artifact_01.png",
+                  "description": "Target parameter filename"
+                }
+              ]
+            },
+            "description": "Streams the binary PNG screenshot captured at a specific step during a QA test execution for visual verification and debugging."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Web UI Panels",
+      "description": "Interactive web dashboards and human-in-the-loop chat interfaces.",
+      "item": [
+        {
+          "name": "Serve Aether Pilot Management Panel (Root Path)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/panel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "panel"
+              ],
+              "variable": []
+            },
+            "description": "Serves the embedded single-page HTML interface for management and monitoring."
+          },
+          "response": []
+        },
+        {
+          "name": "Serve Aether Pilot Web Panel (Root Path)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/chat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat"
+              ],
+              "variable": []
+            },
+            "description": "Serves the embedded single-page HTML interface for human-in-the-loop chat, agent supervision, and browser control."
+          },
+          "response": []
+        },
+        {
+          "name": "Serve Aether Pilot Management Panel (API Prefix)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/panel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "panel"
+              ],
+              "variable": []
+            },
+            "description": "Serves the embedded single-page HTML interface under /api prefix."
+          },
+          "response": []
+        },
+        {
+          "name": "Serve Aether Pilot Web Panel (API Prefix)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/chat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "chat"
+              ],
+              "variable": []
+            },
+            "description": "Serves the embedded single-page HTML interface for human-in-the-loop chat and agent supervision under /api prefix."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8350",
+      "type": "string",
+      "description": "Base server URL for the Aether API"
+    }
+  ]
+}
