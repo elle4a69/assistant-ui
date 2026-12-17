@@ -11,12 +11,10 @@ from main import (  # noqa: E402
     AVAILABILITY_REPLY_POLICY,
     SMSExampleIndex,
     get_live_services_context,
-    build_anti_banter_guardrail_block,
     build_model_input,
     build_model_instructions,
     build_read_only_calendar_context,
     build_sms_prompt_bundle,
-    compute_unbooked_reply_turn_count,
     get_style_examples,
     should_process_sms_synchronously,
     sanitize_outgoing_urls,
@@ -387,145 +385,27 @@ def test_system_prompt_bio_page_url_timing_rule():
     assert "Once {line_information_url} has already been shared in the thread, do not repeat it unless the customer asks again." in prompt
 
 
-def test_system_prompt_includes_5_turn_anti_banter_wind_up_guardrail():
+def test_sms_prompt_and_bundle_do_not_inject_anti_banter_guardrail():
     prompt = (Path(__file__).with_name("prompts") / "system_prompt.txt").read_text(encoding="utf-8")
-
-    assert "Anti-banter / 5-turn wind-up guardrail:" in prompt
-    assert "by your 5th reply" in prompt
-    assert "wind up the conversation on the next message" in prompt
-    assert "Never refuse a client who actually gives concrete booking details" in prompt
+    assert "Anti-banter" not in prompt
+    assert "5-turn" not in prompt
     assert "—" not in prompt
     assert "–" not in prompt
 
-
-def test_anti_banter_guardrail_triggers_at_5_unbooked_replies_and_not_at_4():
-    now = datetime(2026, 8, 10, 14, 0, 0)
-    # Interleave 4 outbound replies (mix of system and agent)
-    four_turns = []
-    for i in range(4):
-        four_turns.append(StoredMessage("customer", f"Hey {i}", at=now - timedelta(minutes=30 - i * 4)))
-        four_turns.append(
-            StoredMessage(
-                "system" if i % 2 == 0 else "agent",
-                f"Haha cheeky {i}",
-                at=now - timedelta(minutes=29 - i * 4),
-            )
-        )
-    four_turns.append(StoredMessage("customer", "Still just chatting", at=now))
-
-    assert compute_unbooked_reply_turn_count(four_turns) == 4
-    assert build_anti_banter_guardrail_block(four_turns) == ""
-
-    five_turns = list(four_turns) + [
-        StoredMessage("system", "What time were you thinking?", at=now + timedelta(minutes=1)),
-        StoredMessage("customer", "Dunno just bored", at=now + timedelta(minutes=2)),
-    ]
-    assert compute_unbooked_reply_turn_count(five_turns) == 5
-    directive = build_anti_banter_guardrail_block(five_turns)
-    assert "5 replies" in directive
-    assert "wind up the conversation on THIS reply" in directive
-    assert "concrete booking details" in directive
-    assert "proceed with booking normally" in directive
-
-
-def test_anti_banter_guardrail_does_not_trigger_for_pending_or_upcoming_bookings():
-    now = datetime(2026, 8, 10, 14, 0, 0)
-    six_turns = []
-    for i in range(6):
-        six_turns.append(StoredMessage("customer", f"Msg {i}", at=now - timedelta(minutes=40 - i * 5)))
-        six_turns.append(StoredMessage("system", f"Reply {i}", at=now - timedelta(minutes=39 - i * 5)))
-    six_turns.append(StoredMessage("customer", "Quick question", at=now))
-
-    assert compute_unbooked_reply_turn_count(six_turns) == 6
-    assert compute_unbooked_reply_turn_count(six_turns, has_pending_booking=True) == 0
-    assert compute_unbooked_reply_turn_count(six_turns, has_upcoming_booking=True) == 0
-    assert build_anti_banter_guardrail_block(six_turns, has_pending_booking=True) == ""
-    assert build_anti_banter_guardrail_block(six_turns, has_upcoming_booking=True) == ""
-
-
-def test_anti_banter_guardrail_ignores_replies_outside_24h_window_and_before_confirmation():
-    now = datetime(2026, 8, 10, 14, 0, 0)
-
-    # 5 replies older than 24 hours + 1 fresh reply should count as 1, not 6
-    stale_and_fresh = []
-    for i in range(5):
-        stale_and_fresh.append(StoredMessage("customer", f"Old {i}", at=now - timedelta(hours=30, minutes=-i)))
-        stale_and_fresh.append(StoredMessage("system", f"Old reply {i}", at=now - timedelta(hours=29, minutes=-i)))
-    stale_and_fresh.append(StoredMessage("customer", "Hey back again", at=now - timedelta(minutes=5)))
-    stale_and_fresh.append(StoredMessage("system", "Hey! What were you after?", at=now - timedelta(minutes=4)))
-    stale_and_fresh.append(StoredMessage("customer", "Just checking in", at=now))
-
-    assert compute_unbooked_reply_turn_count(stale_and_fresh) == 1
-    assert build_anti_banter_guardrail_block(stale_and_fresh) == ""
-
-    # 4 replies + booking confirmation + 2 fresh replies should count as 2
-    after_confirmation = []
-    for i in range(4):
-        after_confirmation.append(StoredMessage("customer", f"Q {i}", at=now - timedelta(hours=3, minutes=-i * 5)))
-        after_confirmation.append(StoredMessage("system", f"A {i}", at=now - timedelta(hours=3, minutes=-i * 5 - 1)))
-    after_confirmation.append(
-        StoredMessage("system", "All good, you're all booked in for 4pm!", at=now - timedelta(hours=2))
-    )
-    after_confirmation.append(StoredMessage("customer", "Actually can we chat about next week?", at=now - timedelta(minutes=15)))
-    after_confirmation.append(StoredMessage("system", "Sure, what day suits?", at=now - timedelta(minutes=10)))
-    after_confirmation.append(StoredMessage("customer", "Maybe Tuesday", at=now - timedelta(minutes=5)))
-    after_confirmation.append(StoredMessage("system", "Let me know what time works", at=now - timedelta(minutes=2)))
-    after_confirmation.append(StoredMessage("customer", "Cool", at=now))
-
-    assert compute_unbooked_reply_turn_count(after_confirmation) == 2
-    assert build_anti_banter_guardrail_block(after_confirmation) == ""
-
-
-def test_build_sms_prompt_bundle_injects_anti_banter_directive_on_turn_5_plus():
     now = datetime(2026, 8, 10, 14, 0, 0, tzinfo=timezone.utc)
+    history = []
+    for i in range(8):
+        history.append(StoredMessage("customer", f"Banter {i}", at=now - timedelta(minutes=50 - i * 5)))
+        history.append(StoredMessage("system", f"Reply {i}", at=now - timedelta(minutes=49 - i * 5)))
+    history.append(StoredMessage("customer", "Haha yeah just chilling", at=now))
 
-    def _make_history(reply_count: int):
-        msgs = []
-        for i in range(reply_count):
-            msgs.append(StoredMessage("customer", f"Banter {i}", at=now - timedelta(minutes=50 - i * 5)))
-            msgs.append(StoredMessage("system", f"Reply {i}", at=now - timedelta(minutes=49 - i * 5)))
-        msgs.append(StoredMessage("customer", "Haha yeah just chilling", at=now))
-        return msgs
-
-    instructions_4, _, _, _ = build_sms_prompt_bundle(
+    instructions, _, _, _ = build_sms_prompt_bundle(
         "Haha yeah just chilling",
         account_key="primary",
         now_local=now,
         booking_or_availability=False,
         retrieved_context="",
-        history_messages=_make_history(4),
+        history_messages=history,
     )
-    assert "[Anti-Banter Wind-Up Guardrail" not in instructions_4
-
-    instructions_5, _, _, _ = build_sms_prompt_bundle(
-        "Haha yeah just chilling",
-        account_key="primary",
-        now_local=now,
-        booking_or_availability=False,
-        retrieved_context="",
-        history_messages=_make_history(5),
-    )
-    assert "[Anti-Banter Wind-Up Guardrail - 5 replies sent without a booking]" in instructions_5
-    assert "wind up the conversation on THIS reply" in instructions_5
-
-    instructions_booked, _, _, _ = build_sms_prompt_bundle(
-        "Haha yeah just chilling",
-        account_key="primary",
-        now_local=now,
-        booking_or_availability=False,
-        retrieved_context="",
-        history_messages=_make_history(6),
-        has_upcoming_booking=True,
-    )
-    assert "[Anti-Banter Wind-Up Guardrail" not in instructions_booked
-
-    instructions_pending, _, _, _ = build_sms_prompt_bundle(
-        "Haha yeah just chilling",
-        account_key="primary",
-        now_local=now,
-        booking_or_availability=False,
-        retrieved_context="",
-        history_messages=_make_history(6),
-        has_pending_booking=True,
-    )
-    assert "[Anti-Banter Wind-Up Guardrail" not in instructions_pending
+    assert "[Anti-Banter" not in instructions
+    assert "5-turn" not in instructions

@@ -118,7 +118,6 @@ The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice as
 - **Silent No-Show Auto-Cancel**: Automatically cancels an unarrived, silent booking after **`25 minutes`** (default no-show threshold).
 - **Admin Takeover Pause**: Any manual Admin reply on a thread pauses automated workflow SMS on that thread for **`30 minutes`**.
 - **Scheduled Delayed Tasks**: Supports deferred `cancel_booking`, `send_message`, and `reschedule_booking` tasks (with optional `onlyIfNotArrived` and `notifyClient`), processed every 15 seconds.
-- **SMS AI 5-Turn Anti-Banter Guardrail**: Conversational SMS AI winds up non-booking banter after 5 turns to keep messaging focused.
 - **Bulk SMS Opt-Out & DNC Detection**: Inbound `STOP` replies and AI-detected opt-out requests automatically record `BulkSmsOptOut` entries and skip pending Bulk SMS campaign recipients.
 
 ---

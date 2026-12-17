@@ -222,8 +222,7 @@
         "rules": [
           "Minimum booking advance notice defaults to 30 minutes.",
           "Check-in window defaults to 30 minutes prior through 30 minutes after booking start; outside that window clients see Too Early or Window Closed modals.",
-          "Client-initiated Reschedule and Cancel buttons live under Check-in with confirmation modals and send immediate SMS confirmations for client-initiated changes only.",
-          "Conversational SMS AI enforces a 5-turn anti-banter guardrail to keep conversations focused on booking."
+          "Client-initiated Reschedule and Cancel buttons live under Check-in with confirmation modals and send immediate SMS confirmations for client-initiated changes only."
         ]
       },
       {
