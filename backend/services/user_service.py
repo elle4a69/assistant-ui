@@ -1603,6 +1603,10 @@ def serialize_notification_test_run(run: UserNotificationTestRun) -> Dict[str, A
         "bypassQuietRules": bool(run.bypass_quiet_rules),
         "status": run.status,
         "suppressionReason": run.suppression_reason,
+        "ackMode": run.ack_mode,
+        "sequenceId": run.sequence_id,
+        "stepIndex": int(run.step_index) if run.step_index is not None else None,
+        "stepTotal": int(run.step_total) if run.step_total is not None else None,
         "createdAt": run.created_at.isoformat() + "Z" if run.created_at else None,
         "deliveredAt": run.delivered_at.isoformat() + "Z" if run.delivered_at else None,
         "acknowledgedAt": run.acknowledged_at.isoformat() + "Z" if run.acknowledged_at else None,
@@ -1632,7 +1636,7 @@ def mark_notification_test_delivered(
         if run.user_app_event_id is None:
             run.user_app_event_id = int(user_app_event_id)
         run.delivered_at = now
-        if run.status != "acknowledged_on_phone":
+        if run.status not in ("acknowledged_on_phone", "declined_by_user", "cancelled_by_decline"):
             run.status = "delivered_to_phone"
         db.commit()
         return True

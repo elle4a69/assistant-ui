@@ -112,6 +112,7 @@ import {
   DailyAgentNoteExpiryPreset,
   silenceUserPhoneAlarm,
   triggerAdminTestNotifications,
+  startAdminGuidedNotificationTest,
   getAdminTestNotificationsStatus,
   UserNotificationTestRunItem,
   TestNotificationTriggerType,
@@ -381,6 +382,7 @@ export default function SettingsView() {
   const [testNotifActiveConnections, setTestNotifActiveConnections] = useState(0);
   const [testNotifUserOnline, setTestNotifUserOnline] = useState(false);
   const [testNotifTriggering, setTestNotifTriggering] = useState(false);
+  const [testNotifGuidedStarting, setTestNotifGuidedStarting] = useState(false);
   const [testNotifSilencing, setTestNotifSilencing] = useState(false);
   const [testNotifPollingActive, setTestNotifPollingActive] = useState(false);
   const [testNotifFeedback, setTestNotifFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -5239,6 +5241,50 @@ export default function SettingsView() {
                 </span>
               </div>
 
+              {/* 1-Click Automated Guided Phone Test */}
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-indigo-950">Guided Phone Notification Test</div>
+                  <p className="text-[10px] text-indigo-800/80 mt-0.5 leading-relaxed">
+                    Asks Tori on her phone to start, then automatically walks through New Booking, Client Arrival, and End of Booking one by one and reports Pop-up Only vs Pop-up &amp; Audio Alarm.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="test-notifications-run-guided"
+                  disabled={testNotifGuidedStarting || testNotifTriggering}
+                  onClick={async () => {
+                    setTestNotifGuidedStarting(true);
+                    setTestNotifFeedback(null);
+                    try {
+                      const res = await startAdminGuidedNotificationTest();
+                      setTestNotifActiveConnections(Number(res.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(res.userOnline));
+                      const latest = await getAdminTestNotificationsStatus();
+                      setTestNotifActiveConnections(Number(latest.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(latest.userOnline));
+                      setTestNotifRuns(Array.isArray(latest.runs) ? latest.runs : []);
+                      testNotifPollUntilRef.current = Date.now() + 180_000;
+                      setTestNotifPollingActive(true);
+                      setTestNotifFeedback({
+                        type: 'success',
+                        text: 'Sent Guided Test invite to Tori\u2019s phone. Watching live responses...',
+                      });
+                    } catch (err: any) {
+                      setTestNotifFeedback({
+                        type: 'error',
+                        text: err?.message || 'Failed to start guided phone test.',
+                      });
+                    } finally {
+                      setTestNotifGuidedStarting(false);
+                    }
+                  }}
+                  className="shrink-0 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  {testNotifGuidedStarting ? 'Starting Guided Test...' : 'Run Guided Phone Test'}
+                </button>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
                   <input
@@ -5475,6 +5521,7 @@ export default function SettingsView() {
                   <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
                     {testNotifRuns.map((run) => {
                       const labelMap: Record<string, string> = {
+                        test_notification_invite: 'Guided Test Invite',
                         new_booking: 'New Booking',
                         customer_arrival: 'Client Arrival',
                         booking_end_warning: 'End of Booking Time',
@@ -5493,15 +5540,45 @@ export default function SettingsView() {
                       let statusTextClass = 'text-slate-600';
                       let tsText = formatTs(run.createdAt);
 
-                      if (run.status === 'acknowledged_on_phone') {
+                      if (run.status === 'declined_by_user') {
+                        dotClass = 'bg-rose-500';
+                        statusText = 'Declined by User (Not Now)';
+                        statusTextClass = 'text-rose-700 font-bold';
+                        tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
+                      } else if (run.status === 'cancelled_by_decline') {
+                        dotClass = 'bg-slate-300';
+                        statusText = 'Skipped (Declined)';
+                        statusTextClass = 'text-slate-500 font-medium';
+                        tsText = formatTs(run.createdAt);
+                      } else if (run.status === 'queued') {
+                        dotClass = 'bg-slate-300';
+                        statusText = 'Queued (Next Step)';
+                        statusTextClass = 'text-slate-500 font-medium';
+                        tsText = formatTs(run.createdAt);
+                      } else if (run.ackMode === 'popup_and_audio') {
+                        dotClass = 'bg-emerald-500 ring-2 ring-emerald-200';
+                        statusText = 'Confirmed: Pop-up & Audio Alarm';
+                        statusTextClass = 'text-emerald-700 font-bold';
+                        tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
+                      } else if (run.ackMode === 'popup_only') {
+                        dotClass = 'bg-amber-500 ring-2 ring-amber-200';
+                        statusText = 'Confirmed: Pop-up Only (No Audio)';
+                        statusTextClass = 'text-amber-700 font-bold';
+                        tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
+                      } else if (run.ackMode === 'accepted') {
+                        dotClass = 'bg-emerald-500';
+                        statusText = 'Accepted — Test Running';
+                        statusTextClass = 'text-emerald-700 font-semibold';
+                        tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
+                      } else if (run.status === 'acknowledged_on_phone') {
                         dotClass = 'bg-emerald-500 ring-2 ring-emerald-200 animate-pulse';
                         statusText = 'Triggered & Acknowledged on Phone';
                         statusTextClass = 'text-emerald-700 font-bold';
                         tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
                       } else if (run.status === 'delivered_to_phone') {
-                        dotClass = 'bg-green-500';
-                        statusText = 'Triggered on User Phone (SSE Delivered)';
-                        statusTextClass = 'text-green-700 font-semibold';
+                        dotClass = 'bg-blue-500 animate-pulse';
+                        statusText = 'Delivered to Phone (Awaiting Tap)';
+                        statusTextClass = 'text-blue-700 font-semibold';
                         tsText = formatTs(run.deliveredAt || run.createdAt);
                       } else if (run.status === 'suppressed') {
                         dotClass = 'bg-amber-500';
@@ -5521,12 +5598,17 @@ export default function SettingsView() {
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-semibold text-slate-800">{eventLabel}</span>
+                                {run.stepIndex != null && run.stepTotal != null && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-bold">
+                                    {run.stepIndex === 0 ? 'Invite' : `Step ${run.stepIndex}/${run.stepTotal}`}
+                                  </span>
+                                )}
                                 {run.simulateInBooking && (
                                   <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold">
                                     Simulated In-Booking
                                   </span>
                                 )}
-                                {run.bypassQuietRules && (
+                                {run.bypassQuietRules && !run.sequenceId && (
                                   <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-semibold">
                                     Force Ring
                                   </span>

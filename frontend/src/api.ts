@@ -5621,13 +5621,23 @@ export type TestNotificationTriggerType =
   | 'customer_arrival'
   | 'booking_end_warning'
   | 'arrival_message'
-  | 'appointment_assistant_alert';
+  | 'appointment_assistant_alert'
+  | 'test_notification_invite';
 
 export type TestNotificationRunStatus =
+  | 'queued'
   | 'sent'
   | 'suppressed'
   | 'delivered_to_phone'
-  | 'acknowledged_on_phone';
+  | 'acknowledged_on_phone'
+  | 'declined_by_user'
+  | 'cancelled_by_decline';
+
+export type TestNotificationAckMode =
+  | 'popup_only'
+  | 'popup_and_audio'
+  | 'accepted'
+  | 'declined';
 
 export interface UserNotificationTestRunItem {
   id: string;
@@ -5638,6 +5648,10 @@ export interface UserNotificationTestRunItem {
   bypassQuietRules: boolean;
   status: TestNotificationRunStatus | string;
   suppressionReason: string | null;
+  ackMode: TestNotificationAckMode | null;
+  sequenceId: string | null;
+  stepIndex: number | null;
+  stepTotal: number | null;
   createdAt: string | null;
   deliveredAt: string | null;
   acknowledgedAt: string | null;
@@ -5656,10 +5670,28 @@ export interface TriggerTestNotificationsResponse {
   runs: UserNotificationTestRunItem[];
 }
 
+export interface StartGuidedNotificationTestResponse {
+  ok: boolean;
+  sequenceId: string;
+  activeUserConnections: number;
+  userOnline: boolean;
+  runs: UserNotificationTestRunItem[];
+}
+
 export interface TestNotificationsStatusResponse {
   activeUserConnections: number;
   userOnline: boolean;
   runs: UserNotificationTestRunItem[];
+}
+
+export interface PendingUserTestNotificationsResponse {
+  runs: UserNotificationTestRunItem[];
+}
+
+export interface AcknowledgeUserTestNotificationResponse {
+  ok: boolean;
+  run: UserNotificationTestRunItem;
+  nextStep: UserNotificationTestRunItem | null;
 }
 
 export async function triggerAdminTestNotifications(
@@ -5678,6 +5710,18 @@ export async function triggerAdminTestNotifications(
   return response.json();
 }
 
+export async function startAdminGuidedNotificationTest(): Promise<StartGuidedNotificationTestResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/test-notifications/guided/start`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to start guided phone test: ${response.statusText}`));
+  }
+  return response.json();
+}
+
 export async function getAdminTestNotificationsStatus(): Promise<TestNotificationsStatusResponse> {
   const response = await apiFetch(`${API_BASE}/api/admin/test-notifications/status`, {
     method: 'GET',
@@ -5686,6 +5730,39 @@ export async function getAdminTestNotificationsStatus(): Promise<TestNotificatio
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(payload, `Failed to load test notification status: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function getPendingUserTestNotifications(): Promise<PendingUserTestNotificationsResponse> {
+  const response = await apiFetch(`${API_BASE}/api/user/test-notifications/pending`, {
+    method: 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load pending test notifications: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function acknowledgeUserTestNotification(
+  testId: string,
+  ackMode?: TestNotificationAckMode
+): Promise<AcknowledgeUserTestNotificationResponse> {
+  const response = await apiFetch(
+    `${API_BASE}/api/user/test-notification-receipt/${encodeURIComponent(testId)}/ack`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ackMode ? { ackMode } : {}),
+    }
+  );
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to acknowledge test notification: ${response.statusText}`));
   }
   return response.json();
 }

@@ -784,6 +784,10 @@ class TriggerTestNotificationsInput(BaseModel):
         return self
 
 
+class TestNotificationAckInput(BaseModel):
+    ackMode: Optional[Literal["popup_only", "popup_and_audio", "accepted", "declined"]] = None
+
+
 class LocantoMessagePayload(BaseModel):
     event: str
     sender: str
@@ -906,6 +910,7 @@ __all__ = [
     "VoiceTriggerSettingsInput",
     "ALLOWED_TEST_NOTIFICATION_TRIGGERS",
     "TriggerTestNotificationsInput",
+    "TestNotificationAckInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",

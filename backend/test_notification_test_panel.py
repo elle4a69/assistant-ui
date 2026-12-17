@@ -332,3 +332,179 @@ def test_user_role_blocked_from_admin_test_notification_endpoints(isolated_env):
 
     status_resp = user.get("/api/admin/test-notifications/status")
     assert status_resp.status_code == 403
+
+    guided_resp = user.post("/api/admin/test-notifications/guided/start")
+    assert guided_resp.status_code == 403
+
+
+def test_guided_phone_test_start_and_full_auto_advance_sequence(isolated_env):
+    TestingSession, tmp_path = isolated_env
+    _write_off_hours_availability(tmp_path)
+    admin = _login_client("admin", "super-secret-admin")
+    user = _login_client("tori", "tori-password-123")
+
+    start_resp = admin.post("/api/admin/test-notifications/guided/start")
+    assert start_resp.status_code == 200, start_resp.text
+    start_body = start_resp.json()
+    assert start_body["ok"] is True
+    sequence_id = start_body["sequenceId"]
+    assert sequence_id
+    runs = start_body["runs"]
+    assert len(runs) == 4
+    assert [r["eventType"] for r in runs] == [
+        "test_notification_invite",
+        "new_booking",
+        "customer_arrival",
+        "booking_end_warning",
+    ]
+    assert [r["stepIndex"] for r in runs] == [0, 1, 2, 3]
+    assert all(r["stepTotal"] == 3 for r in runs)
+    assert all(r["sequenceId"] == sequence_id for r in runs)
+    assert runs[0]["status"] == "sent"
+    assert isinstance(runs[0]["userAppEventId"], int)
+    assert [r["status"] for r in runs[1:]] == ["queued", "queued", "queued"]
+
+    # User polls pending endpoint -> receives Step 0 invite and marks it delivered_to_phone
+    pending_resp = user.get("/api/user/test-notifications/pending")
+    assert pending_resp.status_code == 200, pending_resp.text
+    pending_runs = pending_resp.json()["runs"]
+    assert len(pending_runs) == 1
+    assert pending_runs[0]["id"] == runs[0]["id"]
+    assert pending_runs[0]["eventType"] == "test_notification_invite"
+    assert pending_runs[0]["status"] == "delivered_to_phone"
+    assert pending_runs[0]["deliveredAt"] is not None
+
+    # Step 0 accepted -> auto-activates Step 1 (new_booking)
+    ack0 = user.post(
+        f"/api/user/test-notification-receipt/{runs[0]['id']}/ack",
+        json={"ackMode": "accepted"},
+    )
+    assert ack0.status_code == 200, ack0.text
+    ack0_body = ack0.json()
+    assert ack0_body["ok"] is True
+    assert ack0_body["run"]["status"] == "acknowledged_on_phone"
+    assert ack0_body["run"]["ackMode"] == "accepted"
+    assert ack0_body["nextStep"] is not None
+    assert ack0_body["nextStep"]["id"] == runs[1]["id"]
+    assert ack0_body["nextStep"]["eventType"] == "new_booking"
+    assert ack0_body["nextStep"]["status"] == "sent"
+    assert isinstance(ack0_body["nextStep"]["userAppEventId"], int)
+
+    # Step 1 confirmed popup_and_audio -> auto-activates Step 2 (customer_arrival)
+    ack1 = user.post(
+        f"/api/user/test-notification-receipt/{runs[1]['id']}/ack",
+        json={"ackMode": "popup_and_audio"},
+    )
+    assert ack1.status_code == 200, ack1.text
+    ack1_body = ack1.json()
+    assert ack1_body["run"]["ackMode"] == "popup_and_audio"
+    assert ack1_body["run"]["status"] == "acknowledged_on_phone"
+    assert ack1_body["nextStep"] is not None
+    assert ack1_body["nextStep"]["id"] == runs[2]["id"]
+    assert ack1_body["nextStep"]["eventType"] == "customer_arrival"
+    assert ack1_body["nextStep"]["status"] == "sent"
+
+    # Step 2 confirmed popup_only -> auto-activates Step 3 (booking_end_warning)
+    ack2 = user.post(
+        f"/api/user/test-notification-receipt/{runs[2]['id']}/ack",
+        json={"ackMode": "popup_only"},
+    )
+    assert ack2.status_code == 200, ack2.text
+    ack2_body = ack2.json()
+    assert ack2_body["run"]["ackMode"] == "popup_only"
+    assert ack2_body["run"]["status"] == "acknowledged_on_phone"
+    assert ack2_body["nextStep"] is not None
+    assert ack2_body["nextStep"]["id"] == runs[3]["id"]
+    assert ack2_body["nextStep"]["eventType"] == "booking_end_warning"
+    assert ack2_body["nextStep"]["status"] == "sent"
+
+    # Step 3 confirmed popup_and_audio -> sequence completes (nextStep is None)
+    ack3 = user.post(
+        f"/api/user/test-notification-receipt/{runs[3]['id']}/ack",
+        json={"ackMode": "popup_and_audio"},
+    )
+    assert ack3.status_code == 200, ack3.text
+    ack3_body = ack3.json()
+    assert ack3_body["run"]["ackMode"] == "popup_and_audio"
+    assert ack3_body["run"]["status"] == "acknowledged_on_phone"
+    assert ack3_body["nextStep"] is None
+
+    # No pending test notifications remain
+    pending_after = user.get("/api/user/test-notifications/pending")
+    assert pending_after.status_code == 200
+    assert pending_after.json()["runs"] == []
+
+    # Admin status reflects exact ackMode results for all 4 steps
+    status_resp = admin.get("/api/admin/test-notifications/status")
+    assert status_resp.status_code == 200
+    by_id = {r["id"]: r for r in status_resp.json()["runs"]}
+    assert by_id[runs[0]["id"]]["ackMode"] == "accepted"
+    assert by_id[runs[1]["id"]]["ackMode"] == "popup_and_audio"
+    assert by_id[runs[2]["id"]]["ackMode"] == "popup_only"
+    assert by_id[runs[3]["id"]]["ackMode"] == "popup_and_audio"
+
+
+def test_guided_phone_test_decline_cancels_remaining_steps_without_firing(isolated_env):
+    TestingSession, tmp_path = isolated_env
+    _write_off_hours_availability(tmp_path)
+    admin = _login_client("admin", "super-secret-admin")
+    user = _login_client("tori", "tori-password-123")
+
+    start_resp = admin.post("/api/admin/test-notifications/guided/start")
+    assert start_resp.status_code == 200
+    runs = start_resp.json()["runs"]
+
+    decline_resp = user.post(
+        f"/api/user/test-notification-receipt/{runs[0]['id']}/ack",
+        json={"ackMode": "declined"},
+    )
+    assert decline_resp.status_code == 200, decline_resp.text
+    decline_body = decline_resp.json()
+    assert decline_body["ok"] is True
+    assert decline_body["run"]["status"] == "declined_by_user"
+    assert decline_body["run"]["ackMode"] == "declined"
+    assert decline_body["nextStep"] is None
+
+    with TestingSession() as db:
+        remaining = (
+            db.query(UserNotificationTestRun)
+            .filter(
+                UserNotificationTestRun.sequence_id == runs[0]["sequenceId"],
+                UserNotificationTestRun.step_index > 0,
+            )
+            .all()
+        )
+        assert len(remaining) == 3
+        assert all(r.status == "cancelled_by_decline" for r in remaining)
+        assert all(r.user_app_event_id is None for r in remaining)
+        fired_steps = (
+            db.query(UserAppEvent)
+            .filter(UserAppEvent.event_type.in_(("new_booking", "customer_arrival", "booking_end_warning")))
+            .all()
+        )
+        assert fired_steps == []
+
+
+def test_native_empty_json_ack_remains_backward_compatible(isolated_env):
+    TestingSession, tmp_path = isolated_env
+    _write_off_hours_availability(tmp_path)
+    admin = _login_client("admin", "super-secret-admin")
+    user = _login_client("tori", "tori-password-123")
+
+    trigger_resp = admin.post(
+        "/api/admin/test-notifications/trigger",
+        json={"triggers": ["new_booking"], "simulateInBooking": False, "bypassQuietRules": True},
+    )
+    assert trigger_resp.status_code == 200
+    run = trigger_resp.json()["runs"][0]
+
+    ack_resp = user.post(
+        f"/api/user/test-notification-receipt/{run['id']}/ack",
+        json={},
+    )
+    assert ack_resp.status_code == 200, ack_resp.text
+    body = ack_resp.json()
+    assert body["ok"] is True
+    assert body["run"]["status"] == "acknowledged_on_phone"
+    assert body["run"]["ackMode"] is None
+    assert body["nextStep"] is None

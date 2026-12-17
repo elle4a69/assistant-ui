@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import List, Optional
 import uuid
@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 try:
     from backend.core.database import get_db
     from backend.models.domain import ArrivalSession, UserNotificationTestRun
-    from backend.schemas.domain import TriggerTestNotificationsInput, VoiceTriggerSettingsInput
+    from backend.schemas.domain import (
+        TestNotificationAckInput,
+        TriggerTestNotificationsInput,
+        VoiceTriggerSettingsInput,
+    )
     from backend.services.arrival_service import send_arrival_clear_notifications
     from backend.services.user_service import (
         build_user_app_config_response,
@@ -33,7 +37,11 @@ try:
 except ImportError:
     from core.database import get_db
     from models.domain import ArrivalSession, UserNotificationTestRun
-    from schemas.domain import TriggerTestNotificationsInput, VoiceTriggerSettingsInput
+    from schemas.domain import (
+        TestNotificationAckInput,
+        TriggerTestNotificationsInput,
+        VoiceTriggerSettingsInput,
+    )
     from services.arrival_service import send_arrival_clear_notifications
     from services.user_service import (
         build_user_app_config_response,
@@ -254,12 +262,48 @@ def silence_user_phone_alarm(
     }
 
 
+GUIDED_TEST_SEQUENCE_STEPS = (
+    (1, "new_booking"),
+    (2, "customer_arrival"),
+    (3, "booking_end_warning"),
+)
+
+
 def _build_test_notification_payload(
     event_type: str,
     test_id: str,
     new_booking_chime_count: int,
+    *,
+    sequence_id: Optional[str] = None,
+    step_index: Optional[int] = None,
+    step_total: Optional[int] = None,
 ) -> dict:
     ack_endpoint = f"/api/user/test-notification-receipt/{test_id}/ack"
+    guided_meta: dict = {}
+    if sequence_id is not None:
+        guided_meta["sequenceId"] = sequence_id
+    if step_index is not None:
+        guided_meta["stepIndex"] = int(step_index)
+    if step_total is not None:
+        guided_meta["stepTotal"] = int(step_total)
+
+    if event_type == "test_notification_invite":
+        return {
+            "category": "appointment_assistant",
+            "behavior": "burst",
+            "burstCount": 1,
+            "forceMaxAlarmVolume": True,
+            "title": "Quick Notification Test",
+            "bodyLines": [
+                "Can we conduct a quick notification test?",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "allowAck": True,
+            "deepLinkPath": "/bookings",
+            "isTest": True,
+            "testId": test_id,
+            **guided_meta,
+        }
     if event_type == "new_booking":
         return {
             "category": "new_booking",
@@ -276,6 +320,7 @@ def _build_test_notification_payload(
             "deepLinkPath": "/bookings",
             "isTest": True,
             "testId": test_id,
+            **guided_meta,
         }
     if event_type == "customer_arrival":
         return {
@@ -294,6 +339,7 @@ def _build_test_notification_payload(
             "deepLinkPath": "/arrivals",
             "isTest": True,
             "testId": test_id,
+            **guided_meta,
         }
     if event_type == "booking_end_warning":
         return {
@@ -312,6 +358,7 @@ def _build_test_notification_payload(
             "deepLinkPath": "/arrivals",
             "isTest": True,
             "testId": test_id,
+            **guided_meta,
         }
     if event_type == "arrival_message":
         return {
@@ -329,6 +376,7 @@ def _build_test_notification_payload(
             "deepLinkPath": "/arrivals",
             "isTest": True,
             "testId": test_id,
+            **guided_meta,
         }
     if event_type == "appointment_assistant_alert":
         return {
@@ -346,6 +394,7 @@ def _build_test_notification_payload(
             "deepLinkPath": "/assistant",
             "isTest": True,
             "testId": test_id,
+            **guided_meta,
         }
     raise HTTPException(status_code=400, detail=f"Unsupported test notification trigger: {event_type}")
 
@@ -441,6 +490,108 @@ def trigger_admin_test_notifications(
     }
 
 
+@router.post("/api/admin/test-notifications/guided/start")
+def start_admin_guided_notification_test(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Admin-only 1-click guided phone notification test sequence (Invite -> New Booking -> Arrival -> End Warning)."""
+    _require_admin_role(request)
+    cfg = load_user_app_config()
+    chime_count = int(cfg.get("newBookingChimeCount", 2))
+    sequence_id = str(uuid.uuid4())
+    step_total = len(GUIDED_TEST_SEQUENCE_STEPS)
+    now_utc = datetime.utcnow()
+
+    invite_id = str(uuid.uuid4())
+    invite_alert_id = f"test-notif:{invite_id}"
+    invite_run = UserNotificationTestRun(
+        id=invite_id,
+        event_type="test_notification_invite",
+        alert_id=invite_alert_id,
+        user_app_event_id=None,
+        simulate_in_booking=False,
+        bypass_quiet_rules=True,
+        status="sent",
+        suppression_reason=None,
+        ack_mode=None,
+        sequence_id=sequence_id,
+        step_index=0,
+        step_total=step_total,
+        created_at=now_utc,
+    )
+
+    queued_runs: List[UserNotificationTestRun] = []
+    for step_idx, event_type in GUIDED_TEST_SEQUENCE_STEPS:
+        step_id = str(uuid.uuid4())
+        queued_runs.append(
+            UserNotificationTestRun(
+                id=step_id,
+                event_type=event_type,
+                alert_id=f"test-notif:{step_id}",
+                user_app_event_id=None,
+                simulate_in_booking=False,
+                bypass_quiet_rules=True,
+                status="queued",
+                suppression_reason=None,
+                ack_mode=None,
+                sequence_id=sequence_id,
+                step_index=step_idx,
+                step_total=step_total,
+                created_at=now_utc,
+            )
+        )
+
+    all_runs = [invite_run, *queued_runs]
+    db.add_all(all_runs)
+    db.commit()
+
+    envelope = _build_test_notification_payload(
+        "test_notification_invite",
+        invite_id,
+        chime_count,
+        sequence_id=sequence_id,
+        step_index=0,
+        step_total=step_total,
+    )
+    event_id = publish_user_event(
+        event_type="test_notification_invite",
+        payload=envelope,
+        alert_id=invite_alert_id,
+        bypass_quiet_rules=True,
+    )
+    if event_id is None:
+        db.query(UserNotificationTestRun).filter(
+            UserNotificationTestRun.sequence_id == sequence_id
+        ).delete()
+        db.commit()
+        logger.error("Failed to publish guided test invite SSE event (sequence_id=%s)", sequence_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to publish guided notification test invite event.",
+        )
+
+    db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == invite_id).update(
+        {"user_app_event_id": int(event_id)}
+    )
+    db.commit()
+
+    refreshed_runs = (
+        db.query(UserNotificationTestRun)
+        .filter(UserNotificationTestRun.sequence_id == sequence_id)
+        .order_by(UserNotificationTestRun.step_index.asc())
+        .all()
+    )
+    active_conns = get_user_connection_count()
+    return {
+        "ok": True,
+        "sequenceId": sequence_id,
+        "activeUserConnections": active_conns,
+        "userOnline": active_conns > 0,
+        "runs": [serialize_notification_test_run(r) for r in refreshed_runs],
+    }
+
+
 @router.get("/api/admin/test-notifications/status")
 def get_admin_test_notifications_status(
     request: Request,
@@ -450,7 +601,7 @@ def get_admin_test_notifications_status(
     _require_admin_role(request)
     rows = (
         db.query(UserNotificationTestRun)
-        .order_by(UserNotificationTestRun.created_at.desc())
+        .order_by(UserNotificationTestRun.created_at.desc(), UserNotificationTestRun.step_index.asc())
         .limit(20)
         .all()
     )
@@ -462,23 +613,63 @@ def get_admin_test_notifications_status(
     }
 
 
+@router.get("/api/user/test-notifications/pending")
+@router.get("/api/employee/test-notifications/pending")
+def get_pending_user_test_notifications(
+    db: Session = Depends(get_db),
+):
+    """Return unacknowledged test notifications created in the last 10 minutes for the User App modal."""
+    now_utc = datetime.utcnow()
+    cutoff = now_utc - timedelta(minutes=10)
+    rows = (
+        db.query(UserNotificationTestRun)
+        .filter(
+            UserNotificationTestRun.created_at >= cutoff,
+            UserNotificationTestRun.status.in_(("sent", "delivered_to_phone")),
+        )
+        .order_by(UserNotificationTestRun.step_index.asc(), UserNotificationTestRun.created_at.asc())
+        .all()
+    )
+    updated = False
+    for row in rows:
+        if row.status == "sent":
+            row.status = "delivered_to_phone"
+            if row.delivered_at is None:
+                row.delivered_at = now_utc
+            updated = True
+    if updated:
+        db.commit()
+        for row in rows:
+            db.refresh(row)
+
+    return {
+        "runs": [serialize_notification_test_run(r) for r in rows],
+    }
+
+
 @router.post("/api/user/test-notification-receipt/{test_id}/ack")
 @router.post("/api/employee/test-notification-receipt/{test_id}/ack")
 def acknowledge_user_test_notification(
     test_id: str,
+    payload: Optional[TestNotificationAckInput] = Body(default=None),
     db: Session = Depends(get_db),
 ):
-    """Phone receipt endpoint hit by Android AlarmEngine.dispatchAckPost() when User acknowledges a test alert."""
+    """Phone receipt endpoint hit by User App modal or Android AlarmEngine.dispatchAckPost()."""
     run = db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).first()
     if run is None:
         raise HTTPException(status_code=404, detail="Notification test run not found.")
 
+    ack_mode = payload.ackMode if payload is not None else None
+    effective_ack_mode = ack_mode if ack_mode is not None else run.ack_mode
+
     now_utc = datetime.utcnow()
+    if ack_mode is not None:
+        run.ack_mode = ack_mode
     if run.acknowledged_at is None:
         run.acknowledged_at = now_utc
     if run.delivered_at is None:
         run.delivered_at = run.acknowledged_at
-    run.status = "acknowledged_on_phone"
+    run.status = "declined_by_user" if effective_ack_mode == "declined" else "acknowledged_on_phone"
     db.commit()
     db.refresh(run)
 
@@ -494,9 +685,75 @@ def acknowledge_user_test_notification(
         },
     )
 
+    next_step_serialized = None
+    if run.sequence_id and run.step_index is not None:
+        if effective_ack_mode == "declined":
+            db.query(UserNotificationTestRun).filter(
+                UserNotificationTestRun.sequence_id == run.sequence_id,
+                UserNotificationTestRun.status == "queued",
+            ).update({"status": "cancelled_by_decline"}, synchronize_session=False)
+            db.commit()
+        else:
+            next_step = (
+                db.query(UserNotificationTestRun)
+                .filter(
+                    UserNotificationTestRun.sequence_id == run.sequence_id,
+                    UserNotificationTestRun.step_index == int(run.step_index) + 1,
+                    UserNotificationTestRun.status == "queued",
+                )
+                .first()
+            )
+            if next_step is not None:
+                cfg = load_user_app_config()
+                chime_count = int(cfg.get("newBookingChimeCount", 2))
+                step_now = datetime.utcnow()
+                next_step.status = "sent"
+                next_step.created_at = step_now
+                db.commit()
+
+                next_envelope = _build_test_notification_payload(
+                    next_step.event_type,
+                    next_step.id,
+                    chime_count,
+                    sequence_id=next_step.sequence_id,
+                    step_index=next_step.step_index,
+                    step_total=next_step.step_total,
+                )
+                next_event_id = publish_user_event(
+                    event_type=next_step.event_type,
+                    payload=next_envelope,
+                    alert_id=next_step.alert_id,
+                    bypass_quiet_rules=True,
+                )
+                if next_event_id is None:
+                    next_step.status = "queued"
+                    db.commit()
+                    logger.error(
+                        "Failed to publish guided test next step SSE event (sequence_id=%s, step_index=%s)",
+                        next_step.sequence_id,
+                        next_step.step_index,
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Failed to publish guided test step '{next_step.event_type}'.",
+                    )
+
+                db.query(UserNotificationTestRun).filter(
+                    UserNotificationTestRun.id == next_step.id
+                ).update({"user_app_event_id": int(next_event_id)})
+                db.commit()
+                db.expire(next_step)
+                refreshed_next = (
+                    db.query(UserNotificationTestRun)
+                    .filter(UserNotificationTestRun.id == next_step.id)
+                    .first()
+                )
+                next_step_serialized = serialize_notification_test_run(refreshed_next or next_step)
+
     return {
         "ok": True,
         "run": serialize_notification_test_run(run),
+        "nextStep": next_step_serialized,
     }
 
 
@@ -510,6 +767,8 @@ __all__ = [
     "trigger_user_phone_alarm",
     "silence_user_phone_alarm",
     "trigger_admin_test_notifications",
+    "start_admin_guided_notification_test",
     "get_admin_test_notifications_status",
+    "get_pending_user_test_notifications",
     "acknowledge_user_test_notification",
 ]

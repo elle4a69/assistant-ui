@@ -2696,6 +2696,19 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/test-notifications/guided/start",
+    "name": "start_admin_guided_notification_test",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "start_admin_guided_notification_test",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/admin/test-notifications/status",
     "name": "get_admin_test_notifications_status",
     "route_type": "APIRoute",
@@ -2703,6 +2716,32 @@
       "GET"
     ],
     "endpoint": "get_admin_test_notifications_status",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/employee/test-notifications/pending",
+    "name": "get_pending_user_test_notifications",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_pending_user_test_notifications",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/test-notifications/pending",
+    "name": "get_pending_user_test_notifications",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_pending_user_test_notifications",
     "dependencies": [
       "get_db"
     ],

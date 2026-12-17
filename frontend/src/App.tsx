@@ -16,11 +16,13 @@ import {
   acknowledgeAppointmentAssistantAlerts,
   acknowledgeArrivalSession,
   acknowledgeBookingEndWarning,
+  acknowledgeUserTestNotification,
   DEFAULT_VOICE_TRIGGER_MESSAGE_1,
   DEFAULT_VOICE_TRIGGER_MESSAGE_2,
   DEFAULT_VOICE_TRIGGER_PHRASE,
   getAdminAuthStatus,
   getAppointmentAssistantThread,
+  getPendingUserTestNotifications,
   getUserAppSettings,
   getVoiceTriggerSettings,
   listArrivalSessions,
@@ -37,7 +39,9 @@ import {
   type ArrivalSession,
   type AuthRole,
   type CalendarBooking,
+  type TestNotificationAckMode,
   type UserAppSettings,
+  type UserNotificationTestRunItem,
   type UserSessionEventType,
   type VoiceTriggerSettings,
 } from './api'
@@ -182,6 +186,10 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   const [userAlarmMessage, setUserAlarmMessage] = useState('');
   const [userAlarmModalError, setUserAlarmModalError] = useState<string | null>(null);
   const [userAdminAlarmMessage, setUserAdminAlarmMessage] = useState<string | null>(null);
+  const [pendingTestNotifications, setPendingTestNotifications] = useState<UserNotificationTestRunItem[]>([]);
+  const [acknowledgingTestNotif, setAcknowledgingTestNotif] = useState(false);
+  const [testNotifModalError, setTestNotifModalError] = useState<string | null>(null);
+  const [guidedTestCompleteVisible, setGuidedTestCompleteVisible] = useState(false);
   const [adminUserStatus, setAdminUserStatus] = useState<Pick<
     UserAppSettings,
     'userOnline' | 'activeUserConnections' | 'lastUserLoginAt' | 'lastUserLoginDevice' | 'lastUserLogoutAt' | 'userLoginHistory'
@@ -530,6 +538,21 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       }
     };
 
+    const pollPendingTestNotifications = async () => {
+      if (!isUser) return;
+      try {
+        const res = await getPendingUserTestNotifications();
+        if (!active) return;
+        const runs = Array.isArray(res.runs) ? res.runs : [];
+        setPendingTestNotifications(runs);
+        if (runs.length > 0) {
+          setGuidedTestCompleteVisible(false);
+        }
+      } catch (error) {
+        console.warn('Pending test notification check failed:', error);
+      }
+    };
+
     const pollOnce = async () => {
       try {
         if (isUser) {
@@ -539,6 +562,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
             listBookings(),
           ]);
           void pollAssistantAlerts();
+          void pollPendingTestNotifications();
           const nowMs = Date.now();
           setArrivalNowMs(nowMs);
           const dueArrivals = processArrivalSessionSnapshot(arrivalSessions, nowMs);
@@ -655,7 +679,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       }
       if (detail?.type === 'appointment_assistant_alert') {
         void pollAssistantAlerts();
+        if (isUser) void pollPendingTestNotifications();
         return;
+      }
+      if (isUser) {
+        void pollPendingTestNotifications();
       }
       void pollOnce();
     };
@@ -749,6 +777,59 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
 
   // Only the public booking widget page is strictly standalone (no portal headers/navigation)
   const isStandalone = isStandaloneBooking || isStandaloneArrival;
+
+  const handleAckUserTestNotification = async (
+    run: UserNotificationTestRunItem,
+    ackMode: TestNotificationAckMode,
+  ) => {
+    if (acknowledgingTestNotif) return;
+    setAcknowledgingTestNotif(true);
+    setTestNotifModalError(null);
+    try {
+      const res = await acknowledgeUserTestNotification(run.id, ackMode);
+      stopIncomingAlarm();
+      stopBookingEndRingtone();
+      if (res.nextStep) {
+        setPendingTestNotifications((prev) => [
+          res.nextStep!,
+          ...prev.filter((item) => item.id !== run.id && item.id !== res.nextStep!.id),
+        ]);
+        setGuidedTestCompleteVisible(false);
+      } else {
+        setPendingTestNotifications((prev) => prev.filter((item) => item.id !== run.id));
+        if (
+          run.sequenceId &&
+          ackMode !== 'declined' &&
+          run.stepIndex != null &&
+          run.stepTotal != null &&
+          run.stepIndex >= run.stepTotal
+        ) {
+          setGuidedTestCompleteVisible(true);
+        }
+      }
+    } catch (err) {
+      setTestNotifModalError(
+        err instanceof Error ? err.message : 'Failed to send test notification response.',
+      );
+    } finally {
+      setAcknowledgingTestNotif(false);
+    }
+  };
+
+  const currentPendingTestNotification =
+    isUser && !isStandalone && pendingTestNotifications.length > 0
+      ? pendingTestNotifications[0]
+      : null;
+
+  const getTestNotificationTitle = (eventType: string): string => {
+    if (eventType === 'test_notification_invite') return 'Quick Notification Test';
+    if (eventType === 'new_booking') return 'New Booking Test';
+    if (eventType === 'customer_arrival') return 'Client Arrival Test';
+    if (eventType === 'booking_end_warning') return 'End of Booking Time Test';
+    if (eventType === 'arrival_message') return 'Client Message Test';
+    if (eventType === 'appointment_assistant_alert') return 'Appointment Assistant Test';
+    return 'Notification Test';
+  };
 
   const dismissBookingAlert = () => {
     stopIncomingAlarm();
@@ -2017,6 +2098,147 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {isUser && !isStandalone && (currentPendingTestNotification || guidedTestCompleteVisible) && (
+        <div
+          data-testid="user-test-notification-modal"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="user-test-notification-title"
+        >
+          {currentPendingTestNotification ? (
+            currentPendingTestNotification.eventType === 'test_notification_invite' ? (
+              <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-indigo-400 bg-white text-center shadow-2xl">
+                <div className="bg-indigo-600 px-5 py-5 text-white">
+                  <BellRing className="mx-auto h-11 w-11 animate-bounce" />
+                  <span className="mt-2 inline-block rounded-full bg-white/20 px-3 py-0.5 text-[11px] font-black uppercase tracking-wider">
+                    Guided Phone Test
+                  </span>
+                  <h2 id="user-test-notification-title" className="mt-2 text-2xl font-black tracking-tight">
+                    Quick Notification Test
+                  </h2>
+                </div>
+                <div className="space-y-2.5 px-6 py-5 text-slate-800">
+                  <p className="text-base font-black text-slate-900">
+                    Can we conduct a quick notification test?
+                  </p>
+                  <p className="text-xs font-medium text-slate-600">
+                    This will test New Booking, Client Arrival, and End of Booking alerts one by one.
+                  </p>
+                  {testNotifModalError && (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                    >
+                      {testNotifModalError}
+                    </p>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-3 px-5 pb-5">
+                  <button
+                    type="button"
+                    data-testid="user-test-invite-decline"
+                    disabled={acknowledgingTestNotif}
+                    onClick={() => void handleAckUserTestNotification(currentPendingTestNotification, 'declined')}
+                    className="rounded-2xl border-2 border-slate-300 bg-white px-4 py-3.5 text-sm font-black text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    {acknowledgingTestNotif ? 'Saving...' : 'Not Now'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="user-test-invite-accept"
+                    disabled={acknowledgingTestNotif}
+                    onClick={() => void handleAckUserTestNotification(currentPendingTestNotification, 'accepted')}
+                    className="rounded-2xl bg-indigo-600 px-4 py-3.5 text-sm font-black text-white shadow-md hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {acknowledgingTestNotif ? 'Starting...' : 'Yes, Start Test'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-teal-400 bg-white text-center shadow-2xl">
+                <div className="bg-teal-600 px-5 py-5 text-white">
+                  <BellRing className="mx-auto h-11 w-11 animate-pulse" />
+                  <span className="mt-2 inline-block rounded-full bg-white/20 px-3 py-0.5 text-[11px] font-black uppercase tracking-wider">
+                    {currentPendingTestNotification.stepIndex != null &&
+                    currentPendingTestNotification.stepTotal != null
+                      ? `Step ${currentPendingTestNotification.stepIndex} of ${currentPendingTestNotification.stepTotal}`
+                      : 'Test Notification'}
+                  </span>
+                  <h2 id="user-test-notification-title" className="mt-2 text-2xl font-black tracking-tight">
+                    {getTestNotificationTitle(currentPendingTestNotification.eventType)}
+                  </h2>
+                </div>
+                <div className="space-y-2.5 px-6 py-5 text-slate-800">
+                  <p className="text-base font-black text-slate-900">
+                    Did you receive the pop-up and hear the audio alarm?
+                  </p>
+                  <p className="text-xs font-medium text-slate-500">
+                    Tap the option that matches what happened on your phone.
+                  </p>
+                  {testNotifModalError && (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                    >
+                      {testNotifModalError}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2.5 px-5 pb-5">
+                  <button
+                    type="button"
+                    data-testid="user-test-ack-popup-and-audio"
+                    disabled={acknowledgingTestNotif}
+                    onClick={() =>
+                      void handleAckUserTestNotification(currentPendingTestNotification, 'popup_and_audio')
+                    }
+                    className="w-full rounded-2xl bg-emerald-600 px-4 py-4 text-base font-black text-white shadow-md hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {acknowledgingTestNotif ? 'Saving...' : 'Pop-up & Audio Alarm'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="user-test-ack-popup-only"
+                    disabled={acknowledgingTestNotif}
+                    onClick={() =>
+                      void handleAckUserTestNotification(currentPendingTestNotification, 'popup_only')
+                    }
+                    className="w-full rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-3.5 text-base font-black text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
+                  >
+                    {acknowledgingTestNotif ? 'Saving...' : 'Pop-up Only'}
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-emerald-400 bg-white text-center shadow-2xl">
+              <div className="bg-emerald-600 px-5 py-5 text-white">
+                <Sparkles className="mx-auto h-11 w-11" />
+                <h2 id="user-test-notification-title" className="mt-2 text-2xl font-black tracking-tight">
+                  Notification Test Complete — Thank you!
+                </h2>
+              </div>
+              <div className="px-6 py-5 text-slate-700">
+                <p className="text-sm font-semibold">
+                  All test results have been recorded for Admin Settings.
+                </p>
+              </div>
+              <div className="px-5 pb-5">
+                <button
+                  type="button"
+                  data-testid="user-test-complete-done"
+                  onClick={() => setGuidedTestCompleteVisible(false)}
+                  className="w-full rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-black text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

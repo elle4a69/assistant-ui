@@ -216,6 +216,25 @@ def ensure_additive_schema(target_engine=None) -> None:
             if bulk_rec_cols and "position" not in bulk_rec_cols:
                 conn.exec_driver_sql('ALTER TABLE bulk_sms_recipients ADD COLUMN "position" INTEGER NOT NULL DEFAULT 0')
                 conn.commit()
+            test_notif_cols = {
+                r[1] for r in conn.exec_driver_sql("PRAGMA table_info(user_notification_test_runs)").fetchall()
+            }
+            if test_notif_cols:
+                for col_name, col_type in (
+                    ("ack_mode", "VARCHAR"),
+                    ("sequence_id", "VARCHAR"),
+                    ("step_index", "INTEGER"),
+                    ("step_total", "INTEGER"),
+                ):
+                    if col_name not in test_notif_cols:
+                        conn.exec_driver_sql(
+                            f'ALTER TABLE user_notification_test_runs ADD COLUMN "{col_name}" {col_type}'
+                        )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_user_notification_test_runs_sequence_id "
+                    "ON user_notification_test_runs (sequence_id)"
+                )
+                conn.commit()
     except Exception:
         pass
 

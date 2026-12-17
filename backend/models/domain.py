@@ -231,8 +231,12 @@ class UserNotificationTestRun(Base):
     user_app_event_id = Column(Integer, nullable=True, index=True)
     simulate_in_booking = Column(Boolean, nullable=False, default=False)
     bypass_quiet_rules = Column(Boolean, nullable=False, default=False)
-    status = Column(String, nullable=False, default="sent", index=True)  # sent | suppressed | delivered_to_phone | acknowledged_on_phone
+    status = Column(String, nullable=False, default="sent", index=True)  # queued | sent | suppressed | delivered_to_phone | acknowledged_on_phone | declined_by_user | cancelled_by_decline
     suppression_reason = Column(String, nullable=True)
+    ack_mode = Column(String, nullable=True)  # popup_only | popup_and_audio | accepted | declined | None
+    sequence_id = Column(String, nullable=True, index=True)
+    step_index = Column(Integer, nullable=True)
+    step_total = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     delivered_at = Column(DateTime, nullable=True)
     acknowledged_at = Column(DateTime, nullable=True)
