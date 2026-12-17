@@ -214,6 +214,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppDiagnosticsReporter.flushPendingReports(applicationContext)
         configStore = ConfigStore(this)
         AlarmEngine.getInstance(this).recoverStaleVolumeIfNeeded()
 

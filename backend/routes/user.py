@@ -21,17 +21,23 @@ try:
     from backend.schemas.domain import (
         TestNotificationAckInput,
         TriggerTestNotificationsInput,
+        UserAppDiagnosticReportInput,
         VoiceTriggerSettingsInput,
     )
     from backend.services.arrival_service import send_arrival_clear_notifications
     from backend.services.user_service import (
+        _summarize_user_agent,
         build_user_app_config_response,
         get_user_audio_suppression_reason,
         get_user_connection_count,
+        list_user_diagnostic_events,
         load_user_app_config,
         publish_user_event,
+        record_user_diagnostic_event,
+        record_user_session_event,
         save_voice_trigger_settings,
         serialize_notification_test_run,
+        serialize_user_diagnostic_event,
         stream_user_events,
     )
 except ImportError:
@@ -40,17 +46,23 @@ except ImportError:
     from schemas.domain import (
         TestNotificationAckInput,
         TriggerTestNotificationsInput,
+        UserAppDiagnosticReportInput,
         VoiceTriggerSettingsInput,
     )
     from services.arrival_service import send_arrival_clear_notifications
     from services.user_service import (
+        _summarize_user_agent,
         build_user_app_config_response,
         get_user_audio_suppression_reason,
         get_user_connection_count,
+        list_user_diagnostic_events,
         load_user_app_config,
         publish_user_event,
+        record_user_diagnostic_event,
+        record_user_session_event,
         save_voice_trigger_settings,
         serialize_notification_test_run,
+        serialize_user_diagnostic_event,
         stream_user_events,
     )
 
@@ -757,6 +769,85 @@ def acknowledge_user_test_notification(
     }
 
 
+_DIAGNOSTIC_TO_SESSION_EVENT = {
+    "android_crash": "crash",
+    "android_exit_reason": "app_exit",
+    "android_task_removed": "app_exit",
+    "webview_error": "js_error",
+    "webview_unhandled_rejection": "js_error",
+}
+
+
+@router.post("/api/user/app-diagnostics")
+@router.post("/api/employee/app-diagnostics")
+def report_user_app_diagnostic(
+    payload: UserAppDiagnosticReportInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Persist a phone-scrubbed User App crash, OS exit reason, or WebView error report."""
+    cfg = load_user_app_config()
+    username = str(cfg.get("userUsername") or "user").strip() or "user"
+    device = (
+        str(payload.device or "").strip()[:160]
+        or _summarize_user_agent(request.headers.get("user-agent"))
+    )
+    row = record_user_diagnostic_event(
+        db,
+        event_type=payload.eventType,
+        severity=payload.severity,
+        reason=payload.reason,
+        detail=payload.detail,
+        username=username,
+        device=device,
+        app_version=payload.appVersion,
+        os_version=payload.osVersion,
+        occurred_at=payload.occurredAt,
+    )
+    log_fn = logger.error if row.severity == "error" else logger.warning
+    log_fn(
+        "User App diagnostic recorded: type=%s severity=%s reason=%s device=%s appVersion=%s osVersion=%s",
+        row.event_type,
+        row.severity,
+        row.reason or "-",
+        row.device or "Unknown device",
+        row.app_version or "-",
+        row.os_version or "-",
+    )
+    session_event = _DIAGNOSTIC_TO_SESSION_EVENT.get(row.event_type)
+    if session_event:
+        summary_detail = row.reason or (row.detail or "")[:160]
+        try:
+            record_user_session_event(
+                session_event,
+                username,
+                device,
+                detail=summary_detail,
+            )
+        except Exception:
+            logger.exception("Failed to mirror diagnostic event into userLoginHistory")
+    return {
+        "ok": True,
+        "item": serialize_user_diagnostic_event(row),
+    }
+
+
+@router.get("/api/admin/user-diagnostics")
+def get_admin_user_diagnostics(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=250),
+    category: str = Query(default="all"),
+    db: Session = Depends(get_db),
+):
+    """Admin-only unified timeline of User App crashes, OS exit reasons, WebView errors, and logins/logouts."""
+    _require_admin_role(request)
+    items, total = list_user_diagnostic_events(db, limit=limit, category=category)
+    return {
+        "items": items,
+        "total": total,
+    }
+
+
 __all__ = [
     "router",
     "TriggerUserAlarmInput",
@@ -771,4 +862,6 @@ __all__ = [
     "get_admin_test_notifications_status",
     "get_pending_user_test_notifications",
     "acknowledge_user_test_notification",
+    "report_user_app_diagnostic",
+    "get_admin_user_diagnostics",
 ]

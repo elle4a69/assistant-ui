@@ -221,6 +221,23 @@ class UserAppEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
+class UserAppDiagnosticEvent(Base):
+    """Durable phone-scrubbed crash, OS exit reason, WebView error, and auth event log for the User App."""
+    __tablename__ = "user_app_diagnostic_events"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    event_type = Column(String, nullable=False, index=True)
+    severity = Column(String, default="info", nullable=False)
+    reason = Column(String, nullable=True)
+    detail = Column(Text, nullable=True)
+    username = Column(String, nullable=True)
+    device = Column(String, nullable=True)
+    app_version = Column(String, nullable=True)
+    os_version = Column(String, nullable=True)
+    occurred_at = Column(DateTime, nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class UserNotificationTestRun(Base):
     """Persistent ledger for Admin Settings phone notification test triggers and live delivery/ack receipts."""
     __tablename__ = "user_notification_test_runs"
@@ -588,6 +605,7 @@ __all__ = [
     "ArrivalChatMessage",
     "ArrivalCallSession",
     "UserAppEvent",
+    "UserAppDiagnosticEvent",
     "UserNotificationTestRun",
     "PushSubscription",
     "NotificationDelivery",

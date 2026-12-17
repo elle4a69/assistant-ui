@@ -2774,6 +2774,45 @@
     "response_model": null
   },
   {
+    "path": "/api/employee/app-diagnostics",
+    "name": "report_user_app_diagnostic",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "report_user_app_diagnostic",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/app-diagnostics",
+    "name": "report_user_app_diagnostic",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "report_user_app_diagnostic",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/admin/user-diagnostics",
+    "name": "get_admin_user_diagnostics",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_admin_user_diagnostics",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/appointment-assistant/messages",
     "name": "list_appointment_assistant_messages",
     "route_type": "APIRoute",

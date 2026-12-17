@@ -4204,13 +4204,57 @@ export async function saveMobileMessageConfig(config: MobileMessageConfig): Prom
   return response.json();
 }
 
-export type UserSessionEventType = 'login' | 'logout' | 'online' | 'offline';
+export type UserSessionEventType = 'login' | 'logout' | 'online' | 'offline' | 'crash' | 'app_exit' | 'js_error';
 
 export interface UserLoginHistoryItem {
   event?: UserSessionEventType;
   at: string;
   username: string;
   device: string;
+  detail?: string;
+}
+
+export type UserAppDiagnosticEventType =
+  | 'android_crash'
+  | 'android_exit_reason'
+  | 'android_task_removed'
+  | 'webview_error'
+  | 'webview_unhandled_rejection'
+  | 'login'
+  | 'logout'
+  | 'offline';
+
+export type UserAppDiagnosticSeverity = 'info' | 'warning' | 'error';
+export type UserAppDiagnosticCategory = 'all' | 'auth' | 'crashes';
+
+export interface UserAppDiagnosticItem {
+  id: string;
+  eventType: UserAppDiagnosticEventType | string;
+  severity: UserAppDiagnosticSeverity | string;
+  reason: string | null;
+  detail: string | null;
+  username: string | null;
+  device: string | null;
+  appVersion: string | null;
+  osVersion: string | null;
+  occurredAt: string | null;
+  createdAt: string | null;
+}
+
+export interface UserAppDiagnosticReportPayload {
+  eventType: UserAppDiagnosticEventType;
+  severity?: UserAppDiagnosticSeverity;
+  reason?: string;
+  detail?: string;
+  device?: string;
+  appVersion?: string;
+  osVersion?: string;
+  occurredAt?: string;
+}
+
+export interface AdminUserDiagnosticsResponse {
+  items: UserAppDiagnosticItem[];
+  total: number;
 }
 
 export interface UserAppSettings {
@@ -4353,11 +4397,17 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
     userLoginHistory: Array.isArray(raw.userLoginHistory)
       ? raw.userLoginHistory
           .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && item.at))
-          .slice(0, 50)
+          .slice(0, 250)
           .map((item) => {
             const rawEvent = typeof item.event === 'string' ? item.event.trim().toLowerCase() : 'login';
             const event: UserSessionEventType =
-              rawEvent === 'login' || rawEvent === 'logout' || rawEvent === 'online' || rawEvent === 'offline'
+              rawEvent === 'login' ||
+              rawEvent === 'logout' ||
+              rawEvent === 'online' ||
+              rawEvent === 'offline' ||
+              rawEvent === 'crash' ||
+              rawEvent === 'app_exit' ||
+              rawEvent === 'js_error'
                 ? rawEvent
                 : 'login';
             return {
@@ -4365,6 +4415,7 @@ function normalizeUserAppSettings(raw: Record<string, any>): UserAppSettings {
               at: String(item.at),
               username: String(item.username || ''),
               device: String(item.device || 'Unknown device'),
+              detail: typeof item.detail === 'string' && item.detail.trim() ? item.detail.trim() : undefined,
             };
           })
       : [],
@@ -4403,6 +4454,43 @@ export async function getUserAppSettings(): Promise<UserAppSettings> {
     throw new Error(payload?.detail || `Failed to load User App settings: ${response.statusText}`);
   }
   return normalizeUserAppSettings(await response.json());
+}
+
+export async function reportUserAppDiagnostic(
+  payload: UserAppDiagnosticReportPayload,
+): Promise<{ ok: boolean; item: UserAppDiagnosticItem }> {
+  const response = await apiFetch(`${API_BASE}/api/user/app-diagnostics`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(errorPayload?.detail || `Failed to report app diagnostic: ${response.statusText}`);
+  }
+  return response.json();
+}
+
+export async function getAdminUserDiagnostics(
+  limit = 100,
+  category: UserAppDiagnosticCategory = 'all',
+): Promise<AdminUserDiagnosticsResponse> {
+  const params = new URLSearchParams({
+    limit: String(Math.max(1, Math.min(250, Math.floor(limit)))),
+    category,
+  });
+  const response = await apiFetch(`${API_BASE}/api/admin/user-diagnostics?${params.toString()}`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(errorPayload?.detail || `Failed to load user diagnostics: ${response.statusText}`);
+  }
+  const raw = await response.json();
+  return {
+    items: Array.isArray(raw?.items) ? raw.items : [],
+    total: Number(raw?.total ?? 0),
+  };
 }
 
 export async function saveUserAppSettings(

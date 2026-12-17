@@ -788,6 +788,26 @@ class TestNotificationAckInput(BaseModel):
     ackMode: Optional[Literal["popup_only", "popup_and_audio", "accepted", "declined"]] = None
 
 
+class UserAppDiagnosticReportInput(BaseModel):
+    eventType: Literal[
+        "android_crash",
+        "android_exit_reason",
+        "android_task_removed",
+        "webview_error",
+        "webview_unhandled_rejection",
+        "login",
+        "logout",
+        "offline",
+    ]
+    severity: Literal["info", "warning", "error"] = "error"
+    reason: Optional[str] = Field(default=None, max_length=240)
+    detail: Optional[str] = Field(default=None, max_length=8000)
+    device: Optional[str] = Field(default=None, max_length=160)
+    appVersion: Optional[str] = Field(default=None, max_length=80)
+    osVersion: Optional[str] = Field(default=None, max_length=80)
+    occurredAt: Optional[str] = Field(default=None, max_length=100)
+
+
 class LocantoMessagePayload(BaseModel):
     event: str
     sender: str
@@ -911,6 +931,7 @@ __all__ = [
     "ALLOWED_TEST_NOTIFICATION_TRIGGERS",
     "TriggerTestNotificationsInput",
     "TestNotificationAckInput",
+    "UserAppDiagnosticReportInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",

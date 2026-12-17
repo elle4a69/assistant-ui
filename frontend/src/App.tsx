@@ -32,6 +32,7 @@ import {
   logoutAdmin,
   parseBookingSummaryParts,
   redactPhoneText,
+  reportUserAppDiagnostic,
   saveVoiceTriggerSettings,
   silenceUserPhoneAlarm,
   triggerUserPhoneAlarm,
@@ -327,7 +328,104 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     });
   };
 
+  useEffect(() => {
+    if (!isUser) return;
+    const recentTimestamps: number[] = [];
+    const MAX_REPORTS_PER_MINUTE = 5;
+    const WINDOW_MS = 60_000;
+
+    const canSendReport = (): boolean => {
+      const now = Date.now();
+      while (recentTimestamps.length > 0 && now - recentTimestamps[0] > WINDOW_MS) {
+        recentTimestamps.shift();
+      }
+      if (recentTimestamps.length >= MAX_REPORTS_PER_MINUTE) {
+        return false;
+      }
+      recentTimestamps.push(now);
+      return true;
+    };
+
+    const handleWindowError = (event: ErrorEvent) => {
+      if (!canSendReport()) return;
+      const errObj = event.error instanceof Error ? event.error : null;
+      const message = String(event.message || errObj?.message || 'Unhandled WebView script error').trim();
+      const location = event.filename
+        ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}`
+        : '';
+      const detailParts = [
+        message,
+        location ? `at ${location}` : '',
+        errObj?.stack ? String(errObj.stack) : '',
+      ].filter(Boolean);
+      void reportUserAppDiagnostic({
+        eventType: 'webview_error',
+        severity: 'error',
+        reason: message.slice(0, 200) || 'unhandled_js_error',
+        detail: detailParts.join('\n').slice(0, 4000),
+        occurredAt: new Date().toISOString(),
+      }).catch((reportErr) => {
+        console.warn('Failed to submit webview_error diagnostic:', reportErr);
+      });
+    };
+
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      if (!canSendReport()) return;
+      const rawReason = event.reason;
+      const reasonText =
+        rawReason instanceof Error
+          ? rawReason.message || rawReason.name || 'Unhandled promise rejection'
+          : typeof rawReason === 'string'
+            ? rawReason
+            : (() => {
+                try {
+                  return JSON.stringify(rawReason);
+                } catch {
+                  return String(rawReason || 'Unhandled promise rejection');
+                }
+              })();
+      const detailText =
+        rawReason instanceof Error && rawReason.stack
+          ? `${reasonText}\n${rawReason.stack}`
+          : reasonText;
+      void reportUserAppDiagnostic({
+        eventType: 'webview_unhandled_rejection',
+        severity: 'error',
+        reason: String(reasonText || 'unhandled_promise_rejection').slice(0, 200),
+        detail: String(detailText || reasonText).slice(0, 4000),
+        occurredAt: new Date().toISOString(),
+      }).catch((reportErr) => {
+        console.warn('Failed to submit webview_unhandled_rejection diagnostic:', reportErr);
+      });
+    };
+
+    window.addEventListener('error', handleWindowError);
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', handleWindowError);
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
+  }, [isUser]);
+
   const sessionEventPill = (eventType?: UserSessionEventType) => {
+    if (eventType === 'crash') {
+      return {
+        label: 'App Crash',
+        cls: 'bg-red-500/25 text-red-200 border-red-500/50',
+      };
+    }
+    if (eventType === 'app_exit') {
+      return {
+        label: 'App Exit',
+        cls: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+      };
+    }
+    if (eventType === 'js_error') {
+      return {
+        label: 'JS Error',
+        cls: 'bg-rose-500/25 text-rose-200 border-rose-500/50',
+      };
+    }
     if (eventType === 'logout') {
       return {
         label: 'Logged Out',
@@ -1388,6 +1486,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                                   <span className="font-mono text-slate-300 truncate">{entry.username || 'user'}</span>
                                   <span className="truncate">{entry.device || 'Unknown device'}</span>
                                 </div>
+                                {entry.detail && (
+                                  <div className="text-[10px] text-rose-300/90 truncate" title={entry.detail}>
+                                    {entry.detail}
+                                  </div>
+                                )}
                               </div>
                             );
                           })

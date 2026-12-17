@@ -57,6 +57,8 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
     ("GET", re.compile(r"^/api/employee/test-notifications/pending$")),
     ("POST", re.compile(r"^/api/user/test-notification-receipt/[^/]+/ack$")),
     ("POST", re.compile(r"^/api/employee/test-notification-receipt/[^/]+/ack$")),
+    ("POST", re.compile(r"^/api/user/app-diagnostics$")),
+    ("POST", re.compile(r"^/api/employee/app-diagnostics$")),
     ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
     ("POST", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),
     ("DELETE", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),

@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -46,6 +47,7 @@ try:
         ArrivalCallSession,
         ArrivalSession,
         CalendarEvent,
+        UserAppDiagnosticEvent,
         UserAppEvent,
         UserNotificationTestRun,
     )
@@ -75,6 +77,7 @@ except ImportError:
         ArrivalCallSession,
         ArrivalSession,
         CalendarEvent,
+        UserAppDiagnosticEvent,
         UserAppEvent,
         UserNotificationTestRun,
     )
@@ -83,8 +86,36 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 USER_EVENT_RETENTION_DAYS = 7
-USER_SESSION_HISTORY_LIMIT = 50
-VALID_USER_SESSION_EVENTS = frozenset({"login", "logout", "online", "offline"})
+USER_SESSION_HISTORY_LIMIT = 250
+USER_LOGIN_HISTORY_MAX = USER_SESSION_HISTORY_LIMIT
+SSE_BLIP_COLLAPSE_SECONDS = 15.0
+VALID_USER_SESSION_EVENTS = frozenset({
+    "login",
+    "logout",
+    "online",
+    "offline",
+    "crash",
+    "app_exit",
+    "js_error",
+})
+VALID_USER_DIAGNOSTIC_EVENT_TYPES = frozenset({
+    "android_crash",
+    "android_exit_reason",
+    "android_task_removed",
+    "webview_error",
+    "webview_unhandled_rejection",
+    "login",
+    "logout",
+    "offline",
+})
+USER_DIAGNOSTIC_AUTH_EVENTS = frozenset({"login", "logout", "offline"})
+USER_DIAGNOSTIC_CRASH_EVENTS = frozenset({
+    "android_crash",
+    "android_exit_reason",
+    "android_task_removed",
+    "webview_error",
+    "webview_unhandled_rejection",
+})
 SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 SSE_POLL_FALLBACK_SECONDS = 2.0
 CALL_RING_TIMEOUT_SECONDS = 60
@@ -560,12 +591,16 @@ def load_user_app_config() -> Dict[str, Any]:
                 continue
             raw_event = str(entry.get("event") or "login").strip().lower()
             event_val = raw_event if raw_event in VALID_USER_SESSION_EVENTS else "login"
-            normalized_history.append({
+            item_dict: Dict[str, str] = {
                 "event": event_val,
                 "at": at_val,
                 "username": str(entry.get("username") or "").strip()[:100],
                 "device": str(entry.get("device") or "Unknown device").strip()[:120] or "Unknown device",
-            })
+            }
+            detail_val = str(entry.get("detail") or "").strip()[:300]
+            if detail_val:
+                item_dict["detail"] = detail_val
+            normalized_history.append(item_dict)
             if len(normalized_history) >= USER_SESSION_HISTORY_LIMIT:
                 break
     cfg["userLoginHistory"] = normalized_history
@@ -614,13 +649,67 @@ def _summarize_user_agent(user_agent: Optional[str]) -> str:
     return raw[:120]
 
 
-def record_user_session_event(event: str, username: str, device: str) -> Dict[str, Any]:
-    """Record a User App session lifecycle event (login/logout/online/offline) in capped history."""
+def _parse_session_timestamp(raw: Optional[Any]) -> Optional[datetime]:
+    """Parse an ISO session timestamp into an aware Australia/Hobart datetime."""
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        tz_hobart = ZoneInfo("Australia/Hobart")
+        return raw.replace(tzinfo=tz_hobart) if raw.tzinfo is None else raw.astimezone(tz_hobart)
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        tz_hobart = ZoneInfo("Australia/Hobart")
+        return parsed.replace(tzinfo=tz_hobart) if parsed.tzinfo is None else parsed.astimezone(tz_hobart)
+    except ValueError:
+        return None
+
+
+def _parse_naive_utc_datetime(raw: Optional[Any]) -> datetime:
+    """Parse an ISO timestamp or datetime into naive UTC (defaulting to current UTC)."""
+    if isinstance(raw, datetime):
+        if raw.tzinfo is not None:
+            return raw.astimezone(timezone.utc).replace(tzinfo=None)
+        return raw
+    if raw:
+        text = str(raw).strip()
+        if text:
+            try:
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                parsed = datetime.fromisoformat(text)
+                if parsed.tzinfo is not None:
+                    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                return parsed
+            except ValueError:
+                pass
+    return datetime.utcnow()
+
+
+def record_user_session_event(
+    event: str,
+    username: str,
+    device: str,
+    detail: str = "",
+    *,
+    at: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Record a User App session lifecycle or diagnostic event in capped history, collapsing 0-15s SSE blips."""
     clean_event = str(event or "").strip().lower()
     if clean_event not in VALID_USER_SESSION_EVENTS:
         raise ValueError(f"Unsupported user session event: {event!r}")
-    now_iso = datetime.now(ZoneInfo("Australia/Hobart")).isoformat()
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    if at is not None:
+        now_dt = at.replace(tzinfo=tz_hobart) if at.tzinfo is None else at.astimezone(tz_hobart)
+    else:
+        now_dt = datetime.now(tz_hobart)
+    now_iso = now_dt.isoformat()
     clean_device = str(device or "").strip()[:120] or "Unknown device"
+    clean_detail = redact_phone_numbers(str(detail or "").strip())[:300]
     with _user_config_lock:
         current = load_user_app_config()
         clean_username = str(username or current.get("userUsername") or "user").strip()[:100] or "user"
@@ -630,8 +719,27 @@ def record_user_session_event(event: str, username: str, device: str) -> Dict[st
             "username": clean_username,
             "device": clean_device,
         }
+        if clean_detail:
+            entry["detail"] = clean_detail
         history = [dict(item) for item in (current.get("userLoginHistory") or []) if isinstance(item, dict)]
-        history = [entry, *history][:USER_SESSION_HISTORY_LIMIT]
+
+        collapsed_blip = False
+        if clean_event == "online" and history:
+            top = history[0]
+            if (
+                str(top.get("event") or "").strip().lower() == "offline"
+                and str(top.get("device") or "").strip() == clean_device
+            ):
+                prev_dt = _parse_session_timestamp(top.get("at"))
+                if prev_dt is not None:
+                    delta_seconds = (now_dt - prev_dt).total_seconds()
+                    if 0.0 <= delta_seconds <= SSE_BLIP_COLLAPSE_SECONDS:
+                        history.pop(0)
+                        collapsed_blip = True
+
+        if not collapsed_blip:
+            history = [entry, *history][:USER_SESSION_HISTORY_LIMIT]
+
         saved_payload = dict(current)
         if clean_event == "login":
             saved_payload["lastUserLoginAt"] = now_iso
@@ -647,18 +755,144 @@ def record_user_session_event(event: str, username: str, device: str) -> Dict[st
             json.dump(saved_payload, handle, indent=2)
         os.replace(tmp_path, path)
 
-    logger.info("User session event recorded: event=%s username=%s device=%s", clean_event, clean_username, clean_device)
+    if collapsed_blip:
+        logger.info(
+            "Collapsed fleeting SSE offline->online blip: username=%s device=%s",
+            clean_username,
+            clean_device,
+        )
+    else:
+        logger.info("User session event recorded: event=%s username=%s device=%s", clean_event, clean_username, clean_device)
     return dict(entry)
+
+
+def serialize_user_diagnostic_event(row: UserAppDiagnosticEvent) -> Dict[str, Any]:
+    """Serialize a UserAppDiagnosticEvent ORM row into an API dictionary."""
+    return {
+        "id": row.id,
+        "eventType": row.event_type,
+        "severity": row.severity,
+        "reason": row.reason,
+        "detail": row.detail,
+        "username": row.username,
+        "device": row.device,
+        "appVersion": row.app_version,
+        "osVersion": row.os_version,
+        "occurredAt": row.occurred_at.isoformat() + "Z" if row.occurred_at else None,
+        "createdAt": row.created_at.isoformat() + "Z" if row.created_at else None,
+    }
+
+
+def record_user_diagnostic_event(
+    db: Session,
+    *,
+    event_type: str,
+    severity: str = "info",
+    reason: Optional[str] = None,
+    detail: Optional[str] = None,
+    username: Optional[str] = None,
+    device: Optional[str] = None,
+    app_version: Optional[str] = None,
+    os_version: Optional[str] = None,
+    occurred_at: Optional[Any] = None,
+) -> UserAppDiagnosticEvent:
+    """Persist a phone-scrubbed User App diagnostic/crash/auth event to SQLite."""
+    clean_type = str(event_type or "").strip().lower()
+    if clean_type not in VALID_USER_DIAGNOSTIC_EVENT_TYPES:
+        raise ValueError(f"Unsupported diagnostic event_type: {event_type!r}")
+    clean_severity = str(severity or "info").strip().lower()
+    if clean_severity not in {"info", "warning", "error"}:
+        clean_severity = "info"
+    clean_reason = redact_phone_numbers(str(reason).strip())[:240] if reason is not None and str(reason).strip() else None
+    clean_detail = redact_phone_numbers(str(detail).strip())[:4000] if detail is not None and str(detail).strip() else None
+    clean_username = str(username).strip()[:100] if username is not None and str(username).strip() else None
+    clean_device = str(device).strip()[:160] if device is not None and str(device).strip() else None
+    clean_app_version = str(app_version).strip()[:80] if app_version is not None and str(app_version).strip() else None
+    clean_os_version = str(os_version).strip()[:80] if os_version is not None and str(os_version).strip() else None
+    resolved_occurred_at = _parse_naive_utc_datetime(occurred_at)
+
+    row = UserAppDiagnosticEvent(
+        id=str(uuid.uuid4()),
+        event_type=clean_type,
+        severity=clean_severity,
+        reason=clean_reason,
+        detail=clean_detail,
+        username=clean_username,
+        device=clean_device,
+        app_version=clean_app_version,
+        os_version=clean_os_version,
+        occurred_at=resolved_occurred_at,
+        created_at=datetime.utcnow(),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def list_user_diagnostic_events(
+    db: Session,
+    *,
+    limit: int = 100,
+    category: str = "all",
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Return newest-first persisted User App diagnostic events with optional category filtering."""
+    clamped_limit = max(1, min(250, int(limit)))
+    clean_cat = str(category or "all").strip().lower()
+    query = db.query(UserAppDiagnosticEvent)
+    if clean_cat == "auth":
+        query = query.filter(UserAppDiagnosticEvent.event_type.in_(USER_DIAGNOSTIC_AUTH_EVENTS))
+    elif clean_cat == "crashes":
+        query = query.filter(UserAppDiagnosticEvent.event_type.in_(USER_DIAGNOSTIC_CRASH_EVENTS))
+    total = int(query.count())
+    rows = (
+        query.order_by(
+            UserAppDiagnosticEvent.occurred_at.desc(),
+            UserAppDiagnosticEvent.created_at.desc(),
+        )
+        .limit(clamped_limit)
+        .all()
+    )
+    return [serialize_user_diagnostic_event(row) for row in rows], total
+
+
+def _mirror_auth_diagnostic_event(
+    event_type: str,
+    username: str,
+    device: str,
+    occurred_at_iso: Optional[str] = None,
+) -> None:
+    """Mirror login/logout transitions into user_app_diagnostic_events for a unified Admin timeline."""
+    try:
+        with db_session() as db:
+            record_user_diagnostic_event(
+                db,
+                event_type=event_type,
+                severity="info",
+                reason="USER_LOGIN" if event_type == "login" else "USER_LOGOUT",
+                detail=f"User {username} {'logged in' if event_type == 'login' else 'logged out'} on {device}",
+                username=username,
+                device=device,
+                occurred_at=occurred_at_iso,
+            )
+    except Exception:
+        logger.exception("Failed to mirror %s event into user_app_diagnostic_events", event_type)
 
 
 def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[str, Any]:
     """Record a User App login timestamp, device summary, and capped history entry."""
-    return record_user_session_event("login", username, _summarize_user_agent(user_agent))
+    device = _summarize_user_agent(user_agent)
+    entry = record_user_session_event("login", username, device)
+    _mirror_auth_diagnostic_event("login", entry.get("username") or username or "user", device, entry.get("at"))
+    return entry
 
 
 def record_user_logout(username: Optional[str] = None, user_agent: Optional[str] = None) -> Dict[str, Any]:
     """Record a User App logout timestamp, device summary, and capped history entry."""
-    return record_user_session_event("logout", username or "", _summarize_user_agent(user_agent))
+    device = _summarize_user_agent(user_agent)
+    entry = record_user_session_event("logout", username or "", device)
+    _mirror_auth_diagnostic_event("logout", entry.get("username") or username or "user", device, entry.get("at"))
+    return entry
 
 
 def public_user_settings_view(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1957,6 +2191,9 @@ __all__ = [
     "record_user_session_event",
     "record_user_login",
     "record_user_logout",
+    "serialize_user_diagnostic_event",
+    "record_user_diagnostic_event",
+    "list_user_diagnostic_events",
     "public_user_settings_view",
     "save_user_app_config",
     "save_arrival_quick_replies",

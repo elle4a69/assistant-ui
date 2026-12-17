@@ -76,8 +76,11 @@ import {
   DEFAULT_VOICE_TRIGGER_MESSAGE_2,
   getUserAppSettings,
   saveUserAppSettings,
+  getAdminUserDiagnostics,
   UserAppSettings,
   UserLoginHistoryItem,
+  UserAppDiagnosticCategory,
+  UserAppDiagnosticItem,
   getQARules,
   saveQARules,
   QARule,
@@ -424,6 +427,12 @@ export default function SettingsView() {
   const [lastUserLoginDevice, setLastUserLoginDevice] = useState<string | null>(null);
   const [userLoginHistory, setUserLoginHistory] = useState<UserLoginHistoryItem[]>([]);
   const [refreshingUserStatus, setRefreshingUserStatus] = useState(false);
+  const [userDiagnostics, setUserDiagnostics] = useState<UserAppDiagnosticItem[]>([]);
+  const [userDiagnosticsTotal, setUserDiagnosticsTotal] = useState(0);
+  const [userDiagnosticsCategory, setUserDiagnosticsCategory] = useState<UserAppDiagnosticCategory>('all');
+  const [userDiagnosticsLoading, setUserDiagnosticsLoading] = useState(false);
+  const [userDiagnosticsError, setUserDiagnosticsError] = useState<string | null>(null);
+  const [expandedDiagnosticIds, setExpandedDiagnosticIds] = useState<Record<string, boolean>>({});
   const [savingUserApp, setSavingUserApp] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
   const [copiedIframe, setCopiedIframe] = useState(false);
@@ -735,6 +744,15 @@ export default function SettingsView() {
         setTestNotifRuns(Array.isArray(testStatus.runs) ? testStatus.runs : []);
       } catch (statusErr) {
         console.error('Notification test status fetch failed:', statusErr);
+      }
+      try {
+        const diagRes = await getAdminUserDiagnostics(100, userDiagnosticsCategory);
+        setUserDiagnostics(diagRes.items);
+        setUserDiagnosticsTotal(diagRes.total);
+        setUserDiagnosticsError(null);
+      } catch (diagErr) {
+        console.error('User diagnostics fetch failed:', diagErr);
+        setUserDiagnosticsError(diagErr instanceof Error ? diagErr.message : 'Failed to load diagnostics.');
       }
       setArrivalTriggerSmsNumbersText((emp.arrivalTriggerSmsNumbers || []).join('\n'));
       setArrivalTriggerSmsKeywordsText((emp.arrivalTriggerSmsKeywords || []).join('\n'));
@@ -2189,7 +2207,7 @@ export default function SettingsView() {
     setActiveUserConnections(Number(data.activeUserConnections ?? 0));
     setLastUserLoginAt(data.lastUserLoginAt ?? null);
     setLastUserLoginDevice(data.lastUserLoginDevice ?? null);
-    setUserLoginHistory(Array.isArray(data.userLoginHistory) ? data.userLoginHistory.slice(0, 10) : []);
+    setUserLoginHistory(Array.isArray(data.userLoginHistory) ? data.userLoginHistory.slice(0, 50) : []);
   };
 
   const formatLoginTimestamp = (iso: string): string => {
@@ -2197,10 +2215,28 @@ export default function SettingsView() {
     return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString();
   };
 
+  const fetchUserDiagnostics = async (category: UserAppDiagnosticCategory = userDiagnosticsCategory) => {
+    setUserDiagnosticsLoading(true);
+    try {
+      const diagRes = await getAdminUserDiagnostics(100, category);
+      setUserDiagnostics(diagRes.items);
+      setUserDiagnosticsTotal(diagRes.total);
+      setUserDiagnosticsError(null);
+    } catch (err) {
+      console.error('Failed to load user app diagnostics:', err);
+      setUserDiagnosticsError(err instanceof Error ? err.message : 'Failed to load user diagnostics.');
+    } finally {
+      setUserDiagnosticsLoading(false);
+    }
+  };
+
   const refreshUserAppStatus = async () => {
     setRefreshingUserStatus(true);
     try {
-      const emp = await getUserAppSettings();
+      const [emp] = await Promise.all([
+        getUserAppSettings(),
+        fetchUserDiagnostics(userDiagnosticsCategory),
+      ]);
       applyUserAppStatus(emp);
     } catch (err) {
       console.error('Failed to refresh user app status:', err);
@@ -5038,13 +5074,19 @@ export default function SettingsView() {
                     {userLoginHistory.slice(0, 50).map((entry, idx) => {
                       const eventType = entry.event || 'login';
                       const eventBadge =
-                        eventType === 'logout'
-                          ? { label: 'Logged Out', cls: 'bg-rose-100 text-rose-700 border-rose-200' }
-                          : eventType === 'online'
-                            ? { label: 'Online', cls: 'bg-teal-100 text-teal-700 border-teal-200' }
-                            : eventType === 'offline'
-                              ? { label: 'Offline', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
-                              : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+                        eventType === 'crash'
+                          ? { label: 'App Crash', cls: 'bg-red-100 text-red-800 border-red-300' }
+                          : eventType === 'app_exit'
+                            ? { label: 'App Exit', cls: 'bg-orange-100 text-orange-800 border-orange-300' }
+                            : eventType === 'js_error'
+                              ? { label: 'JS Error', cls: 'bg-rose-100 text-rose-800 border-rose-300' }
+                              : eventType === 'logout'
+                                ? { label: 'Logged Out', cls: 'bg-rose-100 text-rose-700 border-rose-200' }
+                                : eventType === 'online'
+                                  ? { label: 'Online', cls: 'bg-teal-100 text-teal-700 border-teal-200' }
+                                  : eventType === 'offline'
+                                    ? { label: 'Offline', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                                    : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
                       return (
                         <li key={`${entry.at}-${idx}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                           <span className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold ${eventBadge.cls}`}>
@@ -5055,11 +5097,154 @@ export default function SettingsView() {
                           <span className="font-mono text-[10px] text-slate-700">{entry.username || 'user'}</span>
                           <span className="text-slate-500">·</span>
                           <span className="text-slate-600">{entry.device || 'Unknown device'}</span>
+                          {entry.detail && (
+                            <span className="text-[10px] text-rose-700 truncate max-w-[260px]" title={entry.detail}>
+                              — {entry.detail}
+                            </span>
+                          )}
                         </li>
                       );
                     })}
                   </ul>
                 </details>
+              )}
+            </div>
+
+            {/* App Crashes, Exit Reasons & Login Log */}
+            <div
+              data-testid="settings-user-diagnostics-panel"
+              className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">App Crashes, Exit Reasons &amp; Login Log</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Unified timeline of User App logins, logouts, Android native crashes, OS exit reasons, and WebView JS errors ({userDiagnosticsTotal} total).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'auth', label: 'Login / Logout' },
+                      { id: 'crashes', label: 'Crashes & Exits' },
+                    ] as const
+                  ).map((tab) => {
+                    const active = userDiagnosticsCategory === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setUserDiagnosticsCategory(tab.id);
+                          void fetchUserDiagnostics(tab.id);
+                        }}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => void fetchUserDiagnostics(userDiagnosticsCategory)}
+                    disabled={userDiagnosticsLoading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 font-semibold text-[11px] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${userDiagnosticsLoading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+              </div>
+
+              {userDiagnosticsError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                  {userDiagnosticsError}
+                </div>
+              )}
+
+              {userDiagnostics.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-5 text-center text-[11px] text-slate-500">
+                  {userDiagnosticsLoading
+                    ? 'Loading diagnostics...'
+                    : 'No events recorded for this filter yet.'}
+                </div>
+              ) : (
+                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                  {userDiagnostics.map((item) => {
+                    const isExpanded = Boolean(expandedDiagnosticIds[item.id]);
+                    const badge =
+                      item.eventType === 'android_crash'
+                        ? { label: 'Android Crash', cls: 'bg-red-100 text-red-800 border-red-300' }
+                        : item.eventType === 'android_exit_reason'
+                          ? { label: 'OS Exit Reason', cls: 'bg-orange-100 text-orange-800 border-orange-300' }
+                          : item.eventType === 'android_task_removed'
+                            ? { label: 'Swiped Away', cls: 'bg-amber-100 text-amber-800 border-amber-300' }
+                            : item.eventType === 'webview_error'
+                              ? { label: 'WebView Error', cls: 'bg-rose-100 text-rose-800 border-rose-300' }
+                              : item.eventType === 'webview_unhandled_rejection'
+                                ? { label: 'Unhandled Promise', cls: 'bg-rose-100 text-rose-800 border-rose-300' }
+                                : item.eventType === 'logout'
+                                  ? { label: 'Logged Out', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
+                                  : item.eventType === 'offline'
+                                    ? { label: 'Offline', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                                    : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+                    const metaBits = [
+                      item.device || 'Unknown device',
+                      item.osVersion ? `OS ${item.osVersion}` : '',
+                      item.appVersion ? `v${item.appVersion}` : '',
+                    ].filter(Boolean);
+                    return (
+                      <div key={item.id} className="px-3 py-2 flex flex-col gap-1 bg-white hover:bg-slate-50/70">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDiagnosticIds((prev) => ({
+                              ...prev,
+                              [item.id]: !prev[item.id],
+                            }))
+                          }
+                          className="w-full text-left flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${badge.cls}`}>
+                              {badge.label}
+                            </span>
+                            <span className="font-semibold text-slate-800 text-[11px] truncate max-w-[340px]">
+                              {item.reason || item.eventType}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[10px] text-slate-500 shrink-0">
+                            <span className="tabular-nums">
+                              {item.occurredAt ? formatLoginTimestamp(item.occurredAt) : '—'}
+                            </span>
+                            <span className="font-semibold text-teal-700">
+                              {isExpanded ? 'Hide' : 'Details'}
+                            </span>
+                          </div>
+                        </button>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{metaBits.join(' · ')}</span>
+                          {item.username && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono text-slate-600">{item.username}</span>
+                            </>
+                          )}
+                        </div>
+                        {isExpanded && (
+                          <div className="mt-1.5 rounded-md border border-slate-200 bg-slate-950 text-slate-100 p-2.5 text-[10px] font-mono whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+                            {item.detail || 'No stack trace or additional detail captured.'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
 

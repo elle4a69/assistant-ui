@@ -934,7 +934,7 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     assert offline_settings["activeUserConnections"] == 0
 
 
-def test_user_session_history_legacy_default_and_50_entry_cap(isolated_env):
+def test_user_session_history_legacy_default_and_250_entry_cap(isolated_env):
     _, tmp_path = isolated_env
     from backend.services.user_service import load_user_app_config, record_user_session_event
 
@@ -966,12 +966,12 @@ def test_user_session_history_legacy_default_and_50_entry_cap(isolated_env):
         }
     ]
 
-    # Recording 55 events retains the 50 most recent
-    for idx in range(55):
+    # Recording 255 events retains the 250 most recent
+    for idx in range(255):
         ev = "login" if idx % 2 == 0 else "logout"
         record_user_session_event(ev, "tori", f"Device {idx}")
     capped = load_user_app_config()
-    assert len(capped["userLoginHistory"]) == 50
-    assert capped["userLoginHistory"][0]["device"] == "Device 54"
+    assert len(capped["userLoginHistory"]) == 250
+    assert capped["userLoginHistory"][0]["device"] == "Device 254"
     assert capped["userLoginHistory"][0]["event"] == "login"
     assert capped["userLoginHistory"][-1]["device"] == "Device 5"

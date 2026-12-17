@@ -92,6 +92,7 @@ class UserEventForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AppDiagnosticsReporter.flushPendingReports(applicationContext)
         configStore = ConfigStore(this)
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -184,6 +185,11 @@ class UserEventForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        AppDiagnosticsReporter.reportTaskRemoved(applicationContext)
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         running.set(false)
