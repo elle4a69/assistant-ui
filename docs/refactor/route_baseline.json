@@ -2709,6 +2709,19 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/user-guided-tour/trigger",
+    "name": "trigger_admin_user_guided_tour",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "trigger_admin_user_guided_tour",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/admin/test-notifications/status",
     "name": "get_admin_test_notifications_status",
     "route_type": "APIRoute",

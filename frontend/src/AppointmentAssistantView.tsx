@@ -374,7 +374,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-sm font-black tracking-wide text-white">Appointment Assistant</h1>
+              <h1 className="text-sm font-black tracking-wide text-white">Rachel — Voice Assistant</h1>
               {settings && (
                 <span
                   data-testid="assistant-workflow-status-pill"
@@ -409,7 +409,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               )}
             </div>
             <p className="text-[11px] text-slate-400 truncate">
-              Monitors late arrivals, coordinates client follow-ups &amp; reschedules, and answers booking enquiries.
+              Wake word: &ldquo;{voice.wakePhrase}&rdquo; / &ldquo;Hey {voice.wakePhrase}&rdquo; · Monitors late arrivals, coordinates client follow-ups &amp; reschedules, and answers booking enquiries.
             </p>
           </div>
         </div>
@@ -519,8 +519,19 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 {voice.state === 'connecting'
                   ? 'Connecting…'
                   : voice.active
-                    ? 'Stop Voice'
-                    : 'Start Live Voice'}
+                    ? 'Stop Rachel'
+                    : 'Talk to Rachel'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="assistant-start-guided-tour-btn"
+                disabled={agent.busy || sending}
+                onClick={() => void voice.startGuidedTour()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/30 disabled:opacity-45 cursor-pointer transition-colors"
+              >
+                <Compass className="h-3.5 w-3.5 text-amber-300" />
+                Start Full Guided Voice Tour with Rachel
               </button>
 
               {voice.active && (
@@ -571,7 +582,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 aria-expanded={voiceSettingsOpen}
               >
                 <Settings className="h-3.5 w-3.5" />
-                Voice Settings
+                Rachel Settings
               </button>
             </div>
 
@@ -723,9 +734,13 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 <p className="text-[10px] text-slate-400">
                   {!voice.wakeSupported
                     ? 'Unavailable in this WebView/browser.'
-                    : voice.wakeEnabled
-                      ? `Listening for “${voice.wakePhrase}”`
-                      : 'Off'}
+                    : voice.wakeListening
+                      ? `Wake word: “${voice.wakePhrase}” / “Hey ${voice.wakePhrase}”`
+                      : voice.wakeHint
+                        ? voice.wakeHint
+                        : voice.wakeEnabled
+                          ? `Paused while Rachel is active`
+                          : 'Off'}
                 </p>
               </div>
 
@@ -1100,7 +1115,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                   placeholder={
                     isUserAiDisabled
                       ? 'Assistant AI responses are turned off by Admin.'
-                      : 'Ask about a booking, e.g. "Have you heard from the 11am booking?"'
+                      : 'Ask Rachel… e.g. "Have you heard from the 11am booking?"'
                   }
                   disabled={sending || isUserAiDisabled}
                   className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"

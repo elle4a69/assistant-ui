@@ -3,7 +3,9 @@ import { getUserNativeBridge } from '../useArrivalVoiceCall';
 export interface OpenAILiveOptions {
   apiBase: string;
   greet?: boolean;
+  initialInstruction?: string;
   voice?: string;
+  onReady?: () => void;
   onStatus: (status: 'listening' | 'speaking') => void;
   onCaption: (caption: string) => void;
   onDelegate: (text: string, reply: (content: string) => void) => void | Promise<void>;
@@ -13,6 +15,7 @@ export interface OpenAILiveOptions {
 
 export interface OpenAILiveConnection {
   stop: () => void;
+  instruct: (content: string) => boolean;
 }
 
 const waitIce = (pc: RTCPeerConnection): Promise<void> =>
@@ -34,7 +37,9 @@ const waitIce = (pc: RTCPeerConnection): Promise<void> =>
 export const startOpenAILive = async ({
   apiBase,
   greet,
+  initialInstruction,
   voice,
+  onReady,
   onStatus,
   onCaption,
   onDelegate,
@@ -75,6 +80,19 @@ export const startOpenAILive = async ({
 
   let heard = '';
   let ended = false;
+  let started = false;
+  const pendingInstructions: string[] = [];
+
+  const sendInstruction = (content: string, eventId?: string): boolean => {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    return send({
+      type: 'session.instructions.append',
+      event_id: eventId || `inst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      delegation_id: null,
+      content: trimmed.slice(0, 1800),
+    });
+  };
 
   const cleanup = () => {
     if (ended) return;
@@ -108,16 +126,23 @@ export const startOpenAILive = async ({
         error?: { message?: string };
       };
       if (ev.type === 'session.started') {
+        started = true;
         onStatus('listening');
-        if (greet) {
-          send({
-            type: 'session.instructions.append',
-            event_id: 'wake_greet',
-            delegation_id: null,
-            content:
-              "The user just said the wake word. Greet them in a few words, like 'Hi, how can I help?'",
-          });
+        if (initialInstruction) {
+          sendInstruction(initialInstruction, 'init_instruction');
+        } else if (greet) {
+          sendInstruction(
+            "Tori just said the wake word ('Rachel' or 'Hey Rachel'). Greet her warmly in a few words as Rachel, like 'Hey Tori, I'm here — what do you need?'",
+            'wake_greet',
+          );
         }
+        while (pendingInstructions.length > 0) {
+          const nextInst = pendingInstructions.shift();
+          if (nextInst) {
+            sendInstruction(nextInst);
+          }
+        }
+        onReady?.();
       } else if (ev.type === 'session.input_transcript.delta') {
         heard += ev.delta || '';
         onCaption(heard);
@@ -149,29 +174,32 @@ export const startOpenAILive = async ({
   };
   dc.onclose = cleanup;
 
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitIce(pc);
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIce(pc);
 
-  const res = await fetch(`${apiBase}/voice/openai/session`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sdp: pc.localDescription?.sdp || '', voice }),
-  });
+    const res = await fetch(`${apiBase}/voice/openai/session`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sdp: pc.localDescription?.sdp || '', voice }),
+    });
 
-  if (!res.ok) {
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error((errBody as { detail?: string }).detail || 'GPT-Live session failed');
+    }
+
+    const result = (await res.json()) as { transport?: { sdp?: string } };
+    if (!result.transport?.sdp) {
+      throw new Error('GPT-Live session returned no SDP answer');
+    }
+    await pc.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp });
+  } catch (err) {
     cleanup();
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error((errBody as { detail?: string }).detail || 'GPT-Live session failed');
+    throw err;
   }
-
-  const result = (await res.json()) as { transport?: { sdp?: string } };
-  if (!result.transport?.sdp) {
-    cleanup();
-    throw new Error('GPT-Live session returned no SDP answer');
-  }
-  await pc.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp });
 
   return {
     stop: () => {
@@ -179,6 +207,16 @@ export const startOpenAILive = async ({
         cleanup();
       }
       window.setTimeout(cleanup, 4000);
+    },
+    instruct: (content: string) => {
+      if (ended) return false;
+      const trimmed = content.trim();
+      if (!trimmed) return false;
+      if (started && dc.readyState === 'open') {
+        return sendInstruction(trimmed);
+      }
+      pendingInstructions.push(trimmed);
+      return true;
     },
   };
 };

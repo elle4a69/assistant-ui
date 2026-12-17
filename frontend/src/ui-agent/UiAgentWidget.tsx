@@ -24,7 +24,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 const USER_SUGGESTIONS = [
-  'Give me a quick tour of my app',
+  'Give me a full guided tour of my app',
   'Show me how Arrivals & quick replies work',
   'Open the Assistant and explain the Questions tab',
   'Explain how notifications and quiet hours work',
@@ -53,7 +53,7 @@ function SettingsView({ onClose }: { onClose: () => void }) {
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <p className="text-sm font-bold text-slate-100">Guide Settings</p>
+        <p className="text-sm font-bold text-slate-100">Rachel Settings</p>
       </header>
 
       <div className="flex-1 overflow-y-auto">
@@ -119,10 +119,12 @@ function SettingsView({ onClose }: { onClose: () => void }) {
             {!v.wakeSupported
               ? 'Wake word needs Chrome, Edge, or Safari speech recognition.'
               : v.wakeListening
-                ? `Listening for “${v.wakePhrase}”…`
-                : v.wakeEnabled
-                  ? 'Paused while a voice session is active.'
-                  : 'Off'}
+                ? `Wake word: “${v.wakePhrase}” / “Hey ${v.wakePhrase}” — listening…`
+                : v.wakeHint
+                  ? v.wakeHint
+                  : v.wakeEnabled
+                    ? 'Paused while a voice session is active.'
+                    : 'Off'}
           </p>
         </section>
 
@@ -283,7 +285,7 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                   </div>
                   <div>
                     <p className="text-sm font-bold text-slate-100">
-                      {role === 'user' ? 'Interactive App Guide' : 'UI Pilot Agent'}
+                      {role === 'user' ? 'Rachel — Voice Assistant' : 'Rachel — Admin Assistant'}
                     </p>
                     <p
                       data-testid="agent-status"
@@ -336,8 +338,8 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                   <div className="space-y-2.5">
                     <p className="text-xs leading-relaxed text-slate-300">
                       {role === 'user'
-                        ? 'Tap the mic to talk or ask a question below. I can tap through screens and walk you through features live.'
-                        : 'Ask me to navigate, inspect screens, or walk through workflows live.'}
+                        ? 'Say “Hey Rachel”, tap the mic, or ask below. Rachel can check bookings, tally, or walk you through any screen live.'
+                        : 'Ask Rachel to navigate, inspect screens, or walk through workflows live.'}
                     </p>
                     <div className="space-y-1.5">
                       {suggestions.map((s, i) => (
@@ -482,7 +484,7 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                   data-testid="agent-chat-input"
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder={busy ? 'Guide is working…' : 'Ask or tell the guide what to show…'}
+                  placeholder={busy ? 'Rachel is working…' : 'Ask Rachel…'}
                   className="flex-1 rounded-lg border border-white/10 bg-black/35 px-3 py-2 text-xs sm:text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-indigo-400/60"
                 />
                 {busy ? (
@@ -517,12 +519,12 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
           <button
             type="button"
             data-testid="ui-agent-mic-fab"
-            aria-label={v.active ? 'Stop voice walkthrough' : 'Start voice walkthrough'}
+            aria-label={v.active ? 'Stop Rachel voice' : 'Talk to Rachel'}
             title={
               v.available
                 ? v.active
-                  ? 'Stop voice walkthrough'
-                  : 'Start GPT-Live voice walkthrough'
+                  ? 'Stop Rachel voice'
+                  : 'Talk to Rachel (GPT-Live)'
                 : 'OpenAI API key not configured'
             }
             onClick={v.toggle}
@@ -549,8 +551,8 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
         <button
           type="button"
           data-testid="ui-agent-orb-btn"
-          aria-label={open ? 'Close interactive guide' : 'Open interactive guide'}
-          title={open ? 'Close interactive guide' : 'Open interactive guide'}
+          aria-label={open ? 'Close Rachel assistant' : 'Open Rachel assistant'}
+          title={open ? 'Close Rachel assistant' : 'Open Rachel — Voice Assistant'}
           onClick={() => setOpen((prev) => !prev)}
           className={`relative grid h-12 w-12 sm:h-13 sm:w-13 place-items-center rounded-full text-white transition-all cursor-pointer ${orbTone}`}
         >

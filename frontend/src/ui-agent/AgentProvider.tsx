@@ -52,8 +52,13 @@ export interface AgentLogItem {
   ok: boolean;
 }
 
+export interface AgentSendOptions {
+  source?: AgentSendSource | 'text';
+  onStepSay?: (say: string) => void;
+}
+
 export interface AgentContextValue {
-  send: (text: string, opts?: { source?: AgentSendSource | 'text' }) => Promise<string | null>;
+  send: (text: string, opts?: AgentSendOptions) => Promise<string | null>;
   stop: () => void;
   reset: () => void;
   busy: boolean;
@@ -197,7 +202,7 @@ export function AgentProvider({
   );
 
   const send = useCallback(
-    async (text: string, { source = 'widget' }: { source?: AgentSendSource | 'text' } = {}) => {
+    async (text: string, { source = 'widget', onStepSay }: AgentSendOptions = {}) => {
       if (busyRef.current || !text.trim()) return null;
       const apiSource: AgentSendSource = source === 'text' ? 'widget' : source;
       busyRef.current = true;
@@ -234,6 +239,7 @@ export function AgentProvider({
           if (data.say) {
             upsert(() => data.say);
             said.push(data.say);
+            onStepSay?.(data.say);
           }
 
           const results: ActionResult[] = [];

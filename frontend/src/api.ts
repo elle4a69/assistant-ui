@@ -5732,7 +5732,8 @@ export type TestNotificationTriggerType =
   | 'booking_end_warning'
   | 'arrival_message'
   | 'appointment_assistant_alert'
-  | 'test_notification_invite';
+  | 'test_notification_invite'
+  | 'guided_voice_tour_invite';
 
 export type TestNotificationRunStatus =
   | 'queued'
@@ -5788,6 +5789,13 @@ export interface StartGuidedNotificationTestResponse {
   runs: UserNotificationTestRunItem[];
 }
 
+export interface TriggerGuidedVoiceTourResponse {
+  ok: boolean;
+  activeUserConnections: number;
+  userOnline: boolean;
+  run: UserNotificationTestRunItem;
+}
+
 export interface TestNotificationsStatusResponse {
   activeUserConnections: number;
   userOnline: boolean;
@@ -5828,6 +5836,18 @@ export async function startAdminGuidedNotificationTest(): Promise<StartGuidedNot
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(payload, `Failed to start guided phone test: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function triggerAdminUserGuidedTour(): Promise<TriggerGuidedVoiceTourResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/user-guided-tour/trigger`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to send Rachel's guided voice tour: ${response.statusText}`));
   }
   return response.json();
 }

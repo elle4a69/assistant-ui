@@ -6,6 +6,7 @@ export {
   type AgentContextValue,
   type AgentLogItem,
   type AgentMessageItem,
+  type AgentSendOptions,
   type AgentSpeed,
   type CursorState,
   type HighlightState,
@@ -18,6 +19,7 @@ export {
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
   type VoiceContextValue,
+  type VoiceStartOptions,
   type VoiceState,
 } from './VoiceProvider';
 export { GhostCursor } from './GhostCursor';

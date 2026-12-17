@@ -660,3 +660,160 @@ def test_app_knowledge_loader_and_role_filtering(tmp_path):
     bad_file.write_text("{not valid json", encoding="utf-8")
     with pytest.raises(RuntimeError):
         ui_agent_routes.load_assistant_app_knowledge(bad_file)
+
+
+def test_sanitize_voice_text_and_page_state_strips_explicit_services(monkeypatch):
+    monkeypatch.setattr(
+        ui_agent_routes,
+        "load_all_line_services",
+        lambda: [
+            {"id": "srv_1", "name": "Porn Star Experience (PSE) 30 mins"},
+            {"id": "srv_2", "name": "Porn Star Experience (PSE) 1hr"},
+            {"id": "srv_4", "name": "Deepthroat BBBJ with CIM"},
+        ],
+    )
+    monkeypatch.setattr(
+        ui_agent_routes,
+        "load_service_addons",
+        lambda: [
+            {"id": "addon_1", "name": "Natural Sex"},
+        ],
+    )
+
+    # Configured service with 1hr -> 1-hour appointment; keeps name, time, $price
+    s1 = ui_agent_routes.sanitize_voice_text(
+        "Your next booking is John at 2:00 PM for Porn Star Experience (PSE) 1hr ($600)."
+    )
+    assert "John" in s1
+    assert "2:00 PM" in s1
+    assert "$600" in s1
+    assert "1-hour appointment" in s1
+    assert "Porn Star" not in s1
+    assert "PSE" not in s1
+
+    # Configured service with 30 mins -> 30-minute appointment
+    s2 = ui_agent_routes.sanitize_voice_text(
+        "Alex booked Porn Star Experience (PSE) 30 mins at 11:30 AM ($300)."
+    )
+    assert "Alex" in s2
+    assert "11:30 AM" in s2
+    assert "$300" in s2
+    assert "30-minute appointment" in s2
+    assert "Porn Star" not in s2
+
+    # Configured service without duration + add-on + secondary adult terms
+    s3 = ui_agent_routes.sanitize_voice_text(
+        "Sam at 4:00 PM — Deepthroat BBBJ with CIM + Natural Sex and GFE ($500)"
+    )
+    assert "Sam" in s3
+    assert "4:00 PM" in s3
+    assert "$500" in s3
+    assert "scheduled appointment" in s3
+    assert "optional add-on" in s3
+    for forbidden in ("Deepthroat", "BBBJ", "CIM", "Natural Sex", "GFE"):
+        assert forbidden.lower() not in s3.lower()
+
+    # sanitize_page_state_for_voice preserves ref IDs and JSON structure while scrubbing labels/text
+    raw_state = {
+        "path": "/bookings",
+        "page_text": "John — Porn Star Experience (PSE) 1hr at 2:00 PM ($600)",
+        "notifications": ["New booking: Sam — Deepthroat BBBJ with CIM ($200)"],
+        "elements": [
+            {
+                "ref": "btn_PSE_1",
+                "tag": "button",
+                "label": "View Porn Star Experience (PSE) 1hr",
+                "value": "Natural Sex",
+                "options": [
+                    {"value": "srv_2", "label": "Porn Star Experience (PSE) 1hr"},
+                ],
+            }
+        ],
+    }
+    cleaned = ui_agent_routes.sanitize_page_state_for_voice(raw_state)
+    # Original dict not mutated
+    assert "Porn Star" in raw_state["page_text"]
+    assert cleaned["path"] == "/bookings"
+    assert "1-hour appointment" in cleaned["page_text"]
+    assert "Porn Star" not in cleaned["page_text"]
+    assert "Deepthroat" not in cleaned["notifications"][0]
+    el = cleaned["elements"][0]
+    assert el["ref"] == "btn_PSE_1"  # ref untouched!
+    assert "Porn Star" not in el["label"]
+    assert "1-hour appointment" in el["label"]
+    assert el["value"] == "optional add-on"
+    assert el["options"][0]["value"] == "srv_2"
+    assert "1-hour appointment" in el["options"][0]["label"]
+    assert "Porn Star" not in el["options"][0]["label"]
+
+
+def test_rachel_persona_and_full_tori_onboarding_tour():
+    knowledge = ui_agent_routes.load_assistant_app_knowledge()
+    assert knowledge.get("agent_name") == "Rachel"
+    assert knowledge.get("default_wake_phrase") == "Rachel"
+    assert knowledge.get("default_wake_enabled") is True
+
+    user_playbooks = knowledge["walkthrough_playbooks"]["user"]
+    tour = next((pb for pb in user_playbooks if pb.get("id") == "full_tori_onboarding_tour"), None)
+    assert tour is not None
+    joined_steps = " ".join(tour.get("steps", []))
+    for expected in (
+        "Rachel",
+        "Tori",
+        "Hey Rachel",
+        "/bookings",
+        "/bookings?tab=availability",
+        "/tally",
+        "/arrivals",
+        "/assistant",
+        "Quiet Hours",
+        "Arrival Validation",
+        "Waiting - In Room Deferred",
+        "Bird in the Hand",
+        "25-minute",
+        "30-minute",
+        "Questions tab",
+    ):
+        assert expected in joined_steps, f"Missing '{expected}' in full_tori_onboarding_tour"
+
+    voice_instructions = ui_agent_routes.build_voice_instructions("user")
+    assert "Rachel" in voice_instructions
+    assert "Tori" in voice_instructions
+    assert "Hey Rachel" in voice_instructions
+    assert "explicit" in voice_instructions.lower()
+    assert "full_tori_onboarding_tour" in voice_instructions or "Rachel's Full Guided Voice Tour for Tori" in voice_instructions
+
+
+def test_admin_user_guided_tour_trigger_rbac_and_kill_switch(isolated_clients):
+    admin_client, user_client, anon_client = isolated_clients
+
+    # 1. Unauthenticated blocked (401)
+    assert anon_client.post("/api/admin/user-guided-tour/trigger").status_code == 401
+
+    # 2. User role forbidden (403)
+    assert user_client.post("/api/admin/user-guided-tour/trigger").status_code == 403
+
+    # 3. Admin succeeds and creates guided_voice_tour_invite
+    res = admin_client.post("/api/admin/user-guided-tour/trigger")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["run"]["eventType"] == "guided_voice_tour_invite"
+    assert body["run"]["status"] == "sent"
+    assert body["run"]["bypassQuietRules"] is True
+
+    # Pending user test notifications returns the guided tour invite
+    pending = user_client.get("/api/user/test-notifications/pending")
+    assert pending.status_code == 200
+    runs = pending.json()["runs"]
+    assert any(r["id"] == body["run"]["id"] and r["eventType"] == "guided_voice_tour_invite" for r in runs)
+
+    # 4. Fails closed with 409 when userAssistantAiEnabled is False
+    toggle_res = admin_client.post(
+        "/api/settings/user-app",
+        json={"userAssistantAiEnabled": False},
+    )
+    assert toggle_res.status_code == 200
+    blocked_res = admin_client.post("/api/admin/user-guided-tour/trigger")
+    assert blocked_res.status_code == 409
+    assert "User Assistant AI is currently disabled" in blocked_res.json()["detail"]

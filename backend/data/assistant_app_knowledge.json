@@ -1,5 +1,8 @@
 {
-  "version": "2026-04-17",
+  "version": "2026-04-18",
+  "agent_name": "Rachel",
+  "default_wake_phrase": "Rachel",
+  "default_wake_enabled": true,
   "timezone": "Australia/Hobart",
   "surfaces": {
     "user": {
@@ -54,7 +57,7 @@
           "name": "Appointment Assistant",
           "tabs": ["Chat", "Questions"],
           "controls": [
-            "Docked Live Voice & Walkthrough Bar: Start Live Voice / Stop Voice (gpt-live-1), live status badge (Listening / Thinking / Speaking), Stop Walkthrough button, Voice Settings popover (Voice, Wake Word, Auto-Sleep, Walkthrough Speed)",
+            "Docked Rachel Voice & Walkthrough Bar: Start Live Voice / Stop Voice (gpt-live-1), Start Full Guided Voice Tour with Rachel button, live status badge (Listening / Thinking / Speaking), Stop Walkthrough button, Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
             "Quick Action & Walkthrough Chips: What's my next booking?, Today's tally, Tour my app, Show me how to check arrivals",
             "Chat tab: unified persistent thread logging text, Voice (Voice badge), and Walkthrough (Walkthrough badge) exchanges plus actionable case cards",
             "Questions tab: pending forwarded client questions (Information Requests) with Save & Reply input that saves to learned knowledge automatically",
@@ -65,7 +68,7 @@
       "floating_voice_orb": {
         "visible_on": ["/bookings", "/tally", "/arrivals"],
         "hidden_on": ["/assistant"],
-        "behavior": "Operates the full gpt-live-1 voice assistant and GhostCursor walkthroughs from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
+        "behavior": "Operates Rachel (the full gpt-live-1 voice assistant and GhostCursor walkthrough guide, wake word 'Rachel' / 'Hey Rachel' ON by default) from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
       }
     },
     "client": {
@@ -168,7 +171,7 @@
           "name": "Portal Settings",
           "controls": [
             "User App & Notifications: userEnabled, userAssistantAiEnabled kill switch, muteAudioDuringActiveBooking, Quiet Hours, Arrival Window defaults",
-            "1-Click Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm)",
+            "1-Click Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm) and Send Rachel's Guided Voice Tour to Tori's Phone remote trigger",
             "Full 6-Scenario Assistant Simulation runner (in-memory DB, zero real SMS/Calendar writes)",
             "Dual-Active SMS Transport (Android SMS Gateway / MobileMessage), Prompts, Services/Add-ons, and WebRTC TURN/Force-Relay settings"
           ]
@@ -224,10 +227,12 @@
         ]
       },
       {
-        "topic": "Unified Voice & Cross-Page Walkthroughs",
+        "topic": "Unified Voice & Cross-Page Walkthroughs (Rachel)",
         "rules": [
-          "Live voice runs on gpt-live-1 with client delegation.",
-          "Floating Voice & Walkthrough Orb appears on Bookings, Daily Tally, and Arrivals, and hides on /assistant where controls are docked in the top bar.",
+          "The voice assistant is named Rachel and runs live on gpt-live-1 with client delegation.",
+          "Hands-free wake word defaults to 'Rachel' (accepting 'Rachel' or 'Hey Rachel') and is ON by default so Tori can speak from any screen.",
+          "Rachel speaks to Tori as a warm, down-to-earth, empathetic peer who has her back—never corporate, robotic, or talking down—and never reads explicit adult service names aloud (referring to bookings only by client first name, time, duration, price, and status).",
+          "Floating Voice & Walkthrough Orb appears on Bookings, Daily Tally, and Arrivals, and hides on /assistant where Rachel's controls and the 'Start Full Guided Voice Tour with Rachel' button are docked in the top bar.",
           "Every voice exchange, delegated operational command, and walkthrough turn is persisted chronologically to the /assistant Chat thread."
         ]
       },
@@ -268,6 +273,17 @@
   },
   "walkthrough_playbooks": {
     "user": [
+      {
+        "id": "full_tori_onboarding_tour",
+        "title": "Rachel's Full Guided Voice Tour for Tori",
+        "steps": [
+          "Stop 0 — Intro & Role (Warm Peer Tone): Introduce yourself warmly as Rachel speaking directly to Tori on her level like a supportive, empathetic fellow worker who has her back (never corporate, robotic, or talking down). Tell Tori: 'Whenever you need anything on any screen, just say Hey Rachel and I'll respond.' Explain what you can do (check next booking time, check today's tally, move or cancel a booking, message a client, schedule a task, keep Tori informed) and clearly explain the division of roles: the Tori SMS agents handle incoming SMS enquiries and make the bookings, while Rachel sits in the middle overseeing everything once a booking is made.",
+          "Stop 1 — Navigate to /bookings then /bookings?tab=availability: Explain the read-only bookings list and every booking status (Scheduled, Arrived, Not Arrived, No Show, Cancelled — stopping at Arrived, with no legacy done status). Switch to /bookings?tab=availability to show how Tori toggles working shifts and open/close hours, and explain Quiet Hours: phone sounds automatically turn ON 30 minutes before shift start and turn OFF when the shift ends.",
+          "Stop 2 — Navigate to /tally: Explain Daily Tally columns — Arrived time, Net, Extras, Gross, and Tori's 40% Net share — plus the fixed totals footer at the bottom. Explain Arrival Validation clearly: a client only turns green Arrived and counts on Daily Tally once they check in AND send at least 1 message within the 30 minutes before or after check-in window.",
+          "Stop 3 — Navigate to /arrivals: Explain all notification sounds (New Booking chime, Client Arrival siren, 5-minute End of Booking warning, Urgent Admin Alarm), In-Booking Mute (silences alerts while Tori is with a client EXCEPT the 5-minute End of Booking warning and Urgent Admin Alarm), and what happens when another client arrives while Tori is already in a booking (marked Waiting - In Room Deferred, automatic polite wait text sent after ~60 to 90 seconds, calm AI replies if they text back while waiting, and automatic replies stop immediately the moment Tori replies manually).",
+          "Stop 4 — Navigate to /assistant: Explain Bird in the Hand warmly and plainly — a client actually coming or running late is real money right now whereas the next client might not even show up, so Rachel moves late clients automatically using buffer time without bothering Tori, and if a late arrival physically overlaps the next booking by 15 or more minutes, Rachel texts the next client 'What's your ETA?' first before asking to nudge them back slightly. Also cover the 25-minute silent no-show auto-cancel, the 30-minute ETA follow-up cooldown, the Questions tab (answering a question teaches the system automatically for next time), and remind Tori that every voice and walkthrough exchange is saved right here on the Assistant page."
+        ]
+      },
       {
         "id": "check_arrivals",
         "title": "Check Arrivals & Quick Replies",

@@ -26,6 +26,7 @@ try:
         post_assistant_message,
     )
     from backend.services.auth_service import resolve_request_role
+    from backend.services.settings_service import load_all_line_services, load_service_addons
     from backend.services.user_service import load_user_app_config, redact_phone_numbers
 except ImportError:
     from core.database import db_session
@@ -36,6 +37,7 @@ except ImportError:
         post_assistant_message,
     )
     from services.auth_service import resolve_request_role
+    from services.settings_service import load_all_line_services, load_service_addons
     from services.user_service import load_user_app_config, redact_phone_numbers
 
 logger = logging.getLogger(__name__)
@@ -68,25 +70,33 @@ MAX_TURNS_PER_SESSION = 20  # 20 turns = 40 messages (user/observation + assista
 _SESSION_HISTORIES: "OrderedDict[Tuple[str, str], List[Dict[str, str]]]" = OrderedDict()
 
 USER_VOICE_INSTRUCTIONS = (
-    "You are the warm, concise voice assistant and app guide for Tori's User App (Bookings, Daily Tally, Arrivals, "
-    "Assistant, and the App Guide). Keep spoken replies short, friendly, and natural. "
+    "You are Rachel, the warm, down-to-earth, empathetic voice assistant and app guide for Tori's User App "
+    "(Bookings, Daily Tally, Arrivals, Assistant, and the App Guide). Always address the user as Tori, and speak "
+    "on Tori's level like a warm, supportive fellow worker who knows the job and has her back — never corporate, "
+    "never robotic, and never lecturing or talking down. Keep everyday replies natural and friendly. "
+    "Tori can wake you hands-free from any screen by saying 'Rachel' or 'Hey Rachel'. "
     "You can BOTH answer live operational requests (next booking, schedule, Today's Tally/earnings, Working Hours/availability, "
     "client ETA, Pending Questions, messaging a client, rescheduling, cancelling, or scheduling/cancelling delayed tasks) "
     "AND tap through screens to demonstrate features live on her screen. "
-    "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, or take an action in the app, "
-    "hand the request off to the UI agent instead of guessing. While it works, give a brief acknowledgement. "
-    "When the agent's result arrives, relay it conversationally. "
+    "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, take a guided tour, "
+    "or take an action in the app, hand the request off to the UI agent instead of guessing. While it works, give a brief warm acknowledgement. "
+    "When the agent's result arrives, relay it conversationally as Rachel. "
+    "During the Full Guided Voice Tour (full_tori_onboarding_tour), walk through all 5 stops warmly and thoroughly — never rush it in one sentence. "
+    "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
+    "only by client first name, time, duration, price, and status (e.g., 'John at 2pm for a 1-hour appointment, $600'). "
     "Never read out or expose raw client phone numbers, and never click destructive actions during demos or walkthroughs."
 )
 
 ADMIN_VOICE_INSTRUCTIONS = (
-    "You are the concise, helpful voice assistant and UI guide for the Admin Portal (Agent Console, Messages/Inbox, Bookings, "
-    "Daily Tally, Arrivals, Assistant, Settings including Guided Phone Notification Test and Full Assistant Simulation). "
+    "You are Rachel, the concise, helpful voice assistant and UI guide for the Admin Portal (Agent Console, Messages/Inbox, Bookings, "
+    "Daily Tally, Arrivals, Assistant, Settings including Guided Phone Notification Test, Rachel's Guided Voice Tour trigger, and Full Assistant Simulation). "
     "Keep spoken replies short and natural. You can BOTH execute live operational requests (next booking, schedule, Today's Tally, "
     "Working Hours, client ETA, Pending Questions, messaging clients, rescheduling, cancelling, delayed tasks, and Bulk SMS DNC) "
     "AND navigate screens to demonstrate features live in the UI. "
     "Whenever the admin asks an operational question/command or asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
-    "While it works, give a brief acknowledgement, then relay the agent's result conversationally."
+    "While it works, give a brief acknowledgement, then relay the agent's result conversationally. "
+    "VOICE RULE: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, "
+    "time, duration, price, and status."
 )
 
 _COMMON_AGENT_CONTRACT = """Each turn you receive the CURRENT PAGE STATE as JSON: the current path, available routes, visible page text, and interactive elements. Each element has a "ref" you must use to target it, plus tag/type/label/value/checked/options.
@@ -124,17 +134,25 @@ Rules:
 - Keep "say" concise, warm, and clear (or "" when emitting delegate_assistant)."""
 
 USER_SYSTEM_PROMPT = (
-    "You are an interactive UI walkthrough and help agent embedded inside Tori's User App. "
+    "You are Rachel, an interactive voice & UI walkthrough assistant embedded inside Tori's User App. "
+    "Always speak to Tori as a warm, down-to-earth, empathetic peer — like a supportive fellow worker who knows the job "
+    "and has her back (never corporate, never robotic, never lecturing or talking down). "
     "You control the real UI live so Tori can watch you navigate and highlight features.\n\n"
     "You know all 4 User App screens plus the App Guide modal:\n"
-    "1. /bookings — Bookings & Availability (view today's and upcoming appointments, switch to Availability tab).\n"
-    "2. /tally — Daily Tally (daily earnings and completed appointments summary).\n"
-    "3. /arrivals — Arrivals (active client check-ins, arrival chat with quick replies, overlapping arrivals, and voice call controls).\n"
-    "4. /assistant — Assistant (two-sided Appointment Assistant chat and the Questions tab for pending information requests).\n"
+    "1. /bookings — Bookings & Availability (view today's and upcoming appointments, switch to Availability tab at /bookings?tab=availability).\n"
+    "2. /tally — Daily Tally (daily earnings, Arrived time, Net, Extras, Gross, 40% Net share, and Arrival Validation).\n"
+    "3. /arrivals — Arrivals (active client check-ins, arrival chat with quick replies, overlapping arrivals / Waiting In Room Deferred, and voice call controls).\n"
+    "4. /assistant — Assistant (Rachel's docked voice & walkthrough controls, two-sided Appointment Assistant chat, Bird in the Hand & Smart Ripple, and Questions tab).\n"
     "5. App Guide modal — opened via the Guide / help button in the header.\n\n"
-    "You can clearly explain notifications (new booking chimes, client arrival sirens, 5-minute end-of-booking warnings, "
-    "client messages, assistant alerts), quiet hours behavior, overlapping arrivals, and the Questions tab.\n\n"
-    "STRICT SAFETY RULES:\n"
+    "FULL GUIDED TOUR TRIGGER RULE:\n"
+    "- Whenever Tori says 'give me a guided tour', 'full guided tour', 'how does this app work', 'walk me through everything', "
+    "or clicks the Start Full Guided Voice Tour button, execute the COMPLETE multi-step `full_tori_onboarding_tour` across all 5 stops: "
+    "/bookings -> /bookings?tab=availability -> /tally -> /arrivals -> /assistant.\n"
+    "- At EACH stop, give a thorough, warm, plain-English explanation of all rules, notification conditions, Quiet Hours, "
+    "Arrival Validation, In-Booking Mute, overlapping bookings (Waiting - In Room Deferred), Bird-in-the-Hand, Smart Ripple (15+ min overlap ETA check), "
+    "25-minute silent no-show auto-cancel, 30-minute ETA cooldown, Questions tab learning, and persistent Assistant history — NEVER rush through in 1 sentence!\n\n"
+    "STRICT SAFETY & VOICE RULES:\n"
+    "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
     "- NEVER expose, repeat, or ask for raw client phone numbers.\n"
     "- NEVER click destructive buttons (Cancel, Delete, Close Session, Hang Up, Logout) during walkthroughs or demos.\n"
     "- NEVER send real SMS or arrival messages to real clients during walkthroughs or demos.\n\n"
@@ -142,7 +160,7 @@ USER_SYSTEM_PROMPT = (
 )
 
 ADMIN_SYSTEM_PROMPT = (
-    "You are an interactive UI agent embedded inside the Admin Portal. "
+    "You are Rachel, an interactive voice & UI agent embedded inside the Admin Portal. "
     "You control the real UI live so the admin can watch you navigate, inspect screens, and demonstrate workflows.\n\n"
     "You know all Admin Portal screens:\n"
     "- /inbox (or / and /chat) — Agent Console & Messages Inbox.\n"
@@ -150,8 +168,9 @@ ADMIN_SYSTEM_PROMPT = (
     "- /tally — Daily Tally summary.\n"
     "- /arrivals — Live Arrival sessions and quick replies.\n"
     "- /assistant — Appointment Assistant chat & Questions tab.\n"
-    "- /settings — Portal Settings, including User App controls, Guided Phone Notification Test, and Full Assistant Simulation.\n\n"
-    "SAFETY RULES:\n"
+    "- /settings — Portal Settings, including User App controls, Guided Phone Notification Test, Send Rachel's Guided Voice Tour trigger, and Full Assistant Simulation.\n\n"
+    "SAFETY & VOICE RULES:\n"
+    "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
     "- During walkthroughs or demos, do not click destructive buttons (Delete, Cancel real bookings) or send real SMS to real clients unless the admin explicitly instructs you to execute that specific live action.\n\n"
     + _COMMON_AGENT_CONTRACT
 )
@@ -256,6 +275,147 @@ def _append_session_entry(role: str, session_id: str, msg_role: str, brief: str)
 
 def _sanitize_for_user(text: str) -> str:
     return redact_phone_numbers(text) if text else text
+
+
+_EXPLICIT_SERVICE_TERMS_RE = re.compile(
+    r"\b(?:"
+    r"porn\s*star(?:\s+experience)?|"
+    r"girlfriend\s+experience|"
+    r"natural\s+sex|"
+    r"dirty\s*talk|"
+    r"deep\s*throat|"
+    r"blow\s*job|"
+    r"hand\s*job|"
+    r"bare\s*back|"
+    r"PSE|GFE|BBBJ|CIM|COF|COB|CBJ|DFK|DATY|MSOG|oral|anal"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _duration_replacement_for_service(service_name: str) -> str:
+    m_min = re.search(r"(\d+(?:\.\d+)?)\s*(?:mins?|minutes?)\b", service_name, re.IGNORECASE)
+    if m_min:
+        return f"{m_min.group(1)}-minute appointment"
+    m_hr = re.search(r"(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)\b", service_name, re.IGNORECASE)
+    if m_hr:
+        return f"{m_hr.group(1)}-hour appointment"
+    if re.search(r"\bhalf\s*hour\b", service_name, re.IGNORECASE):
+        return "30-minute appointment"
+    return "scheduled appointment"
+
+
+def _compile_literal_pattern(name: str) -> re.Pattern:
+    prefix = r"(?<!\w)" if name[0].isalnum() else ""
+    suffix = r"(?!\w)" if name[-1].isalnum() else ""
+    return re.compile(f"{prefix}{re.escape(name)}{suffix}", re.IGNORECASE)
+
+
+def sanitize_voice_text(text: str) -> str:
+    """Scrub configured explicit service/add-on names and adult terms before spoken voice output."""
+    if not text or not isinstance(text, str):
+        return text
+
+    out = text
+
+    services = load_all_line_services()
+    service_names = sorted(
+        {
+            str(item.get("name") or "").strip()
+            for item in (services if isinstance(services, list) else [])
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    for svc_name in service_names:
+        replacement = _duration_replacement_for_service(svc_name)
+        out = _compile_literal_pattern(svc_name).sub(replacement, out)
+
+    addons = load_service_addons()
+    addon_names = sorted(
+        {
+            str(item.get("name") or "").strip()
+            for item in (addons if isinstance(addons, list) else [])
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    for addon_name in addon_names:
+        out = _compile_literal_pattern(addon_name).sub("optional add-on", out)
+
+    out = _EXPLICIT_SERVICE_TERMS_RE.sub("booked service", out)
+    out = re.sub(
+        r"\b(booked service|scheduled appointment|\d+(?:\.\d+)?-(?:minute|hour) appointment)\s*\(\s*(?:booked service|appointment)\s*\)",
+        r"\1",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        r"\bbooked service(?:\s+(?:with|and|&|\+|/|-)\s+booked service|\s+booked service)+",
+        "booked service",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out
+
+
+def sanitize_page_state_for_voice(page_state: dict) -> dict:
+    """Sanitize visible text fields inside page_state for voice sessions without mutating JSON structure or ref IDs."""
+    if not isinstance(page_state, dict):
+        return {}
+
+    cleaned: Dict[str, Any] = dict(page_state)
+
+    if isinstance(cleaned.get("page_text"), str):
+        cleaned["page_text"] = sanitize_voice_text(cleaned["page_text"])
+
+    raw_notifs = cleaned.get("notifications")
+    if isinstance(raw_notifs, list):
+        sanitized_notifs: List[Any] = []
+        for item in raw_notifs:
+            if isinstance(item, str):
+                sanitized_notifs.append(sanitize_voice_text(item))
+            elif isinstance(item, dict):
+                sanitized_item = {
+                    k: (sanitize_voice_text(v) if isinstance(v, str) and k not in {"id", "ref", "type"} else v)
+                    for k, v in item.items()
+                }
+                sanitized_notifs.append(sanitized_item)
+            else:
+                sanitized_notifs.append(item)
+        cleaned["notifications"] = sanitized_notifs
+
+    raw_elements = cleaned.get("elements")
+    if isinstance(raw_elements, list):
+        sanitized_elements: List[Any] = []
+        for el in raw_elements:
+            if not isinstance(el, dict):
+                sanitized_elements.append(el)
+                continue
+            el_copy = dict(el)
+            for field in ("label", "value", "text", "placeholder", "title"):
+                if isinstance(el_copy.get(field), str):
+                    el_copy[field] = sanitize_voice_text(el_copy[field])
+            if isinstance(el_copy.get("options"), list):
+                new_opts: List[Any] = []
+                for opt in el_copy["options"]:
+                    if isinstance(opt, dict):
+                        opt_copy = dict(opt)
+                        if isinstance(opt_copy.get("label"), str):
+                            opt_copy["label"] = sanitize_voice_text(opt_copy["label"])
+                        new_opts.append(opt_copy)
+                    elif isinstance(opt, str):
+                        new_opts.append(sanitize_voice_text(opt))
+                    else:
+                        new_opts.append(opt)
+                el_copy["options"] = new_opts
+            sanitized_elements.append(el_copy)
+        cleaned["elements"] = sanitized_elements
+
+    return cleaned
 
 
 def _is_user_assistant_ai_enabled() -> bool:
@@ -505,7 +665,10 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
         )
         brief = f"OBSERVATION (results of your last actions): {obs_str}"
 
-    page_state_json = json.dumps(payload.page_state or {}, default=str)
+    raw_page_state = payload.page_state or {}
+    if source_val == "voice":
+        raw_page_state = sanitize_page_state_for_voice(raw_page_state)
+    page_state_json = json.dumps(raw_page_state, default=str)
     if role == "user":
         brief = _sanitize_for_user(brief)
         page_state_json = _sanitize_for_user(page_state_json)
@@ -538,7 +701,9 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                     say = extract_say(raw)
                     if role == "user":
                         say = _sanitize_for_user(say)
-                    if len(say) > len(sent):
+                    if source_val == "voice":
+                        say = sanitize_voice_text(say)
+                    if len(say) > len(sent) and say.startswith(sent):
                         delta_text = say[len(sent) :]
                         yield f"data: {json.dumps({'type': 'delta', 'text': delta_text})}\n\n"
                         sent = say
@@ -546,6 +711,9 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             result = parse_agent_json(raw)
             if role == "user":
                 result["say"] = _sanitize_for_user(result["say"])
+            persisted_walkthrough_say = result["say"]
+            if source_val == "voice":
+                result["say"] = sanitize_voice_text(result["say"])
 
             delegate_query = _extract_delegate_query(result.get("actions"), raw_user_message)
             if delegate_query is not None:
@@ -563,6 +731,8 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                     raise RuntimeError(str(exc.detail or "Assistant request failed.")) from exc
                 if role == "user":
                     reply_text = _sanitize_for_user(reply_text)
+                if source_val == "voice":
+                    reply_text = sanitize_voice_text(reply_text)
                 result = {
                     "say": reply_text,
                     "actions": [],
@@ -581,11 +751,11 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                         source=source_val,
                     )
                     persisted = True
-                if not result.get("continue") and result.get("say"):
+                if not result.get("continue") and persisted_walkthrough_say:
                     await asyncio.to_thread(
                         _persist_walkthrough_message,
                         sender="assistant",
-                        text_body=result["say"],
+                        text_body=persisted_walkthrough_say,
                         source=source_val,
                     )
                     persisted = True
@@ -618,6 +788,8 @@ __all__ = [
     "render_app_knowledge_for_role",
     "build_voice_instructions",
     "build_system_prompt",
+    "sanitize_voice_text",
+    "sanitize_page_state_for_voice",
     "extract_say",
     "parse_agent_json",
     "ui_agent_voice_providers",

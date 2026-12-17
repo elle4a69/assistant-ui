@@ -604,6 +604,84 @@ def start_admin_guided_notification_test(
     }
 
 
+@router.post("/api/admin/user-guided-tour/trigger")
+def trigger_admin_user_guided_tour(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Admin-only remote trigger to invite Tori to start Rachel's Full Guided Voice Tour on her phone."""
+    _require_admin_role(request)
+    cfg = load_user_app_config()
+    if not bool(cfg.get("userAssistantAiEnabled", True)):
+        raise HTTPException(
+            status_code=409,
+            detail="User Assistant AI is currently disabled in Settings. Enable it before sending Rachel's guided tour.",
+        )
+
+    now_utc = datetime.utcnow()
+    test_id = str(uuid.uuid4())
+    alert_id = f"guided-tour:{test_id}"
+    ack_endpoint = f"/api/user/test-notification-receipt/{test_id}/ack"
+
+    run = UserNotificationTestRun(
+        id=test_id,
+        event_type="guided_voice_tour_invite",
+        alert_id=alert_id,
+        user_app_event_id=None,
+        simulate_in_booking=False,
+        bypass_quiet_rules=True,
+        status="sent",
+        suppression_reason=None,
+        created_at=now_utc,
+    )
+    db.add(run)
+    db.commit()
+
+    envelope = {
+        "category": "appointment_assistant",
+        "behavior": "burst",
+        "burstCount": 1,
+        "forceMaxAlarmVolume": False,
+        "title": "Rachel — Guided Voice Tour",
+        "bodyLines": [
+            "Rachel is ready to give you a guided voice tour of how your app, notifications, arrivals, and assistant work.",
+        ],
+        "ackEndpoint": ack_endpoint,
+        "allowAck": True,
+        "deepLinkPath": "/assistant",
+        "isTest": True,
+        "testId": test_id,
+    }
+    event_id = publish_user_event(
+        event_type="guided_voice_tour_invite",
+        payload=envelope,
+        alert_id=alert_id,
+        bypass_quiet_rules=True,
+    )
+    if event_id is None:
+        db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).delete()
+        db.commit()
+        logger.error("Failed to publish guided_voice_tour_invite SSE event (test_id=%s)", test_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to publish Rachel's guided voice tour invite event.",
+        )
+
+    db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).update(
+        {"user_app_event_id": int(event_id)}
+    )
+    db.commit()
+    db.expire(run)
+    refreshed = db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).first()
+    active_conns = get_user_connection_count()
+    return {
+        "ok": True,
+        "activeUserConnections": active_conns,
+        "userOnline": active_conns > 0,
+        "run": serialize_notification_test_run(refreshed or run),
+    }
+
+
 @router.get("/api/admin/test-notifications/status")
 def get_admin_test_notifications_status(
     request: Request,
@@ -859,6 +937,7 @@ __all__ = [
     "silence_user_phone_alarm",
     "trigger_admin_test_notifications",
     "start_admin_guided_notification_test",
+    "trigger_admin_user_guided_tour",
     "get_admin_test_notifications_status",
     "get_pending_user_test_notifications",
     "acknowledge_user_test_notification",

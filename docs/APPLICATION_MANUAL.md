@@ -33,23 +33,29 @@
 - **Overlapping Arrivals**: If a second client checks in while Tori is still in an active booking, their card shows **`Waiting (In Room Deferred)`** and the system automatically sends a polite wait SMS.
 - **Anonymized Voice Calling**: Provider-initiated WebRTC calling lets Tori speak with a checked-in client directly through the browser/app without revealing phone numbers.
 
-### 1.5 Unified Appointment Assistant (`/assistant`)
-The Assistant page combines live voice, interactive walkthroughs, operational commands, and client Q&A in one unified workspace:
-- **Docked Live Voice & Walkthrough Bar**:
-  - **Start Live Voice / Stop Voice (`gpt-live-1`)**: Hands-free conversational voice with live status badge (`Listening` / `Thinking` / `Speaking`), live caption strip, and `Stop Walkthrough` button during live DOM tours.
-  - **Voice Settings Popover**: Choose GPT-Live voice (`marin`, `cedar`, `quartz`, `ripple`, `vesper`, `willow`, `stone`, `gleam`, `meridian`, `bossa`, `tempo`, `beacon`, `delta`, `cinder`), toggle Wake Word & phrase (automatically disabled where browser speech recognition is unavailable, such as Android WebView), set Auto-Sleep timeout (`Never`, `30s`, `60s`, `2m`, `5m`), and select Walkthrough Speed (`slow`, `realistic`, `fast`).
+### 1.5 Rachel — Unified Voice & Appointment Assistant (`/assistant`)
+The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice assistant and app guide — combining live voice, interactive walkthroughs, operational commands, and client Q&A in one unified workspace:
+- **Docked Rachel Voice & Walkthrough Bar**:
+  - **Talk to Rachel / Stop Rachel (`gpt-live-1`)**: Hands-free conversational voice with live status badge (`Listening` / `Thinking` / `Speaking`), live caption strip, and `Stop Walkthrough` button during live DOM tours.
+  - **Start Full Guided Voice Tour with Rachel**: Launches Rachel's 5-stop live spoken walkthrough (`/bookings` -> `/bookings?tab=availability` -> `/tally` -> `/arrivals` -> `/assistant`) covering Bookings, Quiet Hours, Daily Tally & Arrival Validation, Notifications & Overlapping Arrivals, and Bird-in-the-Hand / Smart Ripple.
+  - **Rachel Settings Popover**: Choose GPT-Live voice (`marin`, `cedar`, `quartz`, `ripple`, `vesper`, `willow`, `stone`, `gleam`, `meridian`, `bossa`, `tempo`, `beacon`, `delta`, `cinder`), toggle Wake Word & phrase (defaults to **`"Rachel"`** / **`"Hey Rachel"`** and **ON by default**, with passive auto-start safety and automatic disable where browser speech recognition is unavailable), set Auto-Sleep timeout (`Never`, `30s`, `60s`, `2m`, `5m`), and select Walkthrough Speed (`slow`, `realistic`, `fast`).
   - **Quick Action & Walkthrough Chips**: `"What's my next booking?"`, `"Today's tally"`, `"Tour my app"`, and `"Show me how to check arrivals"`.
+- **3 Ways to Start Rachel's Full Guided Voice Tour**:
+  1. Say **`"Hey Rachel, give me a guided tour"`** (or click **`Start Full Guided Voice Tour with Rachel`** in the docked bar on `/assistant`).
+  2. Open the **`Guide`** modal from the top/bottom bar and tap **`Start Full Guided Voice Tour with Rachel`**.
+  3. Admin can remotely send an invite to Tori's phone via **`Settings -> Send Rachel's Guided Voice Tour to Tori's Phone`** (`POST /api/admin/user-guided-tour/trigger`), which opens a friendly accept/decline popup on Tori's screen.
+- **Explicit-Service Voice Sanitizer**: In live voice mode (`source="voice"`), the server automatically scrubs configured service/add-on names and explicit adult service terms/acronyms from page state and spoken replies (preserving client first name, time, duration such as `"1-hour appointment"`, and `$price`) while leaving the persisted text chat record untouched.
 - **Chat Tab**:
-  - Ask live operational questions (next booking, late clients, ETAs, Today's Tally, Working Hours, Pending Questions) or issue actions (message a client, reschedule, cancel, or schedule/cancel a delayed task such as *"Cancel Davo in 25 minutes if he hasn't arrived"*).
+  - Ask Rachel live operational questions (next booking, late clients, ETAs, Today's Tally, Working Hours, Pending Questions) or issue actions (message a client, reschedule, cancel, or schedule/cancel a delayed task such as *"Cancel Davo in 25 minutes if he hasn't arrived"*).
   - Type walkthrough prompts (e.g., *"Show me..."*, *"Tour my app"*, *"Take me to..."*) to launch a live `GhostCursor` walkthrough right from the chat composer.
   - Every voice exchange and walkthrough turn from **any** page is persisted chronologically here with subtle **`Voice`** and **`Walkthrough`** badges.
 - **Questions Tab**:
   - Lists pending forwarded client questions (Information Requests).
   - Type an answer and click **Save & Reply**: the system saves the answer to `learned_information.jsonl` automatically (even if the SMS conversation already moved on, recorded as `saved_only`) and replies to the client when still relevant.
 
-### 1.6 Cross-Page Floating Voice & Walkthrough Orb
-- Visible on `/bookings`, `/tally`, and `/arrivals`, and automatically hidden on `/assistant` (where controls are docked in the top bar).
-- Operates the exact same `gpt-live-1` voice assistant, operational tools, and `GhostCursor` walkthroughs from any screen, logging every exchange back to `/assistant`.
+### 1.6 Cross-Page Floating Rachel Voice & Walkthrough Orb
+- Visible on `/bookings`, `/tally`, and `/arrivals`, and automatically hidden on `/assistant` (where Rachel's controls are docked in the top bar).
+- Operates Rachel (`gpt-live-1` voice assistant, default wake word `"Rachel"` / `"Hey Rachel"`, operational tools, and `GhostCursor` walkthroughs) from any screen, logging every exchange back to `/assistant`.
 
 ### 1.7 Notifications & Quiet Hours
 - **Alert Types**: New Booking chime, Client Arrival siren, 5-minute End of Booking warning, Client Messages, Assistant Alerts, and Manual Admin Siren.
@@ -85,7 +91,7 @@ The Assistant page combines live voice, interactive walkthroughs, operational co
   - `userEnabled` (enable/disable Tori's login) and credential management.
   - **`userAssistantAiEnabled` Kill Switch**: Turning this off immediately blocks Tori's Assistant chat, `/api/ui-agent/voice/providers` (`{"openai": false}`), `/api/ui-agent/voice/openai/session` (`403`), and `/api/ui-agent/chat/stream` (`403`) while Admin retains full access.
   - `muteAudioDuringActiveBooking`, Quiet Hours, and Arrival Window configuration.
-- **1-Click Guided Phone Notification Test**: Send a live test alert to Tori's Android device in either **`Pop-up Only`** or **`Pop-up & Audio Alarm`** mode.
+- **1-Click Guided Phone Notification Test & Remote Rachel Guided Voice Tour**: Send a live test alert to Tori's Android device in either **`Pop-up Only`** or **`Pop-up & Audio Alarm`** mode, or click **`Send Rachel's Guided Voice Tour to Tori's Phone`** (`POST /api/admin/user-guided-tour/trigger`, failing closed with `409` if `userAssistantAiEnabled` is off) to pop up a friendly voice-tour invite on Tori's phone with live delivery/accepted/declined status tracking.
 - **Full 6-Scenario Assistant Simulation**: Runs all 6 autonomous appointment workflow scenarios against an isolated in-memory SQLite database with zero real SMS dispatches, zero Google Calendar mutations, and zero phone alerts.
 - **SMS Transport & WebRTC**: Dual-active inbound webhooks (`android-sms-gateway` + `MobileMessage`), outbound provider switch, service/add-on catalogue, and WebRTC TURN / `webrtcForceRelay` privacy settings.
 

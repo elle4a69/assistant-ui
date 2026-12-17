@@ -2,18 +2,22 @@ import { useEffect } from 'react'
 import {
   BellRing,
   Clock,
+  Compass,
   HelpCircle,
   Info,
   LayoutGrid,
   VolumeX,
   X,
 } from 'lucide-react'
+import { useVoice } from './ui-agent'
 
 interface UserGuideModalProps {
   onClose: () => void
 }
 
 export default function UserGuideModal({ onClose }: UserGuideModalProps) {
+  const voice = useVoice()
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -65,6 +69,35 @@ export default function UserGuideModal({ onClose }: UserGuideModalProps) {
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4 text-[13px] leading-relaxed text-slate-700">
+          {/* Interactive Guided Voice Tour with Rachel */}
+          <section className="rounded-xl border border-indigo-300 bg-gradient-to-r from-indigo-50 to-cyan-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <Compass className="h-4 w-4 shrink-0 text-indigo-600" />
+                <h3 className="text-sm font-black text-indigo-950">
+                  Prefer a Live Spoken Walkthrough?
+                </h3>
+              </div>
+              <p className="text-xs text-indigo-900/80">
+                Let <strong className="text-indigo-950">Rachel</strong> walk you through every screen, notification rule,
+                overlapping arrival, and Bird-in-the-Hand live with voice. You can also say{' '}
+                <strong className="text-indigo-950">&ldquo;Hey Rachel&rdquo;</strong> anytime on any screen.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="user-guide-start-tour-button"
+              onClick={() => {
+                onClose()
+                void voice.startGuidedTour()
+              }}
+              className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-500 cursor-pointer transition-colors"
+            >
+              <Compass className="h-4 w-4" />
+              Start Full Guided Voice Tour with Rachel
+            </button>
+          </section>
+
           {/* 1. Your 4 Main Screens */}
           <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
             <div className="flex items-center gap-2">

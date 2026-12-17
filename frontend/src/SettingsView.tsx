@@ -116,6 +116,7 @@ import {
   silenceUserPhoneAlarm,
   triggerAdminTestNotifications,
   startAdminGuidedNotificationTest,
+  triggerAdminUserGuidedTour,
   getAdminTestNotificationsStatus,
   UserNotificationTestRunItem,
   TestNotificationTriggerType,
@@ -388,6 +389,7 @@ export default function SettingsView() {
   const [testNotifUserOnline, setTestNotifUserOnline] = useState(false);
   const [testNotifTriggering, setTestNotifTriggering] = useState(false);
   const [testNotifGuidedStarting, setTestNotifGuidedStarting] = useState(false);
+  const [guidedTourTriggering, setGuidedTourTriggering] = useState(false);
   const [testNotifSilencing, setTestNotifSilencing] = useState(false);
   const [testNotifPollingActive, setTestNotifPollingActive] = useState(false);
   const [testNotifFeedback, setTestNotifFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -5443,7 +5445,7 @@ export default function SettingsView() {
                 <button
                   type="button"
                   data-testid="test-notifications-run-guided"
-                  disabled={testNotifGuidedStarting || testNotifTriggering}
+                  disabled={testNotifGuidedStarting || testNotifTriggering || guidedTourTriggering}
                   onClick={async () => {
                     setTestNotifGuidedStarting(true);
                     setTestNotifFeedback(null);
@@ -5473,6 +5475,52 @@ export default function SettingsView() {
                   className="shrink-0 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
                 >
                   {testNotifGuidedStarting ? 'Starting Guided Test...' : 'Run Guided Phone Test'}
+                </button>
+              </div>
+
+              {/* Remote Trigger: Send Rachel's Guided Voice Tour to Tori's Phone */}
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-amber-950">Rachel&apos;s Guided Voice Tour</div>
+                  <p className="text-[10px] text-amber-900/80 mt-0.5 leading-relaxed">
+                    Pops up a friendly prompt on Tori&apos;s phone inviting Rachel to walk her through Bookings, Daily Tally, Arrivals, Notifications, and Bird-in-the-Hand live with voice.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-send-guided-tour-btn"
+                  disabled={guidedTourTriggering || testNotifGuidedStarting || testNotifTriggering}
+                  onClick={async () => {
+                    setGuidedTourTriggering(true);
+                    setTestNotifFeedback(null);
+                    try {
+                      const res = await triggerAdminUserGuidedTour();
+                      setTestNotifActiveConnections(Number(res.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(res.userOnline));
+                      const latest = await getAdminTestNotificationsStatus();
+                      setTestNotifActiveConnections(Number(latest.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(latest.userOnline));
+                      setTestNotifRuns(Array.isArray(latest.runs) ? latest.runs : []);
+                      testNotifPollUntilRef.current = Date.now() + 180_000;
+                      setTestNotifPollingActive(true);
+                      setTestNotifFeedback({
+                        type: 'success',
+                        text: 'Sent Rachel\u2019s Guided Voice Tour invite to Tori\u2019s phone. Watching for delivery / accepted / declined...',
+                      });
+                    } catch (err: any) {
+                      setTestNotifFeedback({
+                        type: 'error',
+                        text: err?.message || 'Failed to send Rachel\u2019s guided voice tour.',
+                      });
+                    } finally {
+                      setGuidedTourTriggering(false);
+                    }
+                  }}
+                  className="shrink-0 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  {guidedTourTriggering
+                    ? 'Sending Tour Invite...'
+                    : 'Send Rachel\u2019s Guided Voice Tour to Tori\u2019s Phone'}
                 </button>
               </div>
 
@@ -5713,6 +5761,7 @@ export default function SettingsView() {
                     {testNotifRuns.map((run) => {
                       const labelMap: Record<string, string> = {
                         test_notification_invite: 'Guided Test Invite',
+                        guided_voice_tour_invite: "Rachel's Guided Voice Tour",
                         new_booking: 'New Booking',
                         customer_arrival: 'Client Arrival',
                         booking_end_warning: 'End of Booking Time',
