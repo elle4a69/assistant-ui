@@ -526,7 +526,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               <button
                 type="button"
                 data-testid="assistant-start-guided-tour-btn"
-                disabled={agent.busy || sending}
+                disabled={agent.busy || voice.tourActive || sending}
                 onClick={() => void voice.startGuidedTour()}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/30 disabled:opacity-45 cursor-pointer transition-colors"
               >
@@ -544,7 +544,13 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                   }`}
                 >
                   <AudioLines className="h-3 w-3 animate-pulse" />
-                  {agent.busy ? 'Thinking' : voice.state === 'speaking' ? 'Speaking' : 'Listening'}
+                  {voice.state === 'speaking'
+                    ? 'Speaking'
+                    : voice.tourActive
+                      ? 'Guided Tour'
+                      : agent.busy
+                        ? 'Thinking'
+                        : 'Listening'}
                   {voice.idleLeft !== null && voice.idleLeft <= 10 && (
                     <span className="ml-0.5 text-amber-300">· {Math.max(voice.idleLeft, 0)}s</span>
                   )}
@@ -558,11 +564,14 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 </span>
               )}
 
-              {agent.busy && (
+              {(agent.busy || voice.tourActive) && (
                 <button
                   type="button"
                   data-testid="assistant-stop-walkthrough-btn"
-                  onClick={agent.stop}
+                  onClick={() => {
+                    voice.stopGuidedTour();
+                    agent.stop();
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                 >
                   <Square className="h-3 w-3 fill-current" />

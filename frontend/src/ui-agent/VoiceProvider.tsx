@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useAgent } from './AgentProvider';
+import { GUIDED_TOUR_CHAPTERS, isGuidedTourRequest } from './guidedTour';
 import { startOpenAILive, type OpenAILiveConnection } from './openaiLive';
 import { startWakeListener, wakeSupported } from './wakeWord';
 
@@ -51,6 +52,8 @@ export interface VoiceContextValue {
   error: string;
   start: (opts?: VoiceStartOptions) => Promise<void>;
   startGuidedTour: () => Promise<void>;
+  stopGuidedTour: () => void;
+  tourActive: boolean;
   stop: () => void;
   toggle: () => void;
   active: boolean;
@@ -134,8 +137,9 @@ export function VoiceProvider({
   children: ReactNode;
   apiBase?: string;
 }) {
-  const { send, busy } = useAgent();
+  const { send, busy, navigateAndPoint, clearPointer } = useAgent();
   const [available, setAvailable] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
   const [voice, setVoice] = usePersisted<string>('ui_agent_voice', 'marin');
   const [wakeEnabled, setWakeEnabledPersisted] = usePersisted<boolean>('ui_agent_wake_enabled', true);
   const [wakePhrase, setWakePhrase] = usePersisted<string>('ui_agent_wake_phrase', 'Rachel');
@@ -167,8 +171,80 @@ export function VoiceProvider({
   }, []);
 
   const conn = useRef<OpenAILiveConnection | null>(null);
+  const tourAbortRef = useRef<AbortController | null>(null);
   const sendRef = useRef(send);
   sendRef.current = send;
+  const navigateAndPointRef = useRef(navigateAndPoint);
+  navigateAndPointRef.current = navigateAndPoint;
+  const clearPointerRef = useRef(clearPointer);
+  clearPointerRef.current = clearPointer;
+
+  const stopGuidedTour = useCallback(() => {
+    if (tourAbortRef.current) {
+      tourAbortRef.current.abort();
+      tourAbortRef.current = null;
+    }
+    setTourActive(false);
+    clearPointerRef.current();
+  }, []);
+
+  const runGuidedTourOnActiveConnection = useCallback(async () => {
+    if (!conn.current) return;
+    if (tourAbortRef.current) {
+      tourAbortRef.current.abort();
+    }
+    const ac = new AbortController();
+    tourAbortRef.current = ac;
+    setTourActive(true);
+    touch();
+
+    const waitCancellable = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (ac.signal.aborted) {
+          resolve();
+          return;
+        }
+        const t = window.setTimeout(() => {
+          ac.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          window.clearTimeout(t);
+          resolve();
+        };
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    try {
+      for (let i = 0; i < GUIDED_TOUR_CHAPTERS.length; i++) {
+        if (ac.signal.aborted || !conn.current) break;
+        const chapter = GUIDED_TOUR_CHAPTERS[i];
+        touch();
+        await navigateAndPointRef.current(chapter.path, chapter.targetSelectors, chapter.label);
+        if (ac.signal.aborted || !conn.current) break;
+
+        const outcome = await conn.current.speakAndWait(chapter.instruction, {
+          signal: ac.signal,
+        });
+        touch();
+        if (outcome === 'interrupted' || outcome === 'aborted') {
+          break;
+        }
+        if (i < GUIDED_TOUR_CHAPTERS.length - 1 && !ac.signal.aborted) {
+          await waitCancellable(400);
+        }
+      }
+    } finally {
+      if (tourAbortRef.current === ac) {
+        tourAbortRef.current = null;
+      }
+      setTourActive(false);
+      clearPointerRef.current();
+    }
+  }, [touch]);
+
+  const runGuidedTourRef = useRef(runGuidedTourOnActiveConnection);
+  runGuidedTourRef.current = runGuidedTourOnActiveConnection;
 
   useEffect(() => {
     let cancelled = false;
@@ -184,6 +260,8 @@ export function VoiceProvider({
       });
     return () => {
       cancelled = true;
+      tourAbortRef.current?.abort();
+      tourAbortRef.current = null;
       conn.current?.stop();
     };
   }, [apiBase]);
@@ -194,6 +272,11 @@ export function VoiceProvider({
       return;
     }
     setCaption('');
+    if (isGuidedTourRequest(text)) {
+      reply("Starting the guided tour now — stay quiet for a second while I open Bookings.");
+      void runGuidedTourRef.current();
+      return;
+    }
     const said = await sendRef.current(text, { source: 'voice' });
     reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
   }, []);
@@ -226,6 +309,12 @@ export function VoiceProvider({
             setState(st);
           },
           onEnd: () => {
+            if (tourAbortRef.current) {
+              tourAbortRef.current.abort();
+              tourAbortRef.current = null;
+            }
+            setTourActive(false);
+            clearPointerRef.current();
             conn.current = null;
             setState('off');
             setCaption('');
@@ -248,27 +337,18 @@ export function VoiceProvider({
         resolveReady = resolve;
       });
       await start({
-        initialInstruction:
-          "Hi Tori, I'm Rachel! I'm starting your full guided tour now — sit back and interrupt me anytime if you have a question.",
         onReady: () => resolveReady?.(),
       });
       if (conn.current) {
         await Promise.race([
           readyPromise,
-          new Promise<void>((resolve) => window.setTimeout(resolve, 6000)),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 8000)),
         ]);
       }
     }
 
     if (conn.current) {
-      await sendRef.current(FULL_GUIDED_TOUR_PROMPT, {
-        source: 'voice',
-        onStepSay: (s) => {
-          conn.current?.instruct(
-            `Speak this warmly and naturally to Tori as Rachel, never reading explicit service names: ${s}`,
-          );
-        },
-      });
+      await runGuidedTourRef.current();
       return;
     }
 
@@ -276,8 +356,9 @@ export function VoiceProvider({
   }, [available, start]);
 
   const stop = useCallback(() => {
+    stopGuidedTour();
     conn.current?.stop();
-  }, []);
+  }, [stopGuidedTour]);
 
   const toggle = useCallback(() => {
     if (conn.current) {
@@ -321,8 +402,8 @@ export function VoiceProvider({
   }, [wakeEnabled, wakePhrase, state, available, start, setWakeEnabledPersisted]);
 
   useEffect(() => {
-    if (busy) touch();
-  }, [busy, touch]);
+    if (busy || tourActive) touch();
+  }, [busy, tourActive, touch]);
 
   useEffect(() => {
     if (state === 'off' || state === 'connecting' || !sleepAfter) {
@@ -330,7 +411,7 @@ export function VoiceProvider({
       return undefined;
     }
     const timer = window.setInterval(() => {
-      if (busy) touch();
+      if (busy || tourActive) touch();
       const left = Math.ceil(sleepAfter - (Date.now() - lastActive.current) / 1000);
       setIdleLeft(left);
       if (left <= 0) {
@@ -344,7 +425,7 @@ export function VoiceProvider({
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [state, sleepAfter, busy, touch, wakeEnabled, wakePhrase]);
+  }, [state, sleepAfter, busy, tourActive, touch, wakeEnabled, wakePhrase]);
 
   const value: VoiceContextValue = {
     available,
@@ -359,6 +440,8 @@ export function VoiceProvider({
     error,
     start,
     startGuidedTour,
+    stopGuidedTour,
+    tourActive,
     stop,
     toggle,
     active: state !== 'off',

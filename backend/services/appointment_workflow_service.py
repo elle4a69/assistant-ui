@@ -609,7 +609,7 @@ def _call_workflow_openai(*, system_prompt: str, user_prompt: str, expect_json: 
     ai_client = _dyn("openai_client", openai_client)
     if ai_client is None:
         raise RuntimeError("OpenAI client is not configured.")
-    model = os.getenv("APPOINTMENT_ASSISTANT_MODEL", "gpt-5.6-terra")
+    model = os.getenv("APPOINTMENT_ASSISTANT_MODEL", "gpt-6-luna")
     response = ai_client.responses.create(
         model=model,
         input=[

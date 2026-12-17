@@ -13,9 +13,19 @@ export interface OpenAILiveOptions {
   onEnd: () => void;
 }
 
+export type SpeakAndWaitResult = 'completed' | 'interrupted' | 'aborted' | 'timeout';
+
+export interface SpeakAndWaitOptions {
+  silenceMs?: number;
+  startTimeoutMs?: number;
+  maxWaitMs?: number;
+  signal?: AbortSignal;
+}
+
 export interface OpenAILiveConnection {
   stop: () => void;
   instruct: (content: string) => boolean;
+  speakAndWait: (instruction: string, opts?: SpeakAndWaitOptions) => Promise<SpeakAndWaitResult>;
 }
 
 const waitIce = (pc: RTCPeerConnection): Promise<void> =>
@@ -81,7 +91,23 @@ export const startOpenAILive = async ({
   let heard = '';
   let ended = false;
   let started = false;
+  let lastOutputTranscriptAt = 0;
+  let speakingResetTimer: number | null = null;
   const pendingInstructions: string[] = [];
+
+  type SpeechWaiter = {
+    onOutputDelta: () => void;
+    onInputDelta: (delta: string) => void;
+    onClose: () => void;
+  };
+  const speechWaiters = new Set<SpeechWaiter>();
+
+  const clearSpeakingResetTimer = () => {
+    if (speakingResetTimer !== null) {
+      window.clearTimeout(speakingResetTimer);
+      speakingResetTimer = null;
+    }
+  };
 
   const sendInstruction = (content: string, eventId?: string): boolean => {
     const trimmed = content.trim();
@@ -90,13 +116,16 @@ export const startOpenAILive = async ({
       type: 'session.instructions.append',
       event_id: eventId || `inst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       delegation_id: null,
-      content: trimmed.slice(0, 1800),
+      content: trimmed.slice(0, 2400),
     });
   };
 
   const cleanup = () => {
     if (ended) return;
     ended = true;
+    clearSpeakingResetTimer();
+    speechWaiters.forEach((w) => w.onClose());
+    speechWaiters.clear();
     mic.getTracks().forEach((t) => t.stop());
     try {
       dc.close();
@@ -144,11 +173,25 @@ export const startOpenAILive = async ({
         }
         onReady?.();
       } else if (ev.type === 'session.input_transcript.delta') {
-        heard += ev.delta || '';
+        const delta = ev.delta || '';
+        heard += delta;
         onCaption(heard);
+        clearSpeakingResetTimer();
         onStatus('listening');
+        if (delta) {
+          speechWaiters.forEach((w) => w.onInputDelta(delta));
+        }
       } else if (ev.type === 'session.output_transcript.delta') {
+        lastOutputTranscriptAt = Date.now();
         onStatus('speaking');
+        clearSpeakingResetTimer();
+        speakingResetTimer = window.setTimeout(() => {
+          speakingResetTimer = null;
+          if (!ended && Date.now() - lastOutputTranscriptAt >= 1750) {
+            onStatus('listening');
+          }
+        }, 1800);
+        speechWaiters.forEach((w) => w.onOutputDelta());
       } else if (ev.type === 'session.delegation.created' && ev.delegation?.id) {
         const id = ev.delegation.id;
         window.setTimeout(() => {
@@ -217,6 +260,114 @@ export const startOpenAILive = async ({
       }
       pendingInstructions.push(trimmed);
       return true;
+    },
+    speakAndWait: async (
+      instruction: string,
+      opts: SpeakAndWaitOptions = {},
+    ): Promise<SpeakAndWaitResult> => {
+      const {
+        silenceMs = 1900,
+        startTimeoutMs = 7000,
+        maxWaitMs = 50000,
+        signal,
+      } = opts;
+
+      const trimmed = instruction.trim();
+      if (!trimmed || ended || signal?.aborted) {
+        return 'aborted';
+      }
+
+      if (started) {
+        if (!sendInstruction(trimmed)) {
+          return 'aborted';
+        }
+      } else {
+        pendingInstructions.push(trimmed);
+      }
+
+      let startTimer: number | null = null;
+      let silenceTimer: number | null = null;
+      let maxTimer: number | null = null;
+      let waiter: SpeechWaiter | null = null;
+      let onAbort: (() => void) | null = null;
+
+      try {
+        return await new Promise<SpeakAndWaitResult>((resolve) => {
+          let settled = false;
+          let outputStarted = false;
+          let interruptText = '';
+
+          const finish = (result: SpeakAndWaitResult) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+          };
+
+          const armSilenceTimer = () => {
+            if (silenceTimer !== null) {
+              window.clearTimeout(silenceTimer);
+            }
+            silenceTimer = window.setTimeout(() => {
+              silenceTimer = null;
+              finish('completed');
+            }, silenceMs);
+          };
+
+          startTimer = window.setTimeout(() => {
+            startTimer = null;
+            if (!outputStarted) {
+              finish('timeout');
+            }
+          }, startTimeoutMs);
+
+          maxTimer = window.setTimeout(() => {
+            maxTimer = null;
+            finish(outputStarted ? 'completed' : 'timeout');
+          }, maxWaitMs);
+
+          waiter = {
+            onOutputDelta: () => {
+              if (!outputStarted) {
+                outputStarted = true;
+                interruptText = '';
+                if (startTimer !== null) {
+                  window.clearTimeout(startTimer);
+                  startTimer = null;
+                }
+              }
+              armSilenceTimer();
+            },
+            onInputDelta: (delta: string) => {
+              if (!outputStarted) return;
+              interruptText += delta;
+              if (interruptText.trim().length >= 2) {
+                finish('interrupted');
+              }
+            },
+            onClose: () => {
+              finish('aborted');
+            },
+          };
+          speechWaiters.add(waiter);
+
+          if (signal) {
+            onAbort = () => finish('aborted');
+            if (signal.aborted) {
+              finish('aborted');
+            } else {
+              signal.addEventListener('abort', onAbort, { once: true });
+            }
+          }
+        });
+      } finally {
+        if (startTimer !== null) window.clearTimeout(startTimer);
+        if (silenceTimer !== null) window.clearTimeout(silenceTimer);
+        if (maxTimer !== null) window.clearTimeout(maxTimer);
+        if (waiter) speechWaiters.delete(waiter);
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      }
     },
   };
 };

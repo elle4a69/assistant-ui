@@ -1286,6 +1286,7 @@ function PortalApp({
           {isUser ? (
             <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
               <button
+                data-testid="user-nav-bookings-tab"
                 onClick={() => openUserBookingsTab('bookings')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
                   view === 'bookings'
@@ -1309,6 +1310,7 @@ function PortalApp({
                 Daily Tally
               </button>
               <button
+                data-testid="user-nav-arrivals-tab"
                 onClick={() => navigateTo('arrivals', '/arrivals')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
                   view === 'arrivals'
@@ -1398,6 +1400,7 @@ function PortalApp({
                 Boot Camp
               </button>
               <button
+                data-testid="nav-arrivals-tab"
                 onClick={() => navigateTo('arrivals', '/arrivals')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
                   view === 'arrivals' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'

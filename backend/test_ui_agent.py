@@ -226,6 +226,7 @@ def test_chat_stream_emits_delta_and_result_for_user_and_admin_and_fails_closed(
     )
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-chat")
+    monkeypatch.delenv("UI_AGENT_MODEL", raising=False)
     captured_calls: List[Dict[str, Any]] = []
 
     class FakeStream:
@@ -280,6 +281,8 @@ def test_chat_stream_emits_delta_and_result_for_user_and_admin_and_fails_closed(
         assert results[0]["continue"] is True
 
     assert len(captured_calls) == 2
+    assert captured_calls[0]["model"] == "gpt-6-luna"
+    assert captured_calls[1]["model"] == "gpt-6-luna"
     assert "Tori's User App" in captured_calls[0]["messages"][0]["content"]
     assert "Admin Portal" in captured_calls[1]["messages"][0]["content"]
 
@@ -781,7 +784,17 @@ def test_rachel_persona_and_full_tori_onboarding_tour():
     assert "Tori" in voice_instructions
     assert "Hey Rachel" in voice_instructions
     assert "explicit" in voice_instructions.lower()
-    assert "full_tori_onboarding_tour" in voice_instructions or "Rachel's Full Guided Voice Tour for Tori" in voice_instructions
+    assert "DO NOT try to narrate the tour yourself" in voice_instructions
+    assert "session.delegation.created" in voice_instructions
+    assert "Rachel's Full Guided Voice Tour for Tori" not in voice_instructions
+
+    admin_voice_instructions = ui_agent_routes.build_voice_instructions("admin")
+    assert "DO NOT try to narrate the tour yourself" in admin_voice_instructions
+    assert "session.delegation.created" in admin_voice_instructions
+
+    system_prompt = ui_agent_routes.build_system_prompt("user")
+    assert "full_tori_onboarding_tour" in system_prompt
+    assert "Rachel's Full Guided Voice Tour for Tori" in system_prompt
 
 
 def test_admin_user_guided_tour_trigger_rbac_and_kill_switch(isolated_clients):

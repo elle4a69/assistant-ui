@@ -97,7 +97,9 @@ USER_VOICE_INSTRUCTIONS = (
     "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, take a guided tour, "
     "or take an action in the app, hand the request off to the UI agent instead of guessing. While it works, give a brief warm acknowledgement. "
     "When the agent's result arrives, relay it conversationally as Rachel. "
-    "During the Full Guided Voice Tour (full_tori_onboarding_tour), walk through all 5 stops warmly and thoroughly — never rush it in one sentence. "
+    "Whenever the user asks for a guided tour, full tour, onboarding walkthrough, or to walk them through the app, "
+    "DO NOT try to narrate the tour yourself. Immediately trigger client delegation (session.delegation.created) and say only "
+    "a short 3–5 word acknowledgment like 'Sure thing, let's go!' so the app can physically navigate screen by screen. "
     "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares personal preferences, life details, "
     "recurring habits, or asks you to remember or forget something, hand it off to the UI agent so it saves or forgets it cleanly in long-term memory. "
     "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
@@ -113,6 +115,9 @@ ADMIN_VOICE_INSTRUCTIONS = (
     "AND navigate screens to demonstrate features live in the UI. "
     "Whenever the admin asks an operational question/command or asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
     "While it works, give a brief acknowledgement, then relay the agent's result conversationally. "
+    "Whenever the user asks for a guided tour, full tour, onboarding walkthrough, or to walk them through the app, "
+    "DO NOT try to narrate the tour yourself. Immediately trigger client delegation (session.delegation.created) and say only "
+    "a short 3–5 word acknowledgment like 'Sure thing, let's go!' so the app can physically navigate screen by screen. "
     "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares preferences, recurring habits, or asks you to "
     "remember or forget something, hand it off to the UI agent so it saves or forgets it in long-term memory. "
     "VOICE RULE: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, "
@@ -610,7 +615,12 @@ def load_assistant_app_knowledge(path: Optional[Path] = None) -> Dict[str, Any]:
     return data
 
 
-def render_app_knowledge_for_role(role: str, knowledge: Optional[Dict[str, Any]] = None) -> str:
+def render_app_knowledge_for_role(
+    role: str,
+    knowledge: Optional[Dict[str, Any]] = None,
+    *,
+    include_tour_script: bool = True,
+) -> str:
     """Render a concise, role-scoped app knowledge & walkthrough index for prompt injection."""
     data = knowledge if knowledge is not None else load_assistant_app_knowledge()
     is_admin = role == "admin"
@@ -663,6 +673,8 @@ def render_app_knowledge_for_role(role: str, knowledge: Optional[Dict[str, Any]]
     # 5. Walkthrough playbooks
     lines.append("- Walkthrough Playbooks:")
     for pb in playbooks_map.get("user", []):
+        if not include_tour_script and pb.get("id") == "full_tori_onboarding_tour":
+            continue
         steps = " -> ".join(pb.get("steps", []))
         lines.append(f"  * {pb['title']}: {steps}")
     if is_admin:
@@ -706,7 +718,7 @@ def build_voice_instructions(
     is_test_user: bool = False,
 ) -> str:
     base = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
-    parts = [base, render_app_knowledge_for_role(role)]
+    parts = [base, render_app_knowledge_for_role(role, include_tour_script=False)]
     if username:
         mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
         if mem_ctx:
@@ -721,7 +733,7 @@ def build_system_prompt(
     is_test_user: bool = False,
 ) -> str:
     base = USER_SYSTEM_PROMPT if role == "user" else ADMIN_SYSTEM_PROMPT
-    parts = [base, render_app_knowledge_for_role(role)]
+    parts = [base, render_app_knowledge_for_role(role, include_tour_script=True)]
     if username:
         mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
         if mem_ctx:
@@ -852,7 +864,7 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
 
     _append_session_entry(role, payload.session_id, "user", brief, username=username)
 
-    model_name = (os.getenv("UI_AGENT_MODEL") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+    model_name = (os.getenv("UI_AGENT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna"
 
     async def events():
         raw = ""

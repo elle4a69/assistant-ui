@@ -45,4 +45,12 @@ export {
   startOpenAILive,
   type OpenAILiveConnection,
   type OpenAILiveOptions,
+  type SpeakAndWaitOptions,
+  type SpeakAndWaitResult,
 } from './openaiLive';
+export {
+  GUIDED_TOUR_CHAPTERS,
+  GUIDED_TOUR_TRIGGER_RE,
+  isGuidedTourRequest,
+  type GuidedTourChapter,
+} from './guidedTour';

@@ -61,6 +61,8 @@ export interface AgentContextValue {
   send: (text: string, opts?: AgentSendOptions) => Promise<string | null>;
   stop: () => void;
   reset: () => void;
+  navigateAndPoint: (path: string, targetSelectors: string[], label: string) => Promise<void>;
+  clearPointer: () => void;
   busy: boolean;
   status: string;
   messages: AgentMessageItem[];
@@ -289,11 +291,85 @@ export function AgentProvider({
     setLogs([]);
   }, []);
 
+  const clearPointer = useCallback(() => {
+    setHighlight(null);
+    setCursor((c) => ({ ...c, visible: false, pulse: false }));
+    setStatus('IDLE');
+  }, []);
+
+  const navigateAndPoint = useCallback(
+    async (path: string, targetSelectors: string[], label: string) => {
+      setStatus(`TOUR · ${label.toUpperCase()}`);
+      onNavigateRef.current(path);
+      await new Promise((r) => window.setTimeout(r, 450));
+
+      const isVisible = (el: Element | null): el is HTMLElement => {
+        if (!(el instanceof HTMLElement)) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+
+      const findTarget = (): HTMLElement | null => {
+        for (const raw of targetSelectors) {
+          const sel = raw.trim();
+          if (!sel) continue;
+          if (sel.toLowerCase().startsWith('text:')) {
+            const needle = sel.slice(5).trim().toLowerCase();
+            if (!needle) continue;
+            const candidates = Array.from(
+              document.querySelectorAll('button, a, [role="tab"], [role="button"]'),
+            );
+            const match = candidates.find(
+              (el) =>
+                isVisible(el) &&
+                !el.closest('[data-agent-ignore="true"]') &&
+                (el.textContent || '').trim().toLowerCase().includes(needle),
+            );
+            if (match && isVisible(match)) return match;
+            continue;
+          }
+          try {
+            const matches = Array.from(document.querySelectorAll(sel));
+            const visible = matches.find(
+              (el) => isVisible(el) && !el.closest('[data-agent-ignore="true"]'),
+            );
+            if (visible && isVisible(visible)) return visible;
+          } catch {
+            // Ignore invalid selector syntax and continue to next fallback
+          }
+        }
+        return null;
+      };
+
+      const target = findTarget();
+      if (!target) {
+        setHighlight(null);
+        return;
+      }
+
+      try {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      } catch {
+        // ignore
+      }
+      await new Promise((r) => window.setTimeout(r, 150));
+      ui.point(target, label);
+      ui.clickPulse();
+    },
+    [ui],
+  );
+
   const value = useMemo<AgentContextValue>(
     () => ({
       send,
       stop,
       reset,
+      navigateAndPoint,
+      clearPointer,
       busy,
       status,
       messages,
@@ -304,7 +380,21 @@ export function AgentProvider({
       cursor,
       highlight,
     }),
-    [send, stop, reset, busy, status, messages, logs, speed, role, cursor, highlight],
+    [
+      send,
+      stop,
+      reset,
+      navigateAndPoint,
+      clearPointer,
+      busy,
+      status,
+      messages,
+      logs,
+      speed,
+      role,
+      cursor,
+      highlight,
+    ],
   );
 
   return (
