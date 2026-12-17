@@ -39,6 +39,7 @@ import {
 } from './api';
 import {
   isDiagnosticModeRequest,
+  isGuidedTourRequest,
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
   useAgent,
@@ -235,6 +236,12 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     const trimmed = draft.trim();
     if (!trimmed) return;
     if (sending || agent.busy || isUserAiDisabled) return;
+    if (isGuidedTourRequest(trimmed)) {
+      setDraft('');
+      setError(null);
+      void voice.startGuidedTour();
+      return;
+    }
     if (isDiagnosticModeRequest(trimmed) || WALKTHROUGH_INTENT_RE.test(trimmed)) {
       setDraft('');
       setError(null);
@@ -525,55 +532,24 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               >
                 <div className="p-1.5 space-y-0.5">
                   {!isUserAiDisabled && (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="assistant-start-guided-tour-btn"
-                        disabled={agent.busy || voice.tourActive || sending}
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          void voice.startGuidedTour();
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-200 hover:bg-amber-500/15 disabled:opacity-45 cursor-pointer transition-colors"
-                      >
-                        <Compass className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                        <span>Start Guided Voice Tour</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="assistant-voice-settings-btn"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setVoiceSettingsOpen((prev) => !prev);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer transition-colors"
-                      >
-                        <span className="flex items-center gap-2">
-                          <Settings className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <span>Voice Settings</span>
-                        </span>
-                        {voiceSettingsOpen && (
-                          <span className="text-[10px] font-bold text-amber-300">Open</span>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="assistant-diagnostics-btn"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          voice.openDiagnostics(true);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-cyan-200 hover:bg-cyan-500/15 cursor-pointer transition-colors"
-                      >
-                        <Activity className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-                        <span>Diagnostics</span>
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="assistant-voice-settings-btn"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        setVoiceSettingsOpen((prev) => !prev);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Settings className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span>Voice Settings</span>
+                      </span>
+                      {voiceSettingsOpen && (
+                        <span className="text-[10px] font-bold text-amber-300">Open</span>
+                      )}
+                    </button>
                   )}
 
                   {activeAlerts.length > 0 && (
@@ -677,6 +653,31 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           </div>
         </div>
       </div>
+
+      {/* Row 2: Slim Quick-Action Bar (Guided Tour + Diagnostics) */}
+      {!isUserAiDisabled && (
+        <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="assistant-start-guided-tour-btn"
+            disabled={agent.busy || sending}
+            onClick={() => void voice.startGuidedTour()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45 cursor-pointer transition-colors"
+          >
+            <Compass className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span>Guided Tour</span>
+          </button>
+          <button
+            type="button"
+            data-testid="assistant-diagnostics-btn"
+            onClick={() => voice.openDiagnostics(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer transition-colors"
+          >
+            <Activity className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+            <span>Diagnostics</span>
+          </button>
+        </div>
+      )}
 
       {/* Live-Only Thin Status / Caption Strip (hidden completely when idle) */}
       {(voice.active || voice.tourActive || agent.busy || Boolean(voice.error)) && (

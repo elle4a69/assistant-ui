@@ -6,6 +6,7 @@ import {
   Loader2,
   Pause,
   Play,
+  SkipBack,
   SkipForward,
   Sparkles,
   Square,
@@ -17,6 +18,7 @@ export function GuidedTourBanner() {
   const {
     tourState,
     tourDemoStage,
+    startGuidedTour,
     pauseGuidedTour,
     resumeGuidedTour,
     nextGuidedTourChapter,
@@ -64,6 +66,17 @@ export function GuidedTourBanner() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="guided-tour-restart-btn"
+              onClick={() => void startGuidedTour()}
+              title="Restart tour from Step 1"
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer transition-colors"
+            >
+              <SkipBack className="h-3 w-3" />
+              <span className="hidden sm:inline">Restart</span>
+            </button>
+
             {tourState.paused ? (
               <button
                 type="button"

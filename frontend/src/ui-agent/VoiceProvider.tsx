@@ -907,6 +907,19 @@ export function VoiceProvider({
       'tour_start',
       `${GUIDED_TOUR_CHAPTERS.length} chapters (${flatBeats.length} beats), voice=${voice}`,
     );
+    if (tourAbortRef.current) {
+      tourAbortRef.current.abort();
+      tourAbortRef.current = null;
+      if (tourAudioRef.current) {
+        try {
+          tourAudioRef.current.pause();
+          tourAudioRef.current.removeAttribute('src');
+          tourAudioRef.current.load();
+        } catch {
+          // ignore
+        }
+      }
+    }
     unlockAudioElement(tourAudioRef);
     stopGreetingAudio();
 
@@ -917,9 +930,6 @@ export function VoiceProvider({
       activeConn.stop();
     }
 
-    if (tourAbortRef.current) {
-      tourAbortRef.current.abort();
-    }
     const ac = new AbortController();
     tourAbortRef.current = ac;
     tourPausedRef.current = false;

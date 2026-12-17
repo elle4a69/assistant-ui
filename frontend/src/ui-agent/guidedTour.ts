@@ -42,7 +42,7 @@ export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
     targetSelectors: ['[data-testid="user-nav-bookings-tab"]', 'text:Bookings', 'main'],
     pointerLabel: '1/8 · Bookings',
     spokenScript:
-      "Hey Tori, I'm Rachel! Whenever you need anything on any screen, just say 'Hey Rachel'. Now I'm opening your Bookings screen — Tori SMS agents take bookings while I sit in the middle overseeing everything, and your read-only list stops at Arrived.",
+      "Hey Tori, I'm Rachel! Whenever you need anything on any screen, just say 'Hey Rachel'. Now I'm opening your Bookings hub — use the Bookings, Arrivals, and Tally switcher and shared Date Picker at the top to move through your day. Tori SMS agents take bookings while I sit in the middle overseeing everything, and your read-only list stops at Arrived.",
     beats: [
       {
         id: 'intro_hello',
@@ -57,11 +57,11 @@ export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
       {
         id: 'intro_roles',
         pointSelectors: ['[data-testid="user-nav-bookings-tab"]', 'text:Bookings', 'main'],
-        pointerLabel: '1/8 · Bookings & Roles',
+        pointerLabel: '1/8 · Bookings Hub & Roles',
         demoStage: 'none',
         pauseAfterMs: 1450,
         spokenText:
-          "Now I'm opening your Bookings screen. Quick thing on how we split the work — the Tori SMS agents handle enquiries and take bookings, while I sit right in the middle overseeing everything once a booking is made.",
+          "Now I'm opening your Bookings hub. Right at the top you have the Bookings, Arrivals, and Tally switcher with a shared Date Picker underneath so you can flip through any day in one place. Quick thing on how we split the work — the Tori SMS agents handle enquiries and take bookings, while I sit right in the middle overseeing everything once a booking is made.",
       },
       {
         id: 'intro_readonly',
@@ -98,22 +98,22 @@ export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
   {
     id: 'availability_and_quiet_hours',
     title: 'Availability & Quiet Hours',
-    path: '/bookings?tab=availability',
-    targetSelectors: ['text:Availability', '[data-testid="user-nav-bookings-tab"]', 'main'],
+    path: '/availability',
+    targetSelectors: ['[data-testid="user-nav-availability-tab"]', 'text:Availability', 'main'],
     pointerLabel: '3/8 · Availability',
     spokenScript:
-      "Now watch — I'm tapping on the Availability tab right here. Your phone audio alerts turn on 30 minutes before your shift starts, and turn off when your shift ends.",
+      "Now watch — I'm tapping on your Availability tab right here. Your phone audio alerts turn on 30 minutes before your shift starts, and turn off when your shift ends.",
     beats: [
       {
         id: 'availability_tap',
         demoStage: 'none',
-        clickSelectors: ['text:Availability'],
-        path: '/bookings?tab=availability',
-        pointSelectors: ['text:Availability', 'main'],
+        clickSelectors: ['[data-testid="user-nav-availability-tab"]', 'text:Availability'],
+        path: '/availability',
+        pointSelectors: ['[data-testid="user-nav-availability-tab"]', 'text:Availability', 'main'],
         pointerLabel: '3/8 · Availability Tab',
         pauseAfterMs: 1400,
         spokenText:
-          "Now watch — I'm tapping on the Availability tab right here. This is where you switch your working days and shift hours on or off.",
+          "Now watch — I'm tapping on your Availability tab right here. This is where you switch your working days and shift hours on or off.",
       },
       {
         id: 'availability_quiet_hours',

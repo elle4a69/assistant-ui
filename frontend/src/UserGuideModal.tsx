@@ -98,46 +98,55 @@ export default function UserGuideModal({ onClose }: UserGuideModalProps) {
             </button>
           </section>
 
-          {/* 1. Your 4 Main Screens */}
+          {/* 1. Your 3 Main Screens */}
           <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
             <div className="flex items-center gap-2">
               <LayoutGrid className="h-4 w-4 shrink-0 text-indigo-600" />
-              <h3 className="text-sm font-black text-slate-900">1. Your 4 Main Screens</h3>
+              <h3 className="text-sm font-black text-slate-900">1. Your 3 Main Screens</h3>
             </div>
             <ul className="space-y-2 pl-1">
               <li>
-                <strong className="text-slate-900">Bookings:</strong> Your daily schedule (switch between{' '}
-                <strong className="text-slate-900">Day View</strong> and{' '}
-                <strong className="text-slate-900">List View</strong>). Shows each client&apos;s first name, service,
-                time, price, and status (<strong className="text-slate-900">Scheduled</strong>,{' '}
-                <strong className="text-slate-900">Arrived</strong>,{' '}
-                <strong className="text-slate-900">Not Arrived</strong>,{' '}
-                <strong className="text-slate-900">No Show</strong>, or{' '}
-                <strong className="text-slate-900">Cancelled</strong>). You can also open the{' '}
-                <strong className="text-slate-900">Availability</strong> tab inside Bookings to turn your working hours
-                on or off.
+                <strong className="text-slate-900">Bookings Hub (Bookings | Arrivals | Tally):</strong> Use the pill
+                switcher and shared Date Picker at the top to switch between:
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  <li>
+                    <strong className="text-slate-900">Bookings:</strong> Your daily schedule (switch between{' '}
+                    <strong className="text-slate-900">Day View</strong> and{' '}
+                    <strong className="text-slate-900">List View</strong>). Shows each client&apos;s first name,
+                    service, time, price, and status (<strong className="text-slate-900">Scheduled</strong>,{' '}
+                    <strong className="text-slate-900">Arrived</strong>,{' '}
+                    <strong className="text-slate-900">Not Arrived</strong>,{' '}
+                    <strong className="text-slate-900">No Show</strong>, or{' '}
+                    <strong className="text-slate-900">Cancelled</strong>).
+                  </li>
+                  <li>
+                    <strong className="text-slate-900">Arrivals:</strong> Your live chat with clients who have
+                    arrived. Tap any arrived client to type a message or tap one of your quick reply buttons (
+                    <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">5min</code>,{' '}
+                    <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">10min</code>,{' '}
+                    <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">15min</code>,{' '}
+                    <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">I&apos;m Ready</code>,{' '}
+                    <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">Anon</code>).
+                    Clients who actually turned up and sent a message keep a green{' '}
+                    <strong className="text-emerald-700">ARRIVED</strong> badge.
+                  </li>
+                  <li>
+                    <strong className="text-slate-900">Tally:</strong> See everyone who actually turned up that day,
+                    with their <strong className="text-slate-900">Arrived</strong> time,{' '}
+                    <strong className="text-slate-900">Net</strong>, <strong className="text-slate-900">Extras</strong>,{' '}
+                    <strong className="text-slate-900">Gross</strong>, and{' '}
+                    <strong className="text-slate-900">40% Net</strong>, plus the day&apos;s totals fixed at the bottom.
+                  </li>
+                </ul>
               </li>
               <li>
-                <strong className="text-slate-900">Daily Tally:</strong> Pick any date to see everyone who actually
-                turned up that day, with their <strong className="text-slate-900">Arrived</strong> time,{' '}
-                <strong className="text-slate-900">Net</strong>, <strong className="text-slate-900">Extras</strong>,{' '}
-                <strong className="text-slate-900">Gross</strong>, and{' '}
-                <strong className="text-slate-900">40% Net</strong>, plus the day&apos;s totals fixed at the bottom.
+                <strong className="text-slate-900">Availability:</strong> Your dedicated tab to turn your working days
+                and shift hours on or off and control when Quiet Hours mute notifications.
               </li>
               <li>
-                <strong className="text-slate-900">Arrivals:</strong> Your live chat with clients who have arrived. Tap
-                any arrived client to type a message or tap one of your quick reply buttons (
-                <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">5min</code>,{' '}
-                <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">10min</code>,{' '}
-                <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">15min</code>,{' '}
-                <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">I&apos;m Ready</code>,{' '}
-                <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px] font-bold text-slate-800">Anon</code>).
-                Clients who actually turned up and sent a message keep a green{' '}
-                <strong className="text-emerald-700">ARRIVED</strong> badge.
-              </li>
-              <li>
-                <strong className="text-slate-900">Assistant:</strong> Shows any follow up alerts if a client is running
-                late or needs to reschedule.
+                <strong className="text-slate-900">Assistant:</strong> Chat with Rachel, launch the Guided Tour or
+                Diagnostics, and answer client <strong className="text-slate-900">Questions</strong> or follow up alerts
+                if a client is running late or needs to reschedule.
               </li>
             </ul>
           </section>

@@ -71,23 +71,24 @@ test('App.tsx wires /tally for both Admin and User roles', () => {
   assert.match(appSource, /\|\s*'tally'/);
   assert.match(appSource, /if \(path === '\/tally'\) return 'tally';/);
   assert.match(appSource, /\{view === 'tally' && \(/);
-  assert.doesNotMatch(appSource, /\{!isUser && view === 'tally' && \(/);
-  assert.match(appSource, /<DailyTallyView \/>/);
+  assert.match(appSource, /<DailyTallyView/);
   assert.match(appSource, /navigateTo\('tally', '\/tally'\)/);
   assert.match(appSource, /data-testid="nav-tally-tab"/);
   assert.match(appSource, /data-testid="user-nav-tally-tab"/);
-  assert.match(appSource, /id:\s*'user-tally'/);
+  assert.match(appSource, /data-testid="user-bookings-hub"/);
 
-  // Verify user route guard allows /tally
+  // Verify user route guard allows /tally and /availability
   const userGuardMatch = appSource.match(/if \(isUser\) \{([\s\S]*?)\}/);
   assert.ok(userGuardMatch, 'Expected isUser route branch in resolveViewFromLocation');
   assert.match(userGuardMatch[1], /if \(path === '\/tally'\) return 'tally';/);
+  assert.match(userGuardMatch[1], /if \(path === '\/availability'\) return 'availability';/);
 
-  // Verify user redirect & popstate guards keep /tally allowed
+  // Verify user redirect & popstate guards keep /tally and /availability allowed
   assert.match(appSource, /path !== '\/bookings' && path !== '\/availability' && path !== '\/tally'/);
 
-  // Verify redundant Availability menu tab has been removed from desktop & mobile nav
-  assert.doesNotMatch(appSource, /id:\s*'user-availability'/);
+  // Verify dedicated Availability tab is wired on desktop & mobile nav and legacy helper is retired
+  assert.match(appSource, /data-testid="user-nav-availability-tab"/);
+  assert.match(appSource, /id:\s*'user-availability'/);
   assert.doesNotMatch(appSource, /openUserBookingsTab\('availability'\)/);
 });
 

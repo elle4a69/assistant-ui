@@ -124,11 +124,36 @@ function readDeepLinkParams(): { sessionId: string | null; callId: string | null
   };
 }
 
-export interface ArrivalProviderViewProps {
-  role?: 'admin' | 'user';
+function getHobartDateISO(value: string | Date | null | undefined): string {
+  const d = value instanceof Date ? value : value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
-export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderViewProps) {
+function getSessionHobartDateISO(item: ArrivalSession): string {
+  return getHobartDateISO(item.booking?.startTime || item.activatedAt || item.lastActivityAt);
+}
+
+export interface ArrivalProviderViewProps {
+  role?: 'admin' | 'user';
+  selectedDateStr?: string;
+  hideHeader?: boolean;
+  refreshKey?: number;
+  onSyncDate?: (dateStr: string) => void;
+}
+
+export default function ArrivalProviderView({
+  role = 'admin',
+  selectedDateStr,
+  hideHeader = false,
+  refreshKey,
+  onSyncDate,
+}: ArrivalProviderViewProps) {
   const isUser = role === 'user';
   const [sessions, setSessions] = useState<ArrivalSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() => readDeepLinkParams().sessionId);
@@ -161,6 +186,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const userClearedSelectionRef = useRef(false);
   const selectedIdRef = useRef<string | null>(selectedId);
+  const syncedDeepLinkRef = useRef<string | null>(null);
+  const prevSelectedDateStrRef = useRef<string | undefined>(selectedDateStr);
+  const prevRefreshKeyRef = useRef<number | undefined>(refreshKey);
+  const selectedDateStrRef = useRef<string | undefined>(selectedDateStr);
+  selectedDateStrRef.current = selectedDateStr;
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -211,11 +241,13 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     try {
       const next = await listArrivalSessions();
       setSessions(next);
-      setSelectedId(current => {
-        if (current) return current;
-        if (userClearedSelectionRef.current) return null;
-        return next.find(item => item.status === 'active' && !item.acknowledgedAt)?.id || null;
-      });
+      if (!selectedDateStrRef.current) {
+        setSelectedId(current => {
+          if (current) return current;
+          if (userClearedSelectionRef.current) return null;
+          return next.find(item => item.status === 'active' && !item.acknowledgedAt)?.id || null;
+        });
+      }
       const currentSelectedId = selectedIdRef.current;
       if (currentSelectedId) {
         const matched = next.find(item => item.id === currentSelectedId);
@@ -286,9 +318,88 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
     };
   }, [loadUserConfig, refresh, refreshSelected]);
 
+  useEffect(() => {
+    if (refreshKey !== undefined && refreshKey !== prevRefreshKeyRef.current) {
+      prevRefreshKeyRef.current = refreshKey;
+      void refresh();
+      void refreshSelected();
+    }
+  }, [refreshKey, refresh, refreshSelected]);
+
+  const todayHobartISO = useMemo(() => getHobartDateISO(new Date(nowMs)), [nowMs]);
+
+  // If deep-linked via /arrivals?session=<id> with a different date, sync the shared date picker once
+  useEffect(() => {
+    if (!selectedDateStr || !onSyncDate || !selectedId) return;
+    const deepLinkedId = readDeepLinkParams().sessionId;
+    if (!deepLinkedId || deepLinkedId !== selectedId) return;
+    if (syncedDeepLinkRef.current === selectedId) return;
+    const match =
+      sessions.find(item => item.id === selectedId) ||
+      (selected?.id === selectedId ? selected : null);
+    if (!match) return;
+    syncedDeepLinkRef.current = selectedId;
+    const sessionDate = getSessionHobartDateISO(match);
+    if (sessionDate && sessionDate !== selectedDateStr) {
+      onSyncDate(sessionDate);
+    }
+  }, [selectedDateStr, onSyncDate, selectedId, sessions, selected]);
+
+  // When the user changes the shared date picker, drop selection from a different day so quiet days show a clean empty state
+  useEffect(() => {
+    if (selectedDateStr === prevSelectedDateStrRef.current) return;
+    prevSelectedDateStrRef.current = selectedDateStr;
+    if (!selectedDateStr) return;
+    const currentId = selectedIdRef.current;
+    if (!currentId) return;
+    const deepLinkedId = readDeepLinkParams().sessionId;
+    if (deepLinkedId === currentId) {
+      const match =
+        sessions.find(item => item.id === currentId) ||
+        (selected?.id === currentId ? selected : null);
+      if (!match || getSessionHobartDateISO(match) === selectedDateStr) {
+        return;
+      }
+    }
+    const match =
+      sessions.find(item => item.id === currentId) ||
+      (selected?.id === currentId ? selected : null);
+    if (match && getSessionHobartDateISO(match) !== selectedDateStr) {
+      userClearedSelectionRef.current = false;
+      setSelectedId(null);
+      setSelected(null);
+      window.history.replaceState(null, '', '/arrivals');
+    }
+  }, [selectedDateStr, sessions, selected]);
+
+  const filteredSessions = useMemo(() => {
+    if (!selectedDateStr) return sessions;
+    return sessions.filter(item => {
+      const sessionDate = getSessionHobartDateISO(item);
+      if (sessionDate === selectedDateStr) return true;
+      if (selectedDateStr === todayHobartISO && item.status === 'active' && !item.acknowledgedAt) {
+        return true;
+      }
+      if (selectedId && item.id === selectedId) return true;
+      return false;
+    });
+  }, [sessions, selectedDateStr, todayHobartISO, selectedId]);
+
+  // Scope auto-selection to the date-filtered list when selectedDateStr is active
+  useEffect(() => {
+    if (!selectedDateStr) return;
+    if (selectedId || userClearedSelectionRef.current) return;
+    const autoCandidate = filteredSessions.find(
+      item => item.status === 'active' && !item.acknowledgedAt,
+    );
+    if (autoCandidate) {
+      setSelectedId(autoCandidate.id);
+    }
+  }, [selectedDateStr, selectedId, filteredSessions]);
+
   const activeCount = useMemo(
-    () => sessions.filter(item => item.status === 'active' && !item.acknowledgedAt).length,
-    [sessions],
+    () => filteredSessions.filter(item => item.status === 'active' && !item.acknowledgedAt).length,
+    [filteredSessions],
   );
 
   const selectedWindow = useMemo(() => {
@@ -587,10 +698,11 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
   };
 
   return (
-    <div className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[#faf9f6] px-0 pt-2 pb-0 text-slate-800 sm:p-5">
+    <div className={`flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[#faf9f6] text-slate-800 ${hideHeader ? 'p-0' : 'px-0 pt-2 pb-0 sm:p-5'}`}>
       {/* Persistent audio element unlocked synchronously on Call / Answer tap */}
       <audio ref={voiceCall.remoteAudioRef} playsInline autoPlay className="hidden" />
 
+      {!hideHeader && (
       <header className="mx-2 mb-3 flex shrink-0 flex-col items-stretch justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:mx-0 sm:mb-4 sm:flex-row sm:items-center sm:p-4">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
@@ -622,6 +734,7 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
           </div>
         )}
       </header>
+      )}
 
       {error && (
         <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-700">
@@ -635,13 +748,17 @@ export default function ArrivalProviderView({ role = 'admin' }: ArrivalProviderV
 
       <div className="grid min-h-0 w-full max-w-full min-w-0 flex-1 grid-cols-1 overflow-hidden rounded-none border-x-0 border-b-0 border-t border-slate-200 bg-white shadow-sm sm:rounded-2xl sm:border md:grid-cols-[320px_minmax(0,1fr)]">
         <aside className={`${selected ? 'hidden md:block' : 'block'} min-w-0 overflow-y-auto border-r border-slate-200`}>
-          {sessions.length === 0 && (
+          {filteredSessions.length === 0 && (
             <div className="p-10 text-center text-sm text-slate-400">
               <MapPin className="mx-auto mb-3 h-9 w-9 text-slate-200" />
-              No arrival sessions yet.<br />Open an active booking from Bookings.
+              {selectedDateStr ? (
+                <>No arrival sessions for this day.<br />Pick another date or open a booking from Bookings.</>
+              ) : (
+                <>No arrival sessions yet.<br />Open an active booking from Bookings.</>
+              )}
             </div>
           )}
-          {sessions.map(item => {
+          {filteredSessions.map(item => {
             const parts = parseBookingSummaryParts(
               item.booking.summary,
               item.booking.clientName,

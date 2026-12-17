@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAgent, type AgentSpeed } from './AgentProvider';
 import { isDiagnosticModeRequest } from './diagnostics';
+import { isGuidedTourRequest } from './guidedTour';
 import { OPENAI_LIVE_VOICES, SLEEP_OPTIONS, useVoice } from './VoiceProvider';
 
 const STATUS_COLOR: Record<string, string> = {
@@ -240,6 +241,12 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (isGuidedTourRequest(trimmed)) {
+      void v.startGuidedTour();
+      setOpen(false);
+      setText('');
+      return;
+    }
     if (isDiagnosticModeRequest(trimmed)) {
       v.openDiagnostics(true);
       setText('');
@@ -379,7 +386,15 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                           type="button"
                           key={s}
                           data-testid={`agent-suggestion-${i}`}
-                          onClick={() => void send(s)}
+                          onClick={() => {
+                            if (isGuidedTourRequest(s)) {
+                              void v.startGuidedTour();
+                              setOpen(false);
+                              setText('');
+                              return;
+                            }
+                            void send(s);
+                          }}
                           disabled={busy}
                           className="agent-chip"
                         >

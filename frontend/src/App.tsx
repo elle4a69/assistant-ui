@@ -4,6 +4,7 @@ import SmsClientView from './SmsClientView'
 import SettingsView from './SettingsView'
 import CustomerBookingView from './CustomerBookingView'
 import BookingsView from './BookingsView'
+import AvailabilityScheduleView from './AvailabilityScheduleView'
 import DailyTallyView from './DailyTallyView'
 import MobileInboxView from './MobileInboxView'
 import BootcampView from './BootcampView'
@@ -83,6 +84,10 @@ import {
   Smartphone,
   Settings,
   Calendar,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   MessagesSquare,
   CalendarCheck,
   Bot,
@@ -129,6 +134,7 @@ type PortalView =
   | 'settings'
   | 'booking'
   | 'bookings'
+  | 'availability'
   | 'tally'
   | 'chat'
   | 'bootcamp'
@@ -137,20 +143,38 @@ type PortalView =
   | 'arrivals'
   | 'assistant';
 
-function resolveUserBookingsTab(): 'bookings' | 'availability' {
-  if (typeof window === 'undefined') return 'bookings';
-  if (window.location.pathname === '/availability') return 'availability';
-  const params = new URLSearchParams(window.location.search);
-  return params.get('tab') === 'availability' ? 'availability' : 'bookings';
+const HUB_BUSINESS_TIME_ZONE = 'Australia/Hobart';
+
+function getTodayHobartISO(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: HUB_BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function shiftHobartDateISO(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return getTodayHobartISO();
+  }
+  const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  const yyyy = shifted.getUTCFullYear();
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   if (path === '/arrival') return 'arrival';
   if (path === '/call') return 'call';
   if (isUser) {
+    if (path === '/availability') return 'availability';
     if (path === '/tally') return 'tally';
     if (path === '/arrivals') return 'arrivals';
     if (path === '/assistant') return 'assistant';
+    if (path === '/bookings') return 'bookings';
     return 'bookings';
   }
   if (path === '/booking' || path.startsWith('/v2')) return 'booking';
@@ -229,7 +253,8 @@ function PortalApp({
   const [acknowledgingAssistantAlert, setAcknowledgingAssistantAlert] = useState(false);
   const [assistantAlertError, setAssistantAlertError] = useState<string | null>(null);
   const seenAssistantAlertIdsRef = useRef<Set<string>>(new Set());
-  const [userBookingsTab, setUserBookingsTab] = useState<'bookings' | 'availability'>(resolveUserBookingsTab);
+  const [hubDateStr, setHubDateStr] = useState<string>(getTodayHobartISO);
+  const [hubRefreshKey, setHubRefreshKey] = useState<number>(0);
   const nativeBridge = getUserNativeBridge();
   const [voiceAlertModalOpen, setVoiceAlertModalOpen] = useState(false);
   const [userGuideOpen, setUserGuideOpen] = useState(false);
@@ -579,17 +604,19 @@ function PortalApp({
   const [view, setView] = useState<PortalView>(() => resolveViewFromLocation(initialPath, isUser));
 
   // Redirect disallowed user routes (/ , /chat, /settings, etc.) straight to /bookings
+  // and legacy /bookings?tab=availability -> /availability
   useEffect(() => {
     if (!isUser || isStandaloneArrival) return;
     const path = window.location.pathname;
+    const params = new URLSearchParams(window.location.search);
+    if (path === '/bookings' && params.get('tab') === 'availability') {
+      window.history.replaceState(null, '', '/availability');
+      setView('availability');
+      return;
+    }
     if (path !== '/bookings' && path !== '/availability' && path !== '/tally' && path !== '/arrivals' && path !== '/assistant') {
       window.history.replaceState(null, '', '/bookings');
       setView('bookings');
-      setUserBookingsTab('bookings');
-    } else if (path === '/availability') {
-      window.history.replaceState(null, '', '/bookings?tab=availability');
-      setView('bookings');
-      setUserBookingsTab('availability');
     }
   }, [isUser, isStandaloneArrival]);
 
@@ -614,15 +641,19 @@ function PortalApp({
     const handlePopState = () => {
       const path = window.location.pathname;
       const params = new URLSearchParams(window.location.search);
+      if (isUser && path === '/bookings' && params.get('tab') === 'availability') {
+        window.history.replaceState(null, '', '/availability');
+        setSelectedThreadId(null);
+        setView('availability');
+        return;
+      }
       if (isUser && path !== '/arrival' && path !== '/call' && path !== '/bookings' && path !== '/availability' && path !== '/tally' && path !== '/arrivals' && path !== '/assistant') {
         window.history.replaceState(null, '', '/bookings');
         setSelectedThreadId(null);
-        setUserBookingsTab('bookings');
         setView('bookings');
         return;
       }
       setSelectedThreadId(isUser ? null : params.get('thread'));
-      setUserBookingsTab(resolveUserBookingsTab());
       setView(resolveViewFromLocation(path, isUser));
     };
     window.addEventListener('popstate', handlePopState);
@@ -847,6 +878,11 @@ function PortalApp({
   const navigateTo = (nextView: Exclude<PortalView, 'arrival' | 'call'>, urlPath: string) => {
     setSelectedThreadId(null);
     if (isUser) {
+      if (nextView === 'availability' || urlPath.includes('tab=availability')) {
+        setView('availability');
+        window.history.pushState(null, '', '/availability');
+        return;
+      }
       if (nextView === 'tally') {
         setView('tally');
         window.history.pushState(null, '', urlPath);
@@ -862,21 +898,12 @@ function PortalApp({
         window.history.pushState(null, '', urlPath);
         return;
       }
-      const nextTab = urlPath.includes('tab=availability') ? 'availability' : 'bookings';
-      setUserBookingsTab(nextTab);
       setView('bookings');
-      window.history.pushState(null, '', nextTab === 'availability' ? '/bookings?tab=availability' : '/bookings');
+      window.history.pushState(null, '', '/bookings');
       return;
     }
     setView(nextView);
     window.history.pushState(null, '', urlPath);
-  };
-
-  const openUserBookingsTab = (tab: 'bookings' | 'availability') => {
-    setSelectedThreadId(null);
-    setUserBookingsTab(tab);
-    setView('bookings');
-    window.history.pushState(null, '', tab === 'availability' ? '/bookings?tab=availability' : '/bookings');
   };
 
   const openArrivalSessionById = (sessionId: string) => {
@@ -902,9 +929,10 @@ function PortalApp({
 
   const uiAgentRoutes: RouteInfo[] = isUser
     ? [
-        { path: '/bookings', label: 'Bookings', description: 'Upcoming bookings and Availability tab' },
-        { path: '/tally', label: 'Daily Tally', description: 'Daily earnings and completed bookings' },
+        { path: '/bookings', label: 'Bookings', description: 'Daily bookings schedule (Bookings | Arrivals | Tally hub)' },
         { path: '/arrivals', label: 'Arrivals', description: 'Active client check-ins, arrival chat, and voice calls' },
+        { path: '/tally', label: 'Daily Tally', description: 'Daily earnings and completed bookings' },
+        { path: '/availability', label: 'Availability', description: 'Working days, shift hours, and quiet hours schedule' },
         { path: '/assistant', label: 'Assistant', description: 'Appointment Assistant chat and Questions tab' },
       ]
     : [
@@ -920,6 +948,10 @@ function PortalApp({
     const cleanPath = (rawPath || '/').trim();
     const basePath = cleanPath.split('?')[0];
     if (isUser) {
+      if (basePath === '/availability' || cleanPath.includes('tab=availability')) {
+        navigateTo('availability', '/availability');
+        return;
+      }
       if (basePath === '/tally') {
         navigateTo('tally', '/tally');
         return;
@@ -932,11 +964,7 @@ function PortalApp({
         navigateTo('assistant', '/assistant');
         return;
       }
-      if (basePath === '/availability' || cleanPath.includes('tab=availability')) {
-        openUserBookingsTab('availability');
-        return;
-      }
-      openUserBookingsTab('bookings');
+      navigateTo('bookings', '/bookings');
       return;
     }
     if (basePath === '/inbox' || basePath === '/chat') {
@@ -1040,10 +1068,6 @@ function PortalApp({
 
   const openNewBooking = () => {
     dismissBookingAlert();
-    if (isUser) {
-      openUserBookingsTab('bookings');
-      return;
-    }
     navigateTo('bookings', '/bookings');
   };
 
@@ -1054,10 +1078,6 @@ function PortalApp({
 
   const openRescheduledBooking = () => {
     dismissRescheduledBookingAlert();
-    if (isUser) {
-      openUserBookingsTab('bookings');
-      return;
-    }
     navigateTo('bookings', '/bookings');
   };
 
@@ -1274,6 +1294,9 @@ function PortalApp({
     );
   };
 
+  const isUserBookingsHub = isUser && (view === 'bookings' || view === 'arrivals' || view === 'tally');
+  const isHubToday = hubDateStr === getTodayHobartISO();
+
   const portalShell = (
     <div className={`flex w-full flex-col bg-slate-900 ${isEmbeddedBooking ? 'min-h-0 overflow-visible' : 'h-[100dvh] overflow-hidden'}`}>
 
@@ -1294,10 +1317,10 @@ function PortalApp({
           {isUser ? (
             <div className="flex bg-slate-800 p-1 rounded-lg border border-slate-700 overflow-x-auto max-w-full shrink-0">
               <button
-                data-testid="user-nav-bookings-tab"
-                onClick={() => openUserBookingsTab('bookings')}
+                data-testid="user-header-bookings-tab"
+                onClick={() => navigateTo('bookings', '/bookings')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'bookings'
+                  isUserBookingsHub
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -1306,28 +1329,16 @@ function PortalApp({
                 Bookings
               </button>
               <button
-                data-testid="user-nav-tally-tab"
-                onClick={() => navigateTo('tally', '/tally')}
+                data-testid="user-nav-availability-tab"
+                onClick={() => navigateTo('availability', '/availability')}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'tally'
-                    ? 'bg-emerald-600 text-white shadow'
+                  view === 'availability'
+                    ? 'bg-rose-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <ReceiptText className="w-3.5 h-3.5" />
-                Daily Tally
-              </button>
-              <button
-                data-testid="user-nav-arrivals-tab"
-                onClick={() => navigateTo('arrivals', '/arrivals')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer border border-transparent whitespace-nowrap ${
-                  view === 'arrivals'
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <DoorOpen className="w-3.5 h-3.5" />
-                Arrivals
+                <Clock className="w-3.5 h-3.5" />
+                Availability
               </button>
               <button
                 data-testid="nav-assistant-tab"
@@ -1699,16 +1710,175 @@ function PortalApp({
         {!isUser && view === 'customer' && <SmsClientView />}
         {!isUser && view === 'settings' && <SettingsView />}
         {!isUser && view === 'booking' && <CustomerBookingView />}
-        {view === 'bookings' && (
+        {isUserBookingsHub && (
+          <div data-testid="user-bookings-hub" className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-slate-50">
+            {/* Compact Tally-Style Unified Hub Header */}
+            <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2 shadow-2xs sm:px-5">
+              {/* Row 1: Bookings | Arrivals | Tally 1-row pill switcher */}
+              <div
+                role="tablist"
+                aria-label="Bookings hub views"
+                className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5 sm:inline-flex sm:w-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'bookings'}
+                  data-testid="user-nav-bookings-tab"
+                  onClick={() => navigateTo('bookings', '/bookings')}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    view === 'bookings'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CalendarCheck className="h-3.5 w-3.5 shrink-0" />
+                  Bookings
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'arrivals'}
+                  data-testid="user-nav-arrivals-tab"
+                  onClick={() => navigateTo('arrivals', '/arrivals')}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    view === 'arrivals'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <DoorOpen className="h-3.5 w-3.5 shrink-0" />
+                  Arrivals
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'tally'}
+                  data-testid="user-nav-tally-tab"
+                  onClick={() => navigateTo('tally', '/tally')}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    view === 'tally'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ReceiptText className="h-3.5 w-3.5 shrink-0" />
+                  Tally
+                </button>
+              </div>
+
+              {/* Row 2: Shared Hobart Date Picker */}
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    aria-label="Previous day"
+                    data-testid="hub-prev-day-btn"
+                    onClick={() => setHubDateStr(prev => shiftHobartDateISO(prev, -1))}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-white hover:text-slate-900 cursor-pointer"
+                    title="Previous day"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <label className="relative flex items-center px-1">
+                    <CalendarDays className="pointer-events-none mr-1 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="date"
+                      aria-label="Select Hobart date"
+                      data-testid="hub-date-input"
+                      value={hubDateStr}
+                      onChange={(event) => {
+                        if (event.target.value) {
+                          setHubDateStr(event.target.value);
+                        }
+                      }}
+                      className="bg-transparent py-0.5 text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    aria-label="Next day"
+                    data-testid="hub-next-day-btn"
+                    onClick={() => setHubDateStr(prev => shiftHobartDateISO(prev, 1))}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-white hover:text-slate-900 cursor-pointer"
+                    title="Next day"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="hub-today-btn"
+                    onClick={() => setHubDateStr(getTodayHobartISO())}
+                    disabled={isHubToday}
+                    className={`rounded-xl border px-2.5 py-1 text-xs font-bold transition-colors ${
+                      isHubToday
+                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-default'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 cursor-pointer'
+                    }`}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hub-refresh-btn"
+                    onClick={() => setHubRefreshKey(k => k + 1)}
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 cursor-pointer"
+                    title="Refresh current view"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Refresh</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Hub Child View */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {view === 'bookings' && (
+                <BookingsView
+                  onOpenThread={selectThread}
+                  role="user"
+                  selectedDateStr={hubDateStr}
+                  embeddedInHub
+                  refreshKey={hubRefreshKey}
+                  onOpenArrivalSession={openArrivalSessionById}
+                />
+              )}
+              {view === 'arrivals' && (
+                <ArrivalProviderView
+                  role="user"
+                  selectedDateStr={hubDateStr}
+                  hideHeader
+                  refreshKey={hubRefreshKey}
+                  onSyncDate={setHubDateStr}
+                />
+              )}
+              {view === 'tally' && (
+                <DailyTallyView
+                  selectedDateStr={hubDateStr}
+                  hideHeader
+                  refreshKey={hubRefreshKey}
+                />
+              )}
+            </div>
+          </div>
+        )}
+        {isUser && view === 'availability' && (
+          <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white">
+            <AvailabilityScheduleView />
+          </div>
+        )}
+        {!isUser && view === 'bookings' && (
           <BookingsView
             onOpenThread={selectThread}
-            role={isUser ? 'user' : 'admin'}
-            controlledTab={isUser ? userBookingsTab : undefined}
-            onControlledTabChange={isUser ? openUserBookingsTab : undefined}
+            role="admin"
             onOpenArrivalSession={openArrivalSessionById}
           />
         )}
-        {view === 'tally' && (
+        {!isUser && view === 'tally' && (
           <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
             <DailyTallyView />
           </div>
@@ -1717,7 +1887,7 @@ function PortalApp({
         {!isUser && view === 'bootcamp' && <BootcampErrorBoundary><BootcampView /></BootcampErrorBoundary>}
         {view === 'arrival' && <ArrivalClientView />}
         {view === 'call' && <ArrivalCallView />}
-        {view === 'arrivals' && <ArrivalProviderView role={isUser ? 'user' : 'admin'} />}
+        {!isUser && view === 'arrivals' && <ArrivalProviderView role="admin" />}
         {view === 'assistant' && <AppointmentAssistantView role={isUser ? 'user' : 'admin'} />}
       </main>
 
@@ -1729,25 +1899,17 @@ function PortalApp({
               ? [
                   {
                     id: 'user-bookings',
-                    active: view === 'bookings',
+                    active: isUserBookingsHub,
                     label: 'Bookings',
                     icon: <CalendarCheck className="w-4.5 h-4.5" />,
-                    action: () => openUserBookingsTab('bookings'),
+                    action: () => navigateTo('bookings', '/bookings'),
                   },
                   {
-                    id: 'user-tally',
-                    active: view === 'tally',
-                    label: 'Tally',
-                    icon: <ReceiptText className="w-4.5 h-4.5" />,
-                    action: () => navigateTo('tally', '/tally'),
-                  },
-                  {
-                    id: 'user-arrivals',
-                    active: view === 'arrivals',
-                    label: 'Arrivals',
-                    icon: <DoorOpen className="w-4.5 h-4.5" />,
-                    action: () => navigateTo('arrivals', '/arrivals'),
-                    badge: 0,
+                    id: 'user-availability',
+                    active: view === 'availability',
+                    label: 'Availability',
+                    icon: <Clock className="w-4.5 h-4.5" />,
+                    action: () => navigateTo('availability', '/availability'),
                   },
                   {
                     id: 'user-assistant',

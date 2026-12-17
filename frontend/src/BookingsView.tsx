@@ -54,6 +54,9 @@ interface BookingsViewProps {
   controlledTab?: 'bookings' | 'availability';
   onControlledTabChange?: (tab: 'bookings' | 'availability') => void;
   onOpenArrivalSession?: (sessionId: string) => void;
+  selectedDateStr?: string;
+  embeddedInHub?: boolean;
+  refreshKey?: number;
 }
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -88,6 +91,12 @@ function formatLocalDateISO(date: Date): string {
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+function parseIsoDateToLocalMidday(iso: string): Date | null {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+  return new Date(y, m - 1, d, 12, 0, 0);
 }
 
 function getBusinessDateParts(date: Date) {
@@ -440,6 +449,9 @@ export default function BookingsView({
   controlledTab,
   onControlledTabChange,
   onOpenArrivalSession,
+  selectedDateStr,
+  embeddedInHub = false,
+  refreshKey,
 }: BookingsViewProps) {
   const isUser = role === 'user';
   const [bookings, setBookings] = useState<CalendarBooking[]>([]);
@@ -450,10 +462,14 @@ export default function BookingsView({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'day' | 'list' | 'availability'>(() => (
-    controlledTab === 'availability' ? 'availability' : (isUser ? 'list' : 'day')
+    !embeddedInHub && controlledTab === 'availability' ? 'availability' : (isUser ? 'list' : 'day')
   ));
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
-  const [dateInputVal, setDateInputVal] = useState<string>(formatLocalDateISO(new Date()));
+  const [selectedDate, setSelectedDate] = useState<Date>(() => (
+    (selectedDateStr && parseIsoDateToLocalMidday(selectedDateStr)) || new Date()
+  ));
+  const [dateInputVal, setDateInputVal] = useState<string>(
+    selectedDateStr || formatLocalDateISO(new Date()),
+  );
   const [now, setNow] = useState<Date>(new Date());
   const [editingBooking, setEditingBooking] = useState<CalendarBooking | null>(null);
   const [deleteConfirmBookingId, setDeleteConfirmBookingId] = useState<string | null>(null);
@@ -467,12 +483,25 @@ export default function BookingsView({
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (embeddedInHub) {
+      setViewMode(current => (current === 'availability' ? (isUser ? 'list' : 'day') : current));
+      return;
+    }
     if (controlledTab === 'availability') {
       setViewMode('availability');
     } else if (controlledTab === 'bookings') {
       setViewMode(current => (current === 'availability' ? (isUser ? 'list' : 'day') : current));
     }
-  }, [controlledTab, isUser]);
+  }, [controlledTab, embeddedInHub, isUser]);
+
+  useEffect(() => {
+    if (!selectedDateStr) return;
+    const parsed = parseIsoDateToLocalMidday(selectedDateStr);
+    if (parsed) {
+      setSelectedDate(parsed);
+      setDateInputVal(selectedDateStr);
+    }
+  }, [selectedDateStr]);
 
   const switchViewMode = useCallback((next: 'day' | 'list' | 'availability') => {
     setViewMode(next);
@@ -592,6 +621,14 @@ export default function BookingsView({
       window.removeEventListener('employee-native-sse', onNativeSse);
     };
   }, [fetchAllData]);
+
+  const prevRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey !== undefined && refreshKey !== prevRefreshKeyRef.current) {
+      prevRefreshKeyRef.current = refreshKey;
+      void fetchAllData();
+    }
+  }, [refreshKey, fetchAllData]);
 
   const isBookingInArrivalWindow = useCallback((booking: CalendarBooking): boolean => {
     if (booking.status === 'cancelled') return false;
@@ -843,24 +880,25 @@ export default function BookingsView({
   };
 
   const dayFilteredBookings = useMemo(() => {
-    const selY = selectedDate.getFullYear();
-    const selM = selectedDate.getMonth();
-    const selD = selectedDate.getDate();
+    const targetDateStr =
+      selectedDateStr ||
+      `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`;
     return bookings.filter(b => {
       const d = new Date(b.startTime);
-      return getBusinessDateParts(d).date === `${selY}-${String(selM + 1).padStart(2, '0')}-${String(selD).padStart(2, '0')}`;
+      return getBusinessDateParts(d).date === targetDateStr;
     });
-  }, [bookings, selectedDate]);
-
-  const completedTotals = useMemo(
-    () => calculateCompletedBookingTotals(dayFilteredBookings, serviceAddons),
-    [dayFilteredBookings, serviceAddons],
-  );
-
-  const isSelectedDateToday = useMemo(() =>
-    formatLocalDateISO(selectedDate) === formatLocalDateISO(now),
-    [selectedDate, now]
+  }, [bookings, selectedDate, selectedDateStr]);
+
+  const completedTotals = useMemo(
+    () => calculateCompletedBookingTotals(dayFilteredBookings, serviceAddons),
+    [dayFilteredBookings, serviceAddons],
   );
+
+  const isSelectedDateToday = useMemo(() => (
+    selectedDateStr
+      ? selectedDateStr === getBusinessDateParts(now).date
+      : formatLocalDateISO(selectedDate) === formatLocalDateISO(now)
+  ), [selectedDate, selectedDateStr, now]);
 
   const nowTopPx = useMemo(() => {
     if (!isSelectedDateToday) return null;
@@ -982,10 +1020,39 @@ export default function BookingsView({
   const totalGridHeight = TOTAL_HOURS * HOUR_HEIGHT_PX;
 
   return (
-    <div className="flex-1 bg-[#faf9f6] flex flex-col h-full overflow-hidden px-2 pt-0 pb-2 sm:p-5 font-sans text-slate-800">
-
+    <div className={`flex-1 bg-[#faf9f6] flex flex-col h-full overflow-hidden font-sans text-slate-800 ${embeddedInHub ? 'px-2 pt-1.5 pb-2 sm:px-5 sm:pt-2 sm:pb-4' : 'px-2 pt-0 pb-2 sm:p-5'}`}>
+
       {/* ── Header ── */}
-      <div className="bg-white rounded-2xl border border-slate-150 px-3 pt-1 pb-2 sm:p-5 shadow-xs mb-2 sm:mb-4 shrink-0 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2 sm:gap-4">
+      {embeddedInHub ? (
+        <div className="mb-1.5 flex items-center justify-between gap-2 shrink-0 px-0.5">
+          <p className="text-[11px] font-semibold text-slate-500 truncate">
+            <span className="text-rose-600 font-bold">{DAY_NAMES[selectedDate.getDay()]}</span>
+            {' · '}
+            {currentDayWorkingHours.enabled
+              ? `${currentDayWorkingHours.open}–${currentDayWorkingHours.close}`
+              : 'Closed'}
+          </p>
+          <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 shrink-0">
+            <button
+              type="button"
+              data-testid="bookings-view-day-btn"
+              onClick={() => switchViewMode('day')}
+              className={`flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition-all cursor-pointer ${viewMode === 'day' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              <Grid className="w-3 h-3" /> Day
+            </button>
+            <button
+              type="button"
+              data-testid="bookings-view-list-btn"
+              onClick={() => switchViewMode('list')}
+              className={`flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition-all cursor-pointer ${viewMode === 'list' ? 'bg-white text-rose-600 shadow-2xs border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              <List className="w-3 h-3" /> List
+            </button>
+          </div>
+        </div>
+      ) : (
+      <div className="bg-white rounded-2xl border border-slate-150 px-3 pt-1 pb-2 sm:p-5 shadow-xs mb-2 sm:mb-4 shrink-0 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2 sm:gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 hidden sm:flex items-center justify-center text-rose-600 shadow-2xs shrink-0">
             <CalendarDays className="w-5 h-5" />
@@ -1088,13 +1155,14 @@ export default function BookingsView({
           <button
             onClick={fetchAllData}
             disabled={loading}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all cursor-pointer text-slate-700 shadow-2xs"
+            className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all cursor-pointer text-slate-700 shadow-2xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
       </div>
+      )}
 
       {/* ── Alerts ── */}
       {error && (
