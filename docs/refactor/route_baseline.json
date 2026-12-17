@@ -2748,6 +2748,32 @@
     "response_model": null
   },
   {
+    "path": "/api/appointment-assistant/information-requests",
+    "name": "list_pending_information_requests_for_assistant",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "list_pending_information_requests_for_assistant",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/appointment-assistant/information-requests/{request_event_id}/respond",
+    "name": "respond_to_forwarded_information_request",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "respond_to_forwarded_information_request",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

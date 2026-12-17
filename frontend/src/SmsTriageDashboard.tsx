@@ -477,6 +477,7 @@ export default function SmsTriageDashboard() {
   const [submittingInformation, setSubmittingInformation] = useState(false);
   const [dismissingInformationRequest, setDismissingInformationRequest] = useState(false);
   const [informationRequestOpen, setInformationRequestOpen] = useState(false);
+  const [informationNotice, setInformationNotice] = useState('');
   const [showNotesMobile, setShowNotesMobile] = useState(false);
   const sendingReplyRef = useRef(false);
   const reviewingDraftRef = useRef<string | null>(null);
@@ -737,13 +738,24 @@ export default function SmsTriageDashboard() {
     if (!selectedThreadId || !pendingInformationRequest || !requestedInformation.trim() || submittingInformation) return;
     setSubmittingInformation(true);
     try {
-      await respondToInformationRequest(
+      const result = await respondToInformationRequest(
         selectedThreadId,
         pendingInformationRequest.id,
         CURRENT_AGENT_ID,
         requestedInformation.trim(),
       );
       setRequestedInformation('');
+      if (result.status === 'saved_only' || (result.replySent === false && result.knowledgeSaved === true)) {
+        setInformationNotice(
+          typeof result.message === 'string' && result.message.trim()
+            ? result.message
+            : 'Saved to learned knowledge for next time (skipped sending SMS because the conversation already moved on).',
+        );
+      } else if (result.replySent === false) {
+        setInformationNotice('Saved to learned knowledge. Reply was saved as a draft or needs manual follow-up.');
+      } else {
+        setInformationNotice('Reply sent and saved to learned knowledge.');
+      }
       await Promise.all([fetchThreadsList(), fetchThreadDetail(selectedThreadId, true)]);
     } catch (err) {
       alert(err instanceof Error ? err.message : 'The information could not be used. No reply was sent.');
@@ -1394,6 +1406,24 @@ export default function SmsTriageDashboard() {
                       </div>
                     )}
                   </section>
+                )}
+
+                {informationNotice && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="dashboard-information-notice"
+                    className="shrink-0 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800"
+                  >
+                    <span>{informationNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setInformationNotice('')}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
                 )}
 
                 {/* Custom Human Reply Composer */}

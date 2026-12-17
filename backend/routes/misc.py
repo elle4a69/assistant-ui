@@ -31,7 +31,7 @@ try:
         PushSubscription, ArrivalSession, Thread, Message, ThreadEvent,
     )
     from backend.schemas.domain import (
-        PushSubscriptionInput, DraftUpdateInput, QARuleItem,
+        PushSubscriptionInput, DraftUpdateInput, MessageCorrectionInput, QARuleItem,
         ServicesListInput, ServiceAddOnsInput, LocantoMessagePayload,
     )
     from backend.knowledge import (
@@ -84,7 +84,7 @@ except ImportError:
         PushSubscription, ArrivalSession, Thread, Message, ThreadEvent,
     )
     from schemas.domain import (
-        PushSubscriptionInput, DraftUpdateInput, QARuleItem,
+        PushSubscriptionInput, DraftUpdateInput, MessageCorrectionInput, QARuleItem,
         ServicesListInput, ServiceAddOnsInput, LocantoMessagePayload,
     )
     from knowledge import (
@@ -417,6 +417,8 @@ def create_message_correction(
         except Exception as exc:
             print(f"Message-correction learning curator deferred: {type(exc).__name__}")
             learning_curation = {"status": "queued", "retrievalEnabled": False}
+        if learning_curation.get("status") == "not_saved":
+            raise RuntimeError("Correction learning was not persisted to learned information.")
         draft_message = Message(
             id=str(uuid.uuid4()),
             thread_id=thread.id,

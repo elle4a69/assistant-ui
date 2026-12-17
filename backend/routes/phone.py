@@ -344,7 +344,7 @@ def catch_up_missed_messages(db: Session = Depends(get_db)):
         thread = db.query(Thread).filter(Thread.id == thread_id).first()
         if thread:
             thread.state = "needs-review"
-            db.add(ThreadEvent(
+            catch_up_info_event = ThreadEvent(
                 id=str(uuid.uuid4()),
                 thread_id=thread.id,
                 type="information-request",
@@ -355,8 +355,39 @@ def catch_up_missed_messages(db: Session = Depends(get_db)):
                     "customer_message_id": customer_message.id,
                 }),
                 at=datetime.utcnow(),
-            ))
+            )
+            db.add(catch_up_info_event)
             db.commit()
+            try:
+                pub_fn = _dyn("publish_user_event", None)
+                if pub_fn is None:
+                    try:
+                        from backend.services.user_service import publish_user_event as pub_fn, redact_phone_numbers as _redact
+                    except ImportError:
+                        from services.user_service import publish_user_event as pub_fn, redact_phone_numbers as _redact
+                else:
+                    try:
+                        from backend.services.user_service import redact_phone_numbers as _redact
+                    except ImportError:
+                        from services.user_service import redact_phone_numbers as _redact
+                if callable(pub_fn):
+                    pub_fn(
+                        "appointment_assistant_alert",
+                        {
+                            "category": "information_request",
+                            "title": "Question Needs Your Answer",
+                            "message": _redact(customer_message.text or "A client question needs your answer."),
+                            "requestEventId": catch_up_info_event.id,
+                            "severity": "warning",
+                            "actionRequired": True,
+                            "behavior": "burst",
+                            "burstCount": 1,
+                            "deepLinkPath": "/assistant",
+                        },
+                        alert_id=f"info-req:{catch_up_info_event.id}",
+                    )
+            except Exception:
+                logger.warning("Failed to publish user event for catch-up information request", exc_info=True)
             notify_fn = _dyn("send_thread_attention_notification", None)
             if notify_fn is None:
                 try:
@@ -871,11 +902,66 @@ def respond_to_information_request(
             "message": None,
             "knowledgeSource": knowledge_source,
             "knowledgeSummary": payload.information,
+            "knowledgeSaved": True,
             "replySent": False,
         }
 
+    def resolve_saved_only_stale(
+        reason: str,
+        knowledge_source: str,
+        knowledge_summary: str,
+    ) -> Dict[str, Any]:
+        resolved_at = datetime.utcnow()
+        request_meta.update({
+            "status": "resolved",
+            "resolved_at": resolved_at.isoformat() + "Z",
+            "resolved_by": payload.agentId,
+            "resolution": "saved_only_stale",
+            "customer_message_id": customer_message.id,
+            "knowledge_source": knowledge_source,
+            "knowledge_summary": knowledge_summary,
+            "cancellation_reason": reason,
+        })
+        request_event.meta = json.dumps(request_meta)
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="ai-reply-cancelled",
+            agent_id=payload.agentId,
+            meta=json.dumps({
+                "reason": reason,
+                "message_id": customer_message.id,
+                "request_event_id": request_event.id,
+                "knowledge_saved": True,
+                "knowledge_source": knowledge_source,
+                "resolution": "saved_only_stale",
+            }),
+            at=resolved_at,
+        ))
+        db.flush()
+        if thread.state == "needs-review" and not find_pending_information_request(db, thread_id):
+            other_drafts = db.query(Message).filter(
+                Message.thread_id == thread_id,
+                Message.role == "draft",
+            ).count()
+            if other_drafts == 0:
+                thread.state = "auto-reply"
+                thread.pending_slots = None
+        thread.updated_at = resolved_at
+        db.commit()
+        return {
+            "status": "saved_only",
+            "knowledgeSaved": True,
+            "replySent": False,
+            "reason": reason,
+            "message": "Saved to learned knowledge for next time (skipped sending SMS because the conversation already moved on).",
+            "knowledgeSource": knowledge_source,
+            "knowledgeSummary": knowledge_summary,
+        }
+
+    hard_block_reasons = {"The contact is blocked", "The conversation no longer exists"}
     cancellation_reason = reply_cancellation_reason()
-    if cancellation_reason:
+    if cancellation_reason in hard_block_reasons:
         fail_closed(
             "The conversation changed before the answer was ready. Knowledge was not saved and no reply was sent.",
             cancellation_reason,
@@ -884,6 +970,8 @@ def respond_to_information_request(
     # Owner-provided facts are durable knowledge first. Reply composition is
     # optional and must never make a fact submission disappear.
     knowledge_source = save_owner_knowledge()
+    if cancellation_reason:
+        return resolve_saved_only_stale(cancellation_reason, knowledge_source, payload.information)
 
     generate_fn = _dyn("generate_information_request_content", generate_information_request_content)
     try:
@@ -905,14 +993,23 @@ def respond_to_information_request(
         or validate_calendar_only_reply(reply_text, live_lookup_succeeded=False)
     )
     cancellation_reason = reply_cancellation_reason()
-    cancellation = bool(cancellation_reason)
+    if cancellation_reason in hard_block_reasons:
+        fail_closed(
+            "The generated response did not pass current conversation safeguards. No reply was sent.",
+            cancellation_reason,
+            "ai-reply-cancelled",
+        )
     if cancellation_reason:
-        validation_error = cancellation_reason
+        return resolve_saved_only_stale(
+            cancellation_reason,
+            knowledge_source,
+            knowledge_summary or payload.information,
+        )
     if validation_error:
         fail_closed(
-            "The generated response did not pass current conversation safeguards. Knowledge was not saved and no reply was sent.",
+            "The generated response did not pass current conversation safeguards. No reply was sent.",
             validation_error,
-            "ai-reply-cancelled" if cancellation else "ai-reply-failed",
+            "ai-reply-failed",
         )
 
     draft_only = bool(_dyn("TRAINING_MODE_ENABLED", False))
@@ -988,6 +1085,7 @@ def respond_to_information_request(
         },
         "knowledgeSource": knowledge_source,
         "knowledgeSummary": knowledge_summary,
+        "knowledgeSaved": True,
         "replySent": not draft_only,
     }
 

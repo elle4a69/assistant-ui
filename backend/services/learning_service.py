@@ -164,7 +164,15 @@ def _upsert_learned_information_entry(entry: Dict[str, Any]) -> bool:
     # All learning sources converge here.  Re-run the deterministic gate so a
     # UI client, staff-edited draft, or future caller cannot persist a duplicate
     # or unsafe reusable candidate by bypassing its earlier preview path.
-    if entry.get("source_type") not in {"curator_proposal", "owner_information_submission"}:
+    source_type = entry.get("source_type")
+    if source_type == "ai_response_correction":
+        prepared = prepare_learning_candidate(entry)
+        if prepared is not None:
+            entry = prepared
+        else:
+            entry = dict(entry)
+            entry.setdefault("candidate_classification", "audit_only")
+    elif source_type not in {"curator_proposal", "owner_information_submission"}:
         prepared = prepare_learning_candidate(entry)
         if prepared is None:
             return False
@@ -751,9 +759,9 @@ def save_ai_response_correction_learning(
     entry["status"] = "quarantined"
     entry["review_status"] = "pending"
     entry["retrieval_enabled"] = False
-    if not _upsert_learned_information_entry(entry):
-        entry["review_status"] = "not_saved"
-        entry["retrieval_enabled"] = False
+    upsert_fn = _dyn("_upsert_learned_information_entry", _upsert_learned_information_entry)
+    if not upsert_fn(entry):
+        raise RuntimeError("Failed to persist AI response correction to learned information.")
     return entry
 
 

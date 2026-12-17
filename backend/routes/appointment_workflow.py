@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from datetime import datetime
+import json
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 try:
     from backend.core.database import get_db
+    from backend.core.utils import format_dt
+    from backend.models.domain import CalendarEvent, Message, Thread, ThreadEvent
     from backend.schemas.domain import (
         AppointmentAlertAckInput,
         AppointmentAssistantMessageInput,
         AppointmentCaseActionInput,
+        AppointmentInformationRequestRespondInput,
+        InformationRequestResponseInput,
     )
+    from backend.routes.phone import respond_to_information_request
     from backend.services.appointment_workflow_service import (
         acknowledge_assistant_alerts,
         execute_user_case_action,
@@ -21,14 +28,20 @@ try:
         get_booking_audit_trail,
         handle_user_enquiry_message,
     )
-    from backend.services.user_service import sanitize_user_payload
+    from backend.services.arrival_service import _parse_summary_parts
+    from backend.services.user_service import redact_phone_numbers, sanitize_user_payload
 except ImportError:
     from core.database import get_db
+    from core.utils import format_dt
+    from models.domain import CalendarEvent, Message, Thread, ThreadEvent
     from schemas.domain import (
         AppointmentAlertAckInput,
         AppointmentAssistantMessageInput,
         AppointmentCaseActionInput,
+        AppointmentInformationRequestRespondInput,
+        InformationRequestResponseInput,
     )
+    from routes.phone import respond_to_information_request
     from services.appointment_workflow_service import (
         acknowledge_assistant_alerts,
         execute_user_case_action,
@@ -36,7 +49,8 @@ except ImportError:
         get_booking_audit_trail,
         handle_user_enquiry_message,
     )
-    from services.user_service import sanitize_user_payload
+    from services.arrival_service import _parse_summary_parts
+    from services.user_service import redact_phone_numbers, sanitize_user_payload
 
 router = APIRouter()
 
@@ -127,6 +141,132 @@ def get_appointment_booking_audit(
     return _maybe_sanitize_for_role(request, result)
 
 
+def _extract_client_first_name_for_thread(db: Session, thread_id: str) -> Optional[str]:
+    now = datetime.utcnow()
+    booking = (
+        db.query(CalendarEvent)
+        .filter(
+            CalendarEvent.thread_id == thread_id,
+            CalendarEvent.end_time >= now,
+            CalendarEvent.status.notin_(["cancelled", "canceled"]),
+        )
+        .order_by(CalendarEvent.start_time.asc())
+        .first()
+    )
+    if not booking:
+        thread = db.query(Thread).filter(Thread.id == thread_id).first()
+        if thread and thread.customer_phone:
+            booking = (
+                db.query(CalendarEvent)
+                .filter(
+                    CalendarEvent.customer_phone == thread.customer_phone,
+                    CalendarEvent.end_time >= now,
+                    CalendarEvent.status.notin_(["cancelled", "canceled"]),
+                )
+                .order_by(CalendarEvent.start_time.asc())
+                .first()
+            )
+    if not booking or not booking.summary:
+        return None
+    client_label, _, _ = _parse_summary_parts(booking.summary)
+    cleaned = redact_phone_numbers(client_label or "").strip()
+    if not cleaned or cleaned.lower() in {"client", "anonymous", "booking", "appointment", "[redacted-phone]"}:
+        return None
+    first_token = cleaned.split()[0].strip()
+    if not first_token or "[redacted-phone]" in first_token.lower():
+        return None
+    return first_token
+
+
+@router.get("/api/appointment-assistant/information-requests")
+def list_pending_information_requests_for_assistant(
+    db: Session = Depends(get_db),
+):
+    """Return strictly phone-scrubbed pending Information Requests for Tori / Assistant."""
+    events = (
+        db.query(ThreadEvent)
+        .filter(ThreadEvent.type.in_(["information-request", "catch-up-handoff"]))
+        .order_by(ThreadEvent.at.desc(), ThreadEvent.id.desc())
+        .limit(100)
+        .all()
+    )
+    items: List[Dict[str, Any]] = []
+    for event in events:
+        try:
+            meta = json.loads(event.meta or "{}")
+        except (TypeError, json.JSONDecodeError):
+            meta = {}
+        if not isinstance(meta, dict) or meta.get("status") == "resolved":
+            continue
+
+        customer_message = None
+        customer_message_id = meta.get("customer_message_id")
+        if customer_message_id:
+            customer_message = (
+                db.query(Message)
+                .filter(
+                    Message.id == customer_message_id,
+                    Message.thread_id == event.thread_id,
+                    Message.role == "customer",
+                )
+                .first()
+            )
+        if not customer_message:
+            customer_message = (
+                db.query(Message)
+                .filter(
+                    Message.thread_id == event.thread_id,
+                    Message.role == "customer",
+                )
+                .order_by(Message.at.desc(), Message.id.desc())
+                .first()
+            )
+
+        question = redact_phone_numbers(customer_message.text.strip() if customer_message and customer_message.text else "")
+        reason = redact_phone_numbers(str(meta.get("reason") or "More business information is needed to answer this question."))
+        client_name = _extract_client_first_name_for_thread(db, event.thread_id)
+        items.append({
+            "requestEventId": event.id,
+            "question": question,
+            "reason": reason,
+            "clientName": client_name,
+            "createdAt": format_dt(event.at),
+        })
+
+    return sanitize_user_payload({"items": items})
+
+
+@router.post("/api/appointment-assistant/information-requests/{request_event_id}/respond")
+def respond_to_forwarded_information_request(
+    request_event_id: str,
+    payload: AppointmentInformationRequestRespondInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Allow Tori (or Admin) to answer a pending Information Request without exposing threadId or phone."""
+    request_event = (
+        db.query(ThreadEvent)
+        .filter(
+            ThreadEvent.id == request_event_id,
+            ThreadEvent.type.in_(["information-request", "catch-up-handoff"]),
+        )
+        .first()
+    )
+    if not request_event:
+        raise HTTPException(status_code=404, detail="Information request not found.")
+    role = _viewer_role(request)
+    result = respond_to_information_request(
+        request_event.thread_id,
+        InformationRequestResponseInput(
+            agentId=f"appointment-assistant-{role}",
+            information=payload.answer,
+            requestEventId=request_event.id,
+        ),
+        db,
+    )
+    return sanitize_user_payload(result)
+
+
 __all__ = [
     "router",
     "list_appointment_assistant_messages",
@@ -134,4 +274,6 @@ __all__ = [
     "run_appointment_workflow_case_action",
     "ack_appointment_assistant_alerts",
     "get_appointment_booking_audit",
+    "list_pending_information_requests_for_assistant",
+    "respond_to_forwarded_information_request",
 ]

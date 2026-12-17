@@ -1381,13 +1381,17 @@ export interface InformationRequestResult {
 
   status: string;
 
-  message: Message;
+  message: Message | string | null;
 
-  knowledgeSource: string;
+  knowledgeSource?: string;
 
-  knowledgeSummary: string;
+  knowledgeSummary?: string;
 
-  knowledgeCuration: 'applied' | 'kept_out_of_live_replies' | 'queued' | 'not_saved';
+  knowledgeSaved?: boolean;
+
+  replySent?: boolean;
+
+  reason?: string;
 
 }
 
@@ -5463,6 +5467,45 @@ export async function acknowledgeAppointmentAssistantAlerts(payload: {
   if (!response.ok) {
     const errorPayload = await response.json().catch(() => null);
     throw new Error(extractApiErrorMessage(errorPayload, `Failed to acknowledge alert: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export interface PendingInformationRequest {
+  requestEventId: string;
+  question: string;
+  reason: string;
+  clientName?: string | null;
+  createdAt: string;
+}
+
+export async function getPendingInformationRequests(): Promise<{ items: PendingInformationRequest[] }> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/information-requests`,
+    { cache: 'no-store' },
+  );
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to load pending information requests: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function respondToForwardedInformationRequest(
+  requestEventId: string,
+  answer: string,
+): Promise<InformationRequestResult> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/information-requests/${encodeURIComponent(requestEventId)}/respond`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer }),
+    },
+  );
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to submit answer: ${response.statusText}`));
   }
   return response.json();
 }

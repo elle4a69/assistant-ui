@@ -19,7 +19,9 @@ import {
   acknowledgeAppointmentAssistantAlerts,
   getAppointmentAssistantThread,
   getAppointmentAuditTrail,
+  getPendingInformationRequests,
   redactPhoneText,
+  respondToForwardedInformationRequest,
   runAppointmentCaseAction,
   sendAppointmentAssistantMessage,
   type AppointmentAssistantActionOption,
@@ -29,6 +31,7 @@ import {
   type AppointmentCaseActionType,
   type AppointmentWorkflowCase,
   type AppointmentWorkflowSettings,
+  type PendingInformationRequest,
 } from './api';
 
 const BUSINESS_TIME_ZONE = 'Australia/Hobart';
@@ -115,6 +118,10 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [cases, setCases] = useState<AppointmentWorkflowCase[]>([]);
   const [activeAlerts, setActiveAlerts] = useState<AppointmentAssistantAlert[]>([]);
   const [settings, setSettings] = useState<AppointmentWorkflowSettings | null>(null);
+  const [pendingInfoRequests, setPendingInfoRequests] = useState<PendingInformationRequest[]>([]);
+  const [infoAnswers, setInfoAnswers] = useState<Record<string, string>>({});
+  const [submittingInfoId, setSubmittingInfoId] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const isUserAiDisabled = role === 'user' && settings?.userAssistantAiEnabled === false;
 
   const [loading, setLoading] = useState(true);
@@ -143,11 +150,15 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       setRefreshing(true);
     }
     try {
-      const data = await getAppointmentAssistantThread(100);
+      const [data, infoData] = await Promise.all([
+        getAppointmentAssistantThread(100),
+        getPendingInformationRequests(),
+      ]);
       setMessages(Array.isArray(data.messages) ? data.messages : []);
       setCases(Array.isArray(data.cases) ? data.cases : []);
       setActiveAlerts(Array.isArray(data.activeAlerts) ? data.activeAlerts : []);
       setSettings(data.settings ?? null);
+      setPendingInfoRequests(Array.isArray(infoData.items) ? infoData.items : []);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load Appointment Assistant.');
@@ -278,6 +289,38 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       setError(err instanceof Error ? err.message : 'Failed to acknowledge alerts.');
     } finally {
       setAckingAlerts(false);
+    }
+  };
+
+  const handleSubmitInfoRequest = async (requestEventId: string) => {
+    const answer = (infoAnswers[requestEventId] ?? '').trim();
+    if (!answer || submittingInfoId) return;
+    setSubmittingInfoId(requestEventId);
+    setError(null);
+    setInfoNotice(null);
+    try {
+      const result = await respondToForwardedInformationRequest(requestEventId, answer);
+      setInfoAnswers((prev) => {
+        const next = { ...prev };
+        delete next[requestEventId];
+        return next;
+      });
+      if (result.status === 'saved_only' || (result.replySent === false && result.knowledgeSaved === true)) {
+        setInfoNotice(
+          typeof result.message === 'string' && result.message.trim()
+            ? result.message
+            : 'Saved to learned knowledge for next time (skipped sending SMS because the conversation already moved on).',
+        );
+      } else if (result.replySent === false) {
+        setInfoNotice('Saved to learned knowledge. Reply was saved for follow-up.');
+      } else {
+        setInfoNotice('Answer saved to learned knowledge and reply sent to the client.');
+      }
+      await loadThread(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save your answer.');
+    } finally {
+      setSubmittingInfoId(null);
     }
   };
 
@@ -437,7 +480,118 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       )}
 
-      {/* Active Monitored / Escalated Cases Strip */}
+      {/* Inline Notice Banner */}
+      {infoNotice && (
+        <div
+          role="status"
+          data-testid="appointment-assistant-notice"
+          className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{infoNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInfoNotice(null)}
+            className="rounded p-1 text-emerald-300 hover:bg-emerald-900/60 cursor-pointer"
+            aria-label="Dismiss notice"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Pending Information Requests ("Questions Needing Your Answer") */}
+      {pendingInfoRequests.length > 0 && (
+        <section
+          aria-label="Questions needing your answer"
+          data-testid="appointment-assistant-info-requests"
+          className="border-b border-amber-500/30 bg-amber-950/20 px-4 py-3 shrink-0"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellRing className="h-3.5 w-3.5 text-amber-400" />
+              <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
+                Questions Needing Your Answer ({pendingInfoRequests.length})
+              </h2>
+            </div>
+            <span className="text-[10px] text-amber-300/80">
+              Answers are saved to learned knowledge automatically
+            </span>
+          </div>
+
+          <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+            {pendingInfoRequests.map((req) => {
+              const answerValue = infoAnswers[req.requestEventId] ?? '';
+              const busy = submittingInfoId === req.requestEventId;
+              return (
+                <div
+                  key={req.requestEventId}
+                  data-testid={`assistant-info-request-${req.requestEventId}`}
+                  className="rounded-xl border border-amber-500/35 bg-slate-900/90 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {req.clientName && (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                          {safeText(req.clientName)}
+                        </span>
+                      )}
+                      <span className="text-[11px] font-bold text-amber-200">
+                        {safeText(req.reason)}
+                      </span>
+                    </div>
+                    {req.createdAt && (
+                      <span className="text-[10px] text-slate-500 shrink-0">
+                        {formatHobartDateTime(req.createdAt)}
+                      </span>
+                    )}
+                  </div>
+                  {req.question && (
+                    <p className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-200 whitespace-pre-wrap">
+                      &ldquo;{safeText(req.question)}&rdquo;
+                    </p>
+                  )}
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={answerValue}
+                      onChange={(e) =>
+                        setInfoAnswers((prev) => ({
+                          ...prev,
+                          [req.requestEventId]: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSubmitInfoRequest(req.requestEventId);
+                        }
+                      }}
+                      placeholder="Type your answer so Tori can learn it and reply…"
+                      disabled={Boolean(submittingInfoId)}
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      disabled={!answerValue.trim() || Boolean(submittingInfoId)}
+                      onClick={() => void handleSubmitInfoRequest(req.requestEventId)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                      {busy ? 'Saving…' : 'Save & Reply'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Active Monitored / Escalated Cases Strip (Admin diagnostic view only) */}
+      {!isUser && (
       <section
         aria-label="Active monitored bookings"
         data-testid="appointment-assistant-cases-strip"
@@ -625,9 +779,10 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           </div>
         )}
       </section>
+      )}
 
-      {/* Inline Audit Trail Drawer */}
-      {auditBookingId && (
+      {/* Inline Audit Trail Drawer (Admin only) */}
+      {!isUser && auditBookingId && (
         <section
           data-testid="appointment-audit-drawer"
           className="border-b border-amber-500/30 bg-slate-900/95 px-4 py-3 shrink-0 max-h-56 overflow-y-auto"
@@ -793,7 +948,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               </span>
             </div>
           )}
-          {sortedCases.length > 0 && (
+          {!isUser && sortedCases.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
                 Context:

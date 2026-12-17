@@ -110,6 +110,7 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
   const [correctionNote, setCorrectionNote] = useState('')
   const [suggestedReply, setSuggestedReply] = useState('')
   const [savingCorrection, setSavingCorrection] = useState(false)
+  const [correctionError, setCorrectionError] = useState('')
   const [error, setError] = useState('')
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null)
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null)
@@ -524,15 +525,17 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
     setCorrectionMessage(message)
     setCorrectionNote('')
     setSuggestedReply('')
+    setCorrectionError('')
     setError('')
   }
 
   const queueCorrection = async () => {
     if (!correctionMessage || !correctionNote.trim() || savingCorrection) return
     setSavingCorrection(true)
+    setCorrectionError('')
     setError('')
     try {
-      const result = await createMessageCorrection(
+      await createMessageCorrection(
         correctionMessage.id,
         correctionNote.trim(),
         suggestedReply.trim() || undefined,
@@ -540,12 +543,11 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
       setCorrectionMessage(null)
       setCorrectionNote('')
       setSuggestedReply('')
-      setNotice(result.reviewStatus === 'applied'
-        ? 'Correction draft ready below. The curator has also applied the safe learning for future replies.'
-        : 'Correction draft ready below. The curator retained the learning safely without changing future replies.')
+      setCorrectionError('')
+      setNotice('Correction saved to learned knowledge. A correction draft is ready below.')
       await loadThread()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not queue the correction')
+      setCorrectionError(err instanceof Error ? err.message : 'Could not save the correction')
     } finally {
       setSavingCorrection(false)
     }
@@ -688,9 +690,17 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
         information,
       )
       setRequestedInformation('')
-      setNotice(result.knowledgeCuration === 'applied'
-        ? 'Reply sent. The curator added the safe business guidance for future replies.'
-        : 'Reply sent. The curator retained the information safely without changing future replies.')
+      if (result.status === 'saved_only' || (result.replySent === false && result.knowledgeSaved === true)) {
+        setNotice(
+          typeof result.message === 'string' && result.message.trim()
+            ? result.message
+            : 'Saved to learned knowledge for next time (skipped sending SMS because the conversation already moved on).'
+        )
+      } else if (result.replySent === false) {
+        setNotice('Saved to learned knowledge. Reply was saved as a draft or needs manual follow-up.')
+      } else {
+        setNotice('Reply sent and saved to learned knowledge.')
+      }
       await Promise.all([loadThread(), loadThreads()])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The information could not be used. No reply was sent.')
@@ -803,7 +813,24 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
           </div>
         </header>
 
-        <span className="sr-only" aria-live="polite">{notice}</span>
+        {notice && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="mobile-inbox-notice"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-800"
+          >
+            <span className="flex-1 text-center">{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice('')}
+              className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+              aria-label="Dismiss notice"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="shrink-0 bg-rose-50 px-4 py-2 text-center text-xs font-medium text-rose-700">
@@ -1325,6 +1352,15 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
                   <textarea id="correction-note" value={correctionNote} onChange={event => setCorrectionNote(event.target.value)} rows={4} maxLength={6000} autoFocus placeholder="e.g. We don't need to mention the service page. Say the service is available, then ask what they need." className="mt-1 w-full resize-none rounded-xl border border-slate-300 p-3 text-sm outline-none focus:border-indigo-500" />
                   <label className="mt-3 block text-xs font-bold text-slate-700" htmlFor="correction-reply">Suggested wording <span className="font-normal text-slate-500">(optional)</span></label>
                   <textarea id="correction-reply" value={suggestedReply} onChange={event => setSuggestedReply(event.target.value)} rows={3} maxLength={1600} placeholder="Optional replacement the AI can learn from" className="mt-1 w-full resize-none rounded-xl border border-slate-300 p-3 text-sm outline-none focus:border-indigo-500" />
+                  {correctionError && (
+                    <div
+                      role="alert"
+                      data-testid="correction-modal-error"
+                      className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+                    >
+                      {correctionError}
+                    </div>
+                  )}
                   <div className="mt-4 flex gap-2">
                     <button type="button" onClick={() => setCorrectionMessage(null)} disabled={savingCorrection} className="min-h-11 flex-1 rounded-xl border border-slate-300 text-sm font-bold text-slate-700 disabled:opacity-50">Cancel</button>
                     <button type="button" onClick={queueCorrection} disabled={savingCorrection || !correctionNote.trim()} className="min-h-11 flex-1 rounded-xl bg-indigo-600 text-sm font-bold text-white disabled:opacity-50">{savingCorrection ? 'Saving…' : 'Create correction'}</button>

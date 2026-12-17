@@ -824,6 +824,17 @@ class AppointmentAlertAckInput(BaseModel):
     ackAll: bool = False
 
 
+class AppointmentInformationRequestRespondInput(BaseModel):
+    answer: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def clean_answer(self):
+        self.answer = self.answer.strip()
+        if not self.answer:
+            raise ValueError("Answer is required.")
+        return self
+
+
 __all__ = [
     "WebhookSMSInput",
     "AdminSmsSimulationInput",
@@ -905,5 +916,6 @@ __all__ = [
     "AppointmentAssistantMessageInput",
     "AppointmentCaseActionInput",
     "AppointmentAlertAckInput",
+    "AppointmentInformationRequestRespondInput",
     "DailyAgentNoteInput",
 ]

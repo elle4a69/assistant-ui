@@ -88,6 +88,8 @@ def test_information_request_saves_knowledge_sends_reply_and_resolves(monkeypatc
     knowledge_entry = json.loads(knowledge_lines[0])
 
     assert result["status"] == "success"
+    assert result["knowledgeSaved"] is True
+    assert result["replySent"] is True
     assert sent == [(thread.customer_phone, "Yes, couples are welcome. What day were you thinking?", "primary")]
     assert thread.state == "auto-reply"
     assert thread.unread_count == 0
@@ -213,13 +215,13 @@ def test_unavailable_generation_saves_owner_knowledge_without_sending_sms(monkey
     db.close()
 
 
-def test_unavailable_generation_does_not_save_after_arrival(monkeypatch, tmp_path):
-    db, thread, _customer, _request, payload = _information_request_db()
+def test_arrival_saves_owner_knowledge_and_resolves_without_sending_sms(monkeypatch, tmp_path):
+    db, thread, _customer, request, payload = _information_request_db()
     monkeypatch.setattr(main, "KNOWLEDGE_DIR", str(tmp_path))
     monkeypatch.setattr(
         main,
         "generate_information_request_content",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("provider unavailable")),
+        lambda *_args: pytest.fail("Should not call AI generation when customer already arrived"),
     )
     monkeypatch.setattr(main, "customer_arrival_has_been_recorded", lambda *_args: True)
     monkeypatch.setattr(
@@ -228,12 +230,20 @@ def test_unavailable_generation_does_not_save_after_arrival(monkeypatch, tmp_pat
         lambda *_args, **_kwargs: pytest.fail("SMS must not be sent"),
     )
 
-    with pytest.raises(HTTPException, match="conversation changed"):
-        respond_to_information_request(thread.id, payload, db)
+    result = respond_to_information_request(thread.id, payload, db)
 
+    db.refresh(request)
+    request_meta = json.loads(request.meta)
+    knowledge_path = tmp_path / main.LEARNED_INFORMATION_FILENAME
+    assert result["status"] == "saved_only"
+    assert result["knowledgeSaved"] is True
+    assert result["replySent"] is False
+    assert request_meta["status"] == "resolved"
+    assert request_meta["resolution"] == "saved_only_stale"
     assert db.query(Message).filter(Message.role != "customer").count() == 0
     assert db.query(ThreadEvent).filter(ThreadEvent.type == "ai-reply-cancelled").count() == 1
-    assert not (tmp_path / main.LEARNED_INFORMATION_FILENAME).exists()
+    assert knowledge_path.exists()
+    assert json.loads(knowledge_path.read_text(encoding="utf-8"))["text"] == payload.information
     db.close()
 
 
@@ -294,18 +304,29 @@ def test_response_validation_guards_never_send_sms_and_only_save_current_owner_k
         lambda *_args, **_kwargs: pytest.fail("SMS must not be sent"),
     )
 
-    with pytest.raises(HTTPException, match="conversation changed|did not pass current conversation safeguards"):
-        respond_to_information_request(thread.id, payload, db)
-
-    db.refresh(request)
-    assert json.loads(request.meta)["status"] == "pending"
-    assert db.query(Message).filter(Message.role == "system").count() == 0
-    expected_event = "ai-reply-failed" if guard == "availability" else "ai-reply-cancelled"
-    assert db.query(ThreadEvent).filter(ThreadEvent.type == expected_event).count() == 1
     knowledge_path = tmp_path / main.LEARNED_INFORMATION_FILENAME
     if guard == "availability":
+        with pytest.raises(HTTPException, match="did not pass current conversation safeguards"):
+            respond_to_information_request(thread.id, payload, db)
+
+        db.refresh(request)
+        assert json.loads(request.meta)["status"] == "pending"
+        assert db.query(Message).filter(Message.role == "system").count() == 0
+        assert db.query(ThreadEvent).filter(ThreadEvent.type == "ai-reply-failed").count() == 1
         assert knowledge_path.exists()
         assert json.loads(knowledge_path.read_text(encoding="utf-8"))["text"] == payload.information
     else:
-        assert not knowledge_path.exists()
+        result = respond_to_information_request(thread.id, payload, db)
+
+        db.refresh(request)
+        request_meta = json.loads(request.meta)
+        assert result["status"] == "saved_only"
+        assert result["knowledgeSaved"] is True
+        assert result["replySent"] is False
+        assert request_meta["status"] == "resolved"
+        assert request_meta["resolution"] == "saved_only_stale"
+        assert db.query(Message).filter(Message.role == "system").count() == 0
+        assert db.query(ThreadEvent).filter(ThreadEvent.type == "ai-reply-cancelled").count() == 1
+        assert knowledge_path.exists()
+        assert json.loads(knowledge_path.read_text(encoding="utf-8"))["text"] == payload.information
     db.close()

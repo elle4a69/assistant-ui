@@ -3320,6 +3320,8 @@ def run_sms_reply_logic(
         assistant_reply or "",
         re.IGNORECASE,
     )
+    created_info_request_event_id: Optional[str] = None
+    created_info_request_preview: str = ""
     if catch_up_handoff:
         reason = (catch_up_handoff.group(1) or "Human guidance requested").strip()
         thread.state = "needs-review"
@@ -3329,7 +3331,7 @@ def run_sms_reply_logic(
             Message.thread_id == thread.id,
             Message.role == "customer",
         ).order_by(Message.at.desc(), Message.id.desc()).first()
-        db.add(ThreadEvent(
+        info_req_event = ThreadEvent(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
             type="information-request",
@@ -3340,7 +3342,14 @@ def run_sms_reply_logic(
                 "customer_message_id": latest_cust_msg.id if latest_cust_msg else None,
             }),
             at=datetime.utcnow(),
-        ))
+        )
+        db.add(info_req_event)
+        created_info_request_event_id = info_req_event.id
+        created_info_request_preview = (
+            latest_cust_msg.text.strip()
+            if latest_cust_msg and latest_cust_msg.text
+            else reason
+        )
     elif training_mode or draft_only:
         draft_message = Message(
             id=str(uuid.uuid4()),
@@ -3542,6 +3551,37 @@ def run_sms_reply_logic(
             generated_reply_message_id=generated_reply_message_id,
         )
     db.commit()
+    if not is_simulation and created_info_request_event_id:
+        try:
+            pub_fn = _dyn("publish_user_event", None)
+            if pub_fn is None:
+                try:
+                    from backend.services.user_service import publish_user_event as pub_fn, redact_phone_numbers as _redact
+                except ImportError:
+                    from services.user_service import publish_user_event as pub_fn, redact_phone_numbers as _redact
+            else:
+                try:
+                    from backend.services.user_service import redact_phone_numbers as _redact
+                except ImportError:
+                    from services.user_service import redact_phone_numbers as _redact
+            if callable(pub_fn):
+                pub_fn(
+                    "appointment_assistant_alert",
+                    {
+                        "category": "information_request",
+                        "title": "Question Needs Your Answer",
+                        "message": _redact(created_info_request_preview or "A client question needs your answer."),
+                        "requestEventId": created_info_request_event_id,
+                        "severity": "warning",
+                        "actionRequired": True,
+                        "behavior": "burst",
+                        "burstCount": 1,
+                        "deepLinkPath": "/assistant",
+                    },
+                    alert_id=f"info-req:{created_info_request_event_id}",
+                )
+        except Exception as pub_exc:
+            print(f"[Information Request Alert] Failed to publish user event: {type(pub_exc).__name__}")
     if not is_simulation and decision_result_code == "booking_created" and created_booking:
         _send_confirmed_booking_notification(thread, created_booking)
     return booking_confirmed, slots_presented

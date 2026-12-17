@@ -112,6 +112,7 @@ try:
         redact_phone_numbers,
         save_arrival_quick_replies,
     )
+    from backend.services.sms_service import find_thread_by_phone
     from backend.services.media_asset_service import (
         MAX_IMAGE_ASSET_BYTES,
         ImageTooLargeError,
@@ -219,6 +220,7 @@ except ImportError:
         redact_phone_numbers,
         save_arrival_quick_replies,
     )
+    from services.sms_service import find_thread_by_phone
     from services.media_asset_service import (
         MAX_IMAGE_ASSET_BYTES,
         ImageTooLargeError,
@@ -271,6 +273,23 @@ def _resolve_session_customer_phone(db: Session, session: ArrivalSession) -> Opt
     booking = _arrival_booking(db, session.booking_id)
     if booking and booking.customer_phone:
         return booking.customer_phone
+    return None
+
+
+def _resolve_session_thread(
+    db: Session,
+    session: ArrivalSession,
+    customer_phone: Optional[str],
+    account_key: str,
+) -> Optional[Thread]:
+    if session.thread_id:
+        thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
+        if thread:
+            return thread
+    if customer_phone:
+        find_thread_fn = _dyn("find_thread_by_phone", find_thread_by_phone)
+        if callable(find_thread_fn):
+            return find_thread_fn(db, customer_phone, account_key)
     return None
 
 
@@ -909,34 +928,33 @@ def reschedule_arrival_booking(
     else:
         failure = "Customer SMS destination is unavailable for this booking."
 
-    if session.thread_id:
-        thread = db.query(Thread).filter(Thread.id == session.thread_id).first()
-        if thread:
-            outbound_msg = Message(
-                id=str(uuid.uuid4()),
-                thread_id=thread.id,
-                role="draft" if failure else "agent",
-                text=sms_text,
-                provider_message_id=f"arrival-reschedule:{session.id}:{new_start.isoformat()}",
-                at=now_utc,
-            )
-            if not failure:
-                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
-            db.add(outbound_msg)
-            db.add(ThreadEvent(
-                id=str(uuid.uuid4()),
-                thread_id=thread.id,
-                type="sms-delivery-failed" if failure else "booking-rescheduled",
-                agent_id="arrival_reschedule",
-                at=now_utc,
-                meta=json.dumps({
-                    "bookingId": booking.id,
-                    "newStartTime": new_start.isoformat(),
-                    "error": redact_phone_numbers(failure) if failure else None,
-                }),
-            ))
-            thread.updated_at = now_utc
-            db.commit()
+    thread = _resolve_session_thread(db, session, customer_phone, account_key)
+    if thread:
+        outbound_msg = Message(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            role="draft" if failure else "agent",
+            text=sms_text,
+            provider_message_id=f"arrival-reschedule:{session.id}:{new_start.isoformat()}",
+            at=now_utc,
+        )
+        if not failure:
+            ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+        db.add(outbound_msg)
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="sms-delivery-failed" if failure else "booking-rescheduled",
+            agent_id="arrival_reschedule",
+            at=now_utc,
+            meta=json.dumps({
+                "bookingId": booking.id,
+                "newStartTime": new_start.isoformat(),
+                "error": redact_phone_numbers(failure) if failure else None,
+            }),
+        ))
+        thread.updated_at = now_utc
+        db.commit()
 
     emp_cfg = load_user_app_config()
     client_label, service_name, _ = _parse_summary_parts(booking.summary)
@@ -1091,9 +1109,76 @@ def cancel_arrival_booking(
         title="Booking Cancelled",
         priority=3,
     )
+
+    tz_hobart = ZoneInfo("Australia/Hobart")
+    account_key = session.sms_account_key or booking.sms_account_key or "primary"
+    client_label, _, _ = _parse_summary_parts(booking.summary)
+    clean_client_name = (client_label or "").strip()
+    if clean_client_name.lower() in {"", "client", "anonymous", "booking", "appointment"}:
+        clean_client_name = ""
+    if booking.start_time is not None:
+        formatted_time = booking.start_time.replace(tzinfo=tz_hobart).strftime("%a %d %b, %I:%M %p")
+        if clean_client_name:
+            sms_text = f"Hi {clean_client_name}, your booking for {formatted_time} has been cancelled as requested."
+        else:
+            sms_text = f"Your booking for {formatted_time} has been cancelled as requested."
+    else:
+        if clean_client_name:
+            sms_text = f"Hi {clean_client_name}, your booking has been cancelled as requested."
+        else:
+            sms_text = "Your booking has been cancelled as requested."
+
+    customer_phone = _resolve_session_customer_phone(db, session)
+    ms = _dyn("mobilemessage_service", mobilemessage_service)
+    failure: Optional[str] = None
+    dispatch_result: Optional[Dict[str, Any]] = None
+    if customer_phone:
+        try:
+            with OUTBOUND_SMS_SEND_LOCK:
+                dispatch_result = ms.send_sms(
+                    customer_phone,
+                    sms_text,
+                    idempotency_key=f"arrival-cancel:{session.id}",
+                    account_key=account_key,
+                )
+            failure = ms.delivery_error(dispatch_result)
+        except Exception as exc:
+            failure = str(exc) or "SMS delivery failed."
+    else:
+        failure = "Customer SMS destination is unavailable for this booking."
+
+    thread = _resolve_session_thread(db, session, customer_phone, account_key)
+    if thread:
+        outbound_msg = Message(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            role="draft" if failure else "agent",
+            text=sms_text,
+            provider_message_id=f"arrival-cancel:{session.id}",
+            at=now_utc,
+        )
+        if not failure:
+            ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+        db.add(outbound_msg)
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="sms-delivery-failed" if failure else "booking-cancelled",
+            agent_id="arrival_cancel",
+            at=now_utc,
+            meta=json.dumps({
+                "bookingId": booking.id,
+                "error": redact_phone_numbers(failure) if failure else None,
+            }),
+        ))
+        thread.updated_at = now_utc
+        db.commit()
+
     return {
         "status": "cancelled",
         "windowState": "closed",
+        "smsSent": bool(customer_phone and not failure),
+        "smsError": redact_phone_numbers(failure) if failure else None,
         "booking": sanitized_client_booking_view(booking),
     }
 
