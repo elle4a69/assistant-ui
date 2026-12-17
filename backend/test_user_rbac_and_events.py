@@ -859,13 +859,18 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
         {"event": "login", "at": first_login_at, "username": "staff", "device": "Android App"}
     ]
 
-    # 3. User logout records event="logout" and persists lastUserLogoutAt
+    # 3. User logout is disabled (returns 403 and preserves session); record_user_logout still works directly
     user_logout_res = user_client.post(
         "/api/auth/logout",
         headers={"User-Agent": "okhttp/4.12.0"},
     )
-    assert user_logout_res.status_code == 200
-    assert user_logout_res.json() == {"authenticated": False, "role": None}
+    assert user_logout_res.status_code == 403
+    assert user_logout_res.json()["detail"] == "User logout is disabled."
+    assert user_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
+
+    from backend.services.user_service import record_user_logout
+
+    record_user_logout("staff", "okhttp/4.12.0")
 
     settings_after_logout = admin_client.get("/api/settings/user-app").json()
     first_logout_at = settings_after_logout["lastUserLogoutAt"]
@@ -975,3 +980,56 @@ def test_user_session_history_legacy_default_and_250_entry_cap(isolated_env):
     assert capped["userLoginHistory"][0]["device"] == "Device 254"
     assert capped["userLoginHistory"][0]["event"] == "login"
     assert capped["userLoginHistory"][-1]["device"] == "Device 5"
+
+
+def test_user_logout_disabled_rolling_365_day_renewal_and_admin_logout_intact(isolated_env):
+    from backend.core.config import AUTH_COOKIE_NAME, AUTH_SESSION_MAX_AGE
+
+    admin_client = TestClient(main.app)
+    assert admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "super-secret-admin"},
+    ).status_code == 200
+    assert admin_client.post(
+        "/api/settings/user-app",
+        json={
+            "userEnabled": True,
+            "userUsername": "staff",
+            "userPassword": "staff-password-123",
+        },
+    ).status_code == 200
+
+    user_client = TestClient(main.app)
+    login_res = user_client.post(
+        "/api/auth/login",
+        json={"username": "staff", "password": "staff-password-123"},
+    )
+    assert login_res.status_code == 200
+    initial_cookie = user_client.cookies.get(AUTH_COOKIE_NAME)
+    assert initial_cookie
+
+    # User logout MUST return 403, NOT delete the cookie, and keep user authenticated
+    logout_res = user_client.post("/api/auth/logout")
+    assert logout_res.status_code == 403
+    assert logout_res.json()["detail"] == "User logout is disabled."
+    assert "set-cookie" not in {k.lower() for k in logout_res.headers.keys()}
+    assert user_client.cookies.get(AUTH_COOKIE_NAME) == initial_cookie
+
+    # GET /api/auth/status keeps user authenticated AND rolls the 365-day session cookie forward
+    status_res = user_client.get("/api/auth/status")
+    assert status_res.status_code == 200
+    assert status_res.json() == {"authenticated": True, "role": "user"}
+    set_cookie_header = status_res.headers.get("set-cookie", "")
+    assert f"{AUTH_COOKIE_NAME}=" in set_cookie_header
+    assert f"Max-Age={AUTH_SESSION_MAX_AGE}" in set_cookie_header
+    assert user_client.get("/api/user/app-config").status_code == 200
+
+    # Admin logout continues to work identically (returns 200 and clears session)
+    admin_status_before = admin_client.get("/api/auth/status")
+    assert admin_status_before.status_code == 200
+    assert admin_status_before.json() == {"authenticated": True, "role": "admin"}
+
+    admin_logout_res = admin_client.post("/api/auth/logout")
+    assert admin_logout_res.status_code == 200
+    assert admin_logout_res.json() == {"authenticated": False, "role": None}
+    assert admin_client.get("/api/auth/status").json() == {"authenticated": False, "role": None}

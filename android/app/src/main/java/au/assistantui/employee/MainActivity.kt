@@ -222,7 +222,10 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             configStore = configStore,
             onRequestPermission = { perm -> generalPermissionLauncher.launch(perm) },
-            onSwitchServerOrLogout = { executeLogoutAndShowSetup("Signed out.") },
+            onSwitchServerOrLogout = {
+                // Keep session and foreground service active; send app cleanly to background.
+                moveTaskToBack(true)
+            },
             onTriggerAppUpdate = { startAppUpdateFlow() }
         )
 
@@ -518,7 +521,8 @@ class MainActivity : AppCompatActivity() {
                     mainHandler.post { readinessSheet.show() }
                 },
                 onLogoutRequested = {
-                    mainHandler.post { executeLogoutAndShowSetup("Signed out.") }
+                    // Keep session and foreground service active; send app cleanly to background.
+                    mainHandler.post { moveTaskToBack(true) }
                 }
             )
             addJavascriptInterface(jsBridge, "UserBridge")
@@ -548,11 +552,7 @@ class MainActivity : AppCompatActivity() {
                     val reqUrl = request?.url?.toString()
                     val path = request?.url?.path.orEmpty()
                     if (OriginValidator.matchesConfiguredOrigin(reqUrl, configStore.serverOrigin)) {
-                        if (path == "/api/auth/logout") {
-                            mainHandler.postDelayed({
-                                reconcileWebCookieState(allowLogoutIfMissing = true)
-                            }, 650L)
-                        } else if (path == "/api/auth/login") {
+                        if (path == "/api/auth/login") {
                             mainHandler.postDelayed({
                                 reconcileWebCookieState(allowLogoutIfMissing = false)
                             }, 650L)

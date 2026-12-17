@@ -173,8 +173,13 @@ export async function getAdminAuthStatus(): Promise<AuthStatusResponse> {
     credentials: 'same-origin',
     cache: 'no-store',
   });
-  if (!response.ok) return { authenticated: false, role: null };
-  const payload = await response.json().catch(() => ({ authenticated: false, role: null }));
+  if (response.status === 401) {
+    return { authenticated: false, role: null };
+  }
+  if (!response.ok) {
+    throw new Error(`Auth status check failed (HTTP ${response.status})`);
+  }
+  const payload = await response.json();
   const authenticated = Boolean(payload?.authenticated);
   return {
     authenticated,

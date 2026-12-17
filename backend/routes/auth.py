@@ -21,9 +21,7 @@ try:
     )
     from backend.services.notification_service import build_notification_url, send_notification
     from backend.services.user_service import (
-        load_user_app_config,
         record_user_login,
-        record_user_logout,
     )
 except ImportError:
     from core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
@@ -37,9 +35,7 @@ except ImportError:
     )
     from services.notification_service import build_notification_url, send_notification
     from services.user_service import (
-        load_user_app_config,
         record_user_login,
-        record_user_logout,
     )
 
 logger = logging.getLogger(__name__)
@@ -64,13 +60,16 @@ def health_check():
 
 
 @router.get("/api/auth/status")
-def admin_auth_status(request: Request):
+def admin_auth_status(request: Request, response: Response):
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     if not auth_password:
         return {"authenticated": True, "role": "admin"}
     role = resolve_request_role(request)
-    if role in {"admin", "user"}:
-        return {"authenticated": True, "role": role}
+    if role == "user":
+        _set_user_session_cookie(response, request)
+        return {"authenticated": True, "role": "user"}
+    if role == "admin":
+        return {"authenticated": True, "role": "admin"}
     return {"authenticated": False, "role": None}
 
 
@@ -110,14 +109,7 @@ def admin_auth_login(
 def admin_auth_logout(request: Request, response: Response):
     role = resolve_request_role(request)
     if role == "user":
-        try:
-            cfg = load_user_app_config()
-            record_user_logout(
-                cfg.get("userUsername") or "user",
-                request.headers.get("user-agent"),
-            )
-        except Exception:
-            logger.exception("Failed to record user logout")
+        raise HTTPException(status_code=403, detail="User logout is disabled.")
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     response.delete_cookie(cookie_name, path="/")
     return {"authenticated": False, "role": None}

@@ -1568,9 +1568,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 <ShieldAlert className="h-3.5 w-3.5" /> Device Alerts
               </button>
             )}
-            <button onClick={onLogout} className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-2 text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white" title="Log out">
-              <LogOut className="h-3.5 w-3.5" /> Log out
-            </button>
+            {!isUser && (
+              <button onClick={onLogout} className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-2 text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white" title="Log out">
+                <LogOut className="h-3.5 w-3.5" /> Log out
+              </button>
+            )}
           </div>
         </header>
       )}
@@ -1662,13 +1664,6 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                         },
                       ]
                     : []),
-                  {
-                    id: 'logout',
-                    active: false,
-                    label: 'Log out',
-                    icon: <LogOut className="w-4.5 h-4.5" />,
-                    action: onLogout,
-                  },
                 ]
               : [
                   { id: 'agent', active: view === 'agent', label: 'Console', icon: <UserCheck className="w-4.5 h-4.5" />, action: () => navigateTo('agent', '/') },
@@ -2436,19 +2431,53 @@ function App() {
     || window.location.pathname === '/call';
   const [authenticated, setAuthenticated] = useState<boolean | null>(isPublicView ? true : null);
   const [authRole, setAuthRole] = useState<AuthRole>(isPublicView ? null : null);
+  const [authCheckError, setAuthCheckError] = useState<string | null>(null);
+  const [authRetrying, setAuthRetrying] = useState(false);
+  const [authRetryTrigger, setAuthRetryTrigger] = useState(0);
 
   useEffect(() => {
     if (isPublicView) return;
-    void getAdminAuthStatus()
-      .then(result => {
-        setAuthenticated(result.authenticated);
-        setAuthRole(result.role ?? (result.authenticated ? 'admin' : null));
-      })
-      .catch(() => {
-        setAuthenticated(false);
-        setAuthRole(null);
-      });
-  }, [isPublicView]);
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const backoffMs = [1500, 3000, 5000];
+
+    const checkAuthWithRetry = async () => {
+      setAuthCheckError(null);
+      setAuthRetrying(false);
+
+      for (let attempt = 0; attempt <= backoffMs.length; attempt += 1) {
+        if (cancelled) return;
+        try {
+          const result = await getAdminAuthStatus();
+          if (cancelled) return;
+          setAuthCheckError(null);
+          setAuthRetrying(false);
+          setAuthenticated(result.authenticated);
+          setAuthRole(result.role ?? (result.authenticated ? 'admin' : null));
+          return;
+        } catch (err) {
+          if (cancelled) return;
+          if (attempt < backoffMs.length) {
+            setAuthRetrying(true);
+            await new Promise<void>(resolve => {
+              retryTimer = window.setTimeout(resolve, backoffMs[attempt]);
+            });
+          } else {
+            setAuthRetrying(false);
+            setAuthCheckError(err instanceof Error ? err.message : 'Unable to reach server.');
+          }
+        }
+      }
+    };
+
+    void checkAuthWithRetry();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
+  }, [isPublicView, authRetryTrigger]);
 
   useEffect(() => {
     if (isPublicView) return;
@@ -2461,7 +2490,31 @@ function App() {
   }, [isPublicView]);
 
   if (authenticated === null) {
-    return <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 text-sm font-bold text-slate-400">Checking login…</div>;
+    if (authCheckError) {
+      return (
+        <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 p-4 text-slate-200">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center shadow-xl">
+            <p className="text-base font-black text-white">Reconnecting to server…</p>
+            <p className="mt-2 text-xs text-slate-400">
+              Could not reach the server right now. Your session is preserved — tap Retry once your connection is back.
+            </p>
+            <p className="mt-2 text-[11px] text-slate-500">{authCheckError}</p>
+            <button
+              type="button"
+              onClick={() => setAuthRetryTrigger(n => n + 1)}
+              className="mt-5 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-black text-white hover:bg-indigo-500 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 text-sm font-bold text-slate-400">
+        {authRetrying ? 'Reconnecting to server…' : 'Checking login…'}
+      </div>
+    );
   }
   if (!authenticated) {
     return (
@@ -2475,6 +2528,7 @@ function App() {
   }
 
   const handleLogout = () => {
+    if (authRole === 'user') return;
     try {
       getUserNativeBridge()?.onWebLogout?.();
     } catch {

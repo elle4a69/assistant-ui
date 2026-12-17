@@ -17,6 +17,7 @@ from backend.core.database import Base, get_db
 from backend.models.domain import UserAppDiagnosticEvent
 from backend.services.user_service import (
     load_user_app_config,
+    record_user_logout,
     record_user_session_event,
 )
 
@@ -163,8 +164,12 @@ def test_admin_user_diagnostics_filtering_and_rbac_403_for_user(isolated_env):
         },
     ).status_code == 200
 
-    # Log out user so logout is also mirrored
-    assert user_client.post("/api/auth/logout").status_code == 200
+    # User logout endpoint is disabled (403) and preserves session; test record_user_logout mirroring directly
+    logout_res = user_client.post("/api/auth/logout")
+    assert logout_res.status_code == 403
+    assert logout_res.json()["detail"] == "User logout is disabled."
+    assert user_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
+    record_user_logout("staff", "okhttp/4.12.0")
 
     all_res = admin_client.get("/api/admin/user-diagnostics?category=all")
     assert all_res.status_code == 200
