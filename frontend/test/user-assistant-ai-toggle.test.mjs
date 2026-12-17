@@ -88,6 +88,10 @@ test('AppointmentAssistantView disables user AI composer and follow-up actions w
   );
   assert.match(
     assistantViewSource,
-    /disabled=\{Boolean\(runningActionKey\) \|\| isUserAiDisabled\}/,
+    /const aiBlocked = isUserAiDisabled && option\.action === 'send_followup';/,
+  );
+  assert.match(
+    assistantViewSource,
+    /disabled=\{Boolean\(runningActionKey\) \|\| aiBlocked\}/,
   );
 });

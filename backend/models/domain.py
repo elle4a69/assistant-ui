@@ -221,6 +221,23 @@ class UserAppEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
+class UserNotificationTestRun(Base):
+    """Persistent ledger for Admin Settings phone notification test triggers and live delivery/ack receipts."""
+    __tablename__ = "user_notification_test_runs"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    event_type = Column(String, nullable=False, index=True)
+    alert_id = Column(String, nullable=False, index=True)
+    user_app_event_id = Column(Integer, nullable=True, index=True)
+    simulate_in_booking = Column(Boolean, nullable=False, default=False)
+    bypass_quiet_rules = Column(Boolean, nullable=False, default=False)
+    status = Column(String, nullable=False, default="sent", index=True)  # sent | suppressed | delivered_to_phone | acknowledged_on_phone
+    suppression_reason = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    delivered_at = Column(DateTime, nullable=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+
+
 class PushSubscription(Base):
     """An admin device authorized to receive operational Web Push alerts."""
     __tablename__ = "push_subscriptions"
@@ -548,6 +565,7 @@ __all__ = [
     "ArrivalChatMessage",
     "ArrivalCallSession",
     "UserAppEvent",
+    "UserNotificationTestRun",
     "PushSubscription",
     "NotificationDelivery",
     "OperationsChatMessage",

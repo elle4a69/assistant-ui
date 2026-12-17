@@ -1,24 +1,21 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BellRing,
   Bot,
   CalendarClock,
   CheckCircle2,
-  Clock,
-  History,
   Loader2,
+  MessageSquare,
   RefreshCw,
   Send,
   ShieldAlert,
   Sparkles,
   X,
-  XCircle,
 } from 'lucide-react';
 import {
   acknowledgeAppointmentAssistantAlerts,
   getAppointmentAssistantThread,
-  getAppointmentAuditTrail,
   getPendingInformationRequests,
   redactPhoneText,
   respondToForwardedInformationRequest,
@@ -27,9 +24,7 @@ import {
   type AppointmentAssistantActionOption,
   type AppointmentAssistantAlert,
   type AppointmentAssistantMessage,
-  type AppointmentAuditLogEntry,
   type AppointmentCaseActionType,
-  type AppointmentWorkflowCase,
   type AppointmentWorkflowSettings,
   type PendingInformationRequest,
 } from './api';
@@ -63,43 +58,6 @@ function formatHobartTime(value: string | null | undefined): string {
   });
 }
 
-function formatStateLabel(state: string): string {
-  return state
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
-
-const TERMINAL_WORKFLOW_STATES = new Set([
-  'resolved_arrived',
-  'resolved_no_show',
-  'resolved_cancelled',
-  'resolved_dismissed',
-]);
-
-function getStatePillClasses(state: string, requiresUserDecision?: boolean): string {
-  if (state === 'awaiting_user_decision' || requiresUserDecision) {
-    return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
-  }
-  if (state === 'failed' || state === 'resolved_no_show' || state === 'resolved_cancelled') {
-    return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
-  }
-  if (state === 'resolved_arrived') {
-    return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
-  }
-  if (
-    state === 'awaiting_client_reply'
-    || state === 'eta_received'
-    || state === 'negotiating'
-    || state === 'negotiating_reschedule'
-  ) {
-    return 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300';
-  }
-  if (state === 'monitoring' || state === 'resolved_dismissed') {
-    return 'border-slate-700 bg-slate-800/80 text-slate-300';
-  }
-  return 'border-slate-700 bg-slate-800/80 text-slate-300';
-}
-
 export interface AppointmentAssistantViewProps {
   role?: 'admin' | 'user';
 }
@@ -114,8 +72,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     [isUser],
   );
 
+  const [activeTab, setActiveTab] = useState<'chat' | 'questions'>('chat');
   const [messages, setMessages] = useState<AppointmentAssistantMessage[]>([]);
-  const [cases, setCases] = useState<AppointmentWorkflowCase[]>([]);
   const [activeAlerts, setActiveAlerts] = useState<AppointmentAssistantAlert[]>([]);
   const [settings, setSettings] = useState<AppointmentWorkflowSettings | null>(null);
   const [pendingInfoRequests, setPendingInfoRequests] = useState<PendingInformationRequest[]>([]);
@@ -129,16 +87,9 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [error, setError] = useState<string | null>(null);
 
   const [draft, setDraft] = useState('');
-  const [selectedBookingId, setSelectedBookingId] = useState<string>('');
   const [sending, setSending] = useState(false);
   const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
   const [ackingAlerts, setAckingAlerts] = useState(false);
-
-  const [auditBookingId, setAuditBookingId] = useState<string | null>(null);
-  const [auditBookingLabel, setAuditBookingLabel] = useState<string>('');
-  const [auditLogs, setAuditLogs] = useState<AppointmentAuditLogEntry[]>([]);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [auditError, setAuditError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef(0);
@@ -155,7 +106,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         getPendingInformationRequests(),
       ]);
       setMessages(Array.isArray(data.messages) ? data.messages : []);
-      setCases(Array.isArray(data.cases) ? data.cases : []);
       setActiveAlerts(Array.isArray(data.activeAlerts) ? data.activeAlerts : []);
       setSettings(data.settings ?? null);
       setPendingInfoRequests(Array.isArray(infoData.items) ? infoData.items : []);
@@ -201,17 +151,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     prevMessageCountRef.current = messages.length;
   }, [messages.length]);
 
-  const sortedCases = useMemo(() => {
-    return [...cases].sort((a, b) => {
-      const aUrgent = a.state === 'awaiting_user_decision' || a.requiresUserDecision ? 1 : 0;
-      const bUrgent = b.state === 'awaiting_user_decision' || b.requiresUserDecision ? 1 : 0;
-      if (aUrgent !== bUrgent) return bUrgent - aUrgent;
-      const aTime = Date.parse(a.startTime || a.updatedAt || '') || 0;
-      const bTime = Date.parse(b.startTime || b.updatedAt || '') || 0;
-      return aTime - bTime;
-    });
-  }, [cases]);
-
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = draft.trim();
@@ -219,7 +158,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     setSending(true);
     setError(null);
     try {
-      const response = await sendAppointmentAssistantMessage(trimmed, selectedBookingId || null);
+      const response = await sendAppointmentAssistantMessage(trimmed, null);
       setDraft('');
       setMessages((current) => {
         const next = [...current];
@@ -231,9 +170,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         }
         return next;
       });
-      if (Array.isArray(response.cases)) {
-        setCases(response.cases);
-      }
       if (Array.isArray(response.activeAlerts)) {
         setActiveAlerts(response.activeAlerts);
       }
@@ -258,11 +194,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         action,
         proposedStartTime: proposedStartTime ?? null,
       });
-      if (response.case) {
-        setCases((current) =>
-          current.map((item) => (item.id === response.case.id ? response.case : item)),
-        );
-      }
       if (response.assistantMessage) {
         setMessages((current) =>
           current.some((item) => item.id === response.assistantMessage.id)
@@ -321,31 +252,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       setError(err instanceof Error ? err.message : 'Could not save your answer.');
     } finally {
       setSubmittingInfoId(null);
-    }
-  };
-
-  const handleOpenAudit = async (workflowCase: AppointmentWorkflowCase) => {
-    if (auditBookingId === workflowCase.bookingId) {
-      setAuditBookingId(null);
-      return;
-    }
-    const label = safeText(
-      workflowCase.bookingSummary
-        || [workflowCase.clientName, workflowCase.serviceName].filter(Boolean).join(' · ')
-        || workflowCase.bookingId,
-    );
-    setAuditBookingId(workflowCase.bookingId);
-    setAuditBookingLabel(label);
-    setAuditLoading(true);
-    setAuditError(null);
-    setAuditLogs([]);
-    try {
-      const data = await getAppointmentAuditTrail(workflowCase.bookingId);
-      setAuditLogs(Array.isArray(data.logs) ? data.logs : []);
-    } catch (err) {
-      setAuditError(err instanceof Error ? err.message : 'Failed to load audit trail.');
-    } finally {
-      setAuditLoading(false);
     }
   };
 
@@ -434,7 +340,57 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {/* 2-Tab Switcher: Chat | Questions */}
+          <div
+            role="tablist"
+            aria-label="Assistant sections"
+            className="inline-flex items-center rounded-xl border border-slate-700/80 bg-slate-950/90 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
+              data-testid="assistant-tab-chat"
+              onClick={() => setActiveTab('chat')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                activeTab === 'chat'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Chat
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'questions'}
+              data-testid="assistant-tab-questions"
+              onClick={() => setActiveTab('questions')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                activeTab === 'questions'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              Questions
+              {pendingInfoRequests.length > 0 && (
+                <span
+                  data-testid="assistant-tab-questions-badge"
+                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-black leading-tight ${
+                    activeTab === 'questions'
+                      ? 'bg-slate-950 text-amber-300'
+                      : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                  }`}
+                >
+                  {pendingInfoRequests.length}
+                </span>
+              )}
+            </button>
+          </div>
+
           {activeAlerts.length > 0 && (
             <button
               type="button"
@@ -502,516 +458,252 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       )}
 
-      {/* Pending Information Requests ("Questions Needing Your Answer") */}
-      {pendingInfoRequests.length > 0 && (
+      {/* Tab 2: Questions Needing Your Answer */}
+      {activeTab === 'questions' ? (
         <section
           aria-label="Questions needing your answer"
           data-testid="appointment-assistant-info-requests"
-          className="border-b border-amber-500/30 bg-amber-950/20 px-4 py-3 shrink-0"
+          className="flex-1 overflow-y-auto px-4 py-4"
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BellRing className="h-3.5 w-3.5 text-amber-400" />
-              <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
-                Questions Needing Your Answer ({pendingInfoRequests.length})
-              </h2>
+          <div className="mx-auto max-w-3xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BellRing className="h-4 w-4 text-amber-400" />
+                <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-200">
+                  Questions Needing Your Answer ({pendingInfoRequests.length})
+                </h2>
+              </div>
+              <span className="text-[11px] text-amber-300/80">
+                Answers are saved to learned knowledge automatically
+              </span>
             </div>
-            <span className="text-[10px] text-amber-300/80">
-              Answers are saved to learned knowledge automatically
-            </span>
-          </div>
 
-          <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-            {pendingInfoRequests.map((req) => {
-              const answerValue = infoAnswers[req.requestEventId] ?? '';
-              const busy = submittingInfoId === req.requestEventId;
-              return (
-                <div
-                  key={req.requestEventId}
-                  data-testid={`assistant-info-request-${req.requestEventId}`}
-                  className="rounded-xl border border-amber-500/35 bg-slate-900/90 p-3 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {req.clientName && (
-                        <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
-                          {safeText(req.clientName)}
-                        </span>
-                      )}
-                      <span className="text-[11px] font-bold text-amber-200">
-                        {safeText(req.reason)}
-                      </span>
-                    </div>
-                    {req.createdAt && (
-                      <span className="text-[10px] text-slate-500 shrink-0">
-                        {formatHobartDateTime(req.createdAt)}
-                      </span>
-                    )}
-                  </div>
-                  {req.question && (
-                    <p className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-200 whitespace-pre-wrap">
-                      &ldquo;{safeText(req.question)}&rdquo;
-                    </p>
-                  )}
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
-                      type="text"
-                      value={answerValue}
-                      onChange={(e) =>
-                        setInfoAnswers((prev) => ({
-                          ...prev,
-                          [req.requestEventId]: e.target.value,
-                        }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSubmitInfoRequest(req.requestEventId);
-                        }
-                      }}
-                      placeholder="Type your answer so Tori can learn it and reply…"
-                      disabled={Boolean(submittingInfoId)}
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
-                    />
-                    <button
-                      type="button"
-                      disabled={!answerValue.trim() || Boolean(submittingInfoId)}
-                      onClick={() => void handleSubmitInfoRequest(req.requestEventId)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
-                    >
-                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                      {busy ? 'Saving…' : 'Save & Reply'}
-                    </button>
-                  </div>
+            {loading && pendingInfoRequests.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                Loading questions…
+              </div>
+            ) : pendingInfoRequests.length === 0 ? (
+              <div
+                data-testid="appointment-assistant-questions-empty"
+                className="mx-auto mt-10 max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center"
+              >
+                <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                  <CheckCircle2 className="h-6 w-6" />
                 </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Active Monitored / Escalated Cases Strip (Admin diagnostic view only) */}
-      {!isUser && (
-      <section
-        aria-label="Active monitored bookings"
-        data-testid="appointment-assistant-cases-strip"
-        className="border-b border-slate-800/80 bg-slate-900/40 px-4 py-3 shrink-0"
-      >
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="h-3.5 w-3.5 text-amber-400" />
-            <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
-              Active Monitored Cases ({sortedCases.length})
-            </h2>
-          </div>
-          {settings && (
-            <span className="text-[10px] text-slate-500">
-              Grace {settings.appointmentGraceMinutes}m · Follow-up every {settings.appointmentFollowupIntervalMinutes}m (max {settings.appointmentMaxFollowups}) · No-show {settings.appointmentNoShowThresholdMinutes}m
-            </span>
-          )}
-        </div>
-
-        {loading && sortedCases.length === 0 ? (
-          <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-            Loading monitored appointments…
-          </div>
-        ) : sortedCases.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/50 px-3.5 py-2.5 text-xs text-slate-400">
-            No active monitored or escalated booking cases right now.
-          </div>
-        ) : (
-          <div className="flex gap-3 overflow-x-auto pb-1">
-            {sortedCases.map((item) => {
-              const needsDecision = item.state === 'awaiting_user_decision' || Boolean(item.requiresUserDecision);
-              const isTerminal = TERMINAL_WORKFLOW_STATES.has(item.state);
-              const summaryLabel = safeText(
-                item.bookingSummary
-                  || [item.clientName, item.serviceName].filter(Boolean).join(' · ')
-                  || `Booking ${item.bookingId}`,
-              );
-              const maxFollowups = item.maxFollowups ?? settings?.appointmentMaxFollowups ?? 2;
-
-              return (
-                <div
-                  key={item.id}
-                  data-testid={`assistant-case-card-${item.id}`}
-                  className={`flex w-80 shrink-0 flex-col justify-between gap-2.5 rounded-2xl border p-3.5 transition-colors ${
-                    needsDecision
-                      ? 'border-amber-500/50 bg-amber-950/20 shadow-lg shadow-amber-950/20'
-                      : 'border-slate-800 bg-slate-900/90'
-                  }`}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-black text-white">{summaryLabel}</p>
-                        {item.startTime && (
-                          <p className="text-[11px] font-semibold text-slate-400">
-                            {formatHobartDateTime(item.startTime)}
-                          </p>
+                <h3 className="text-sm font-black text-white">No questions waiting right now</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                  When a client asks something that needs your answer, it will appear here so you can reply and teach Tori automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {pendingInfoRequests.map((req) => {
+                  const answerValue = infoAnswers[req.requestEventId] ?? '';
+                  const busy = submittingInfoId === req.requestEventId;
+                  return (
+                    <div
+                      key={req.requestEventId}
+                      data-testid={`assistant-info-request-${req.requestEventId}`}
+                      className="rounded-xl border border-amber-500/35 bg-slate-900/90 p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {req.clientName && (
+                            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                              {safeText(req.clientName)}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-bold text-amber-200">
+                            {safeText(req.reason)}
+                          </span>
+                        </div>
+                        {req.createdAt && (
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            {formatHobartDateTime(req.createdAt)}
+                          </span>
                         )}
                       </div>
-                      <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${getStatePillClasses(
-                          item.state,
-                          item.requiresUserDecision,
-                        )}`}
-                      >
-                        {formatStateLabel(item.state)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-400">
-                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800/90 px-2 py-0.5 text-slate-300">
-                        Follow-ups: {item.followupCount}/{maxFollowups}
-                      </span>
-                      {item.etaMinutes !== null && item.etaMinutes !== undefined && (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-indigo-200">
-                          <Clock className="h-3 w-3" />
-                          ETA {item.etaMinutes}m
-                        </span>
+                      {req.question && (
+                        <p className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-200 whitespace-pre-wrap">
+                          &ldquo;{safeText(req.question)}&rdquo;
+                        </p>
                       )}
-                      {item.etaAt && (item.etaMinutes === null || item.etaMinutes === undefined) && (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-indigo-200">
-                          <Clock className="h-3 w-3" />
-                          ETA {formatHobartTime(item.etaAt)}
-                        </span>
-                      )}
-                    </div>
-
-                    {item.proposedStartTime && (
-                      <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200">
-                        Proposed slot: {formatHobartDateTime(item.proposedStartTime)}
-                      </p>
-                    )}
-
-                    {item.conflictReason && (
-                      <p className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-200">
-                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-                        <span>{safeText(item.conflictReason)}</span>
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/80">
-                    {needsDecision ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={Boolean(runningActionKey)}
-                          onClick={() =>
-                            void handleCaseAction(item.id, 'approve_reschedule', item.proposedStartTime)
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          value={answerValue}
+                          onChange={(e) =>
+                            setInfoAnswers((prev) => ({
+                              ...prev,
+                              [req.requestEventId]: e.target.value,
+                            }))
                           }
-                          className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
-                        >
-                          {runningActionKey === `${item.id}:approve_reschedule` && (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          )}
-                          Approve Reschedule
-                        </button>
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              void handleSubmitInfoRequest(req.requestEventId);
+                            }
+                          }}
+                          placeholder="Type your answer so Tori can learn it and reply…"
+                          disabled={Boolean(submittingInfoId)}
+                          className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+                        />
                         <button
                           type="button"
-                          disabled={Boolean(runningActionKey)}
-                          onClick={() => void handleCaseAction(item.id, 'keep_slot')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                          disabled={!answerValue.trim() || Boolean(submittingInfoId)}
+                          onClick={() => void handleSubmitInfoRequest(req.requestEventId)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
                         >
-                          Keep Slot
+                          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                          {busy ? 'Saving…' : 'Save & Reply'}
                         </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(runningActionKey) || isUserAiDisabled}
-                          title={isUserAiDisabled ? 'Assistant AI responses are turned off by Admin' : undefined}
-                          onClick={() => void handleCaseAction(item.id, 'send_followup')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer"
-                        >
-                          Send Follow-up
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(runningActionKey)}
-                          onClick={() => void handleCaseAction(item.id, 'cancel_booking')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
-                        >
-                          <XCircle className="h-3 w-3" />
-                          Cancel
-                        </button>
-                      </>
-                    ) : !isTerminal ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={Boolean(runningActionKey) || isUserAiDisabled}
-                          title={isUserAiDisabled ? 'Assistant AI responses are turned off by Admin' : undefined}
-                          onClick={() => void handleCaseAction(item.id, 'send_followup')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 cursor-pointer"
-                        >
-                          Send Follow-up
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(runningActionKey)}
-                          onClick={() => void handleCaseAction(item.id, 'dismiss')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-300 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
-                        >
-                          Dismiss
-                        </button>
-                      </>
-                    ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Tab 1: Persistent Continuous Chat Thread */}
+          <div
+            data-testid="appointment-assistant-thread"
+            className="flex-1 overflow-y-auto px-4 py-4 space-y-3"
+          >
+            {loading && messages.length === 0 ? (
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                Loading conversation…
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="mx-auto mt-10 max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center">
+                <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+                  <Bot className="h-6 w-6" />
+                </div>
+                <h2 className="text-sm font-black text-white">Your Autonomous Appointment Assistant</h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                  Ask about any booking status, late client follow-ups, or reschedule options — for example:
+                  <span className="mt-2 block font-semibold text-amber-200/90">
+                    &ldquo;Have you heard from the 11am booking?&rdquo;
+                  </span>
+                </p>
+              </div>
+            ) : (
+              messages.map((msg) => {
+                if (msg.role === 'system') {
+                  return (
+                    <div key={msg.id} className="flex justify-center">
+                      <div className="max-w-xl rounded-full border border-slate-800 bg-slate-900/80 px-3.5 py-1 text-center text-[11px] text-slate-400">
+                        <span>{safeText(msg.text)}</span>
+                        <span className="ml-2 text-[10px] text-slate-500">{formatHobartTime(msg.createdAt)}</span>
+                      </div>
+                    </div>
+                  );
+                }
 
-                    <button
-                      type="button"
-                      data-testid={`assistant-case-audit-${item.id}`}
-                      onClick={() => void handleOpenAudit(item)}
-                      className={`ml-auto inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-                        auditBookingId === item.bookingId
-                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                const isOutgoing = msg.role === 'user';
+                const actions = Array.isArray(msg.metadata?.actions) ? msg.metadata.actions : [];
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] sm:max-w-[72%] rounded-2xl px-4 py-3 text-xs leading-relaxed shadow-sm ${
+                        isOutgoing
+                          ? 'bg-indigo-600 text-white rounded-br-sm'
+                          : 'border border-slate-800 bg-slate-900 text-slate-100 rounded-bl-sm'
                       }`}
                     >
-                      <History className="h-3 w-3" />
-                      Audit Trail
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-      )}
+                      {(msg.bookingSummary || msg.bookingId) && (
+                        <div className="mb-1.5 flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              isOutgoing
+                                ? 'bg-indigo-500/60 text-indigo-100'
+                                : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                            }`}
+                          >
+                            <CalendarClock className="h-3 w-3" />
+                            {safeText(msg.bookingSummary || msg.bookingId)}
+                          </span>
+                        </div>
+                      )}
 
-      {/* Inline Audit Trail Drawer (Admin only) */}
-      {!isUser && auditBookingId && (
-        <section
-          data-testid="appointment-audit-drawer"
-          className="border-b border-amber-500/30 bg-slate-900/95 px-4 py-3 shrink-0 max-h-56 overflow-y-auto"
-        >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <History className="h-4 w-4 text-amber-400 shrink-0" />
-              <h3 className="text-xs font-black text-amber-200 truncate">
-                Audit Trail — {auditBookingLabel}
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAuditBookingId(null)}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-              aria-label="Close audit trail"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+                      <p className="whitespace-pre-wrap break-words">{safeText(msg.text)}</p>
 
-          {auditLoading ? (
-            <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-              Loading audit trail…
-            </div>
-          ) : auditError ? (
-            <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
-              {auditError}
-            </p>
-          ) : auditLogs.length === 0 ? (
-            <p className="text-xs text-slate-400">No audit entries recorded for this booking yet.</p>
-          ) : (
-            <div className="space-y-1.5">
-              {auditLogs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px]"
-                >
-                  <div className="flex items-baseline gap-2 min-w-0">
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                      {entry.eventType}
-                    </span>
-                    <span className="text-slate-200">{safeText(entry.summary)}</span>
-                    {entry.actor && (
-                      <span className="text-[10px] text-slate-500">by {entry.actor}</span>
-                    )}
-                  </div>
-                  <span className="text-[10px] font-mono text-slate-500 shrink-0">
-                    {formatHobartDateTime(entry.createdAt)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+                      {actions.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+                          {actions.map((option, idx) => renderMessageActionButton(option, msg, idx))}
+                        </div>
+                      )}
 
-      {/* Persistent Continuous Chat Thread */}
-      <div
-        data-testid="appointment-assistant-thread"
-        className="flex-1 overflow-y-auto px-4 py-4 space-y-3"
-      >
-        {loading && messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
-            <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-            Loading conversation…
-          </div>
-        ) : messages.length === 0 ? (
-          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center">
-            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
-              <Bot className="h-6 w-6" />
-            </div>
-            <h2 className="text-sm font-black text-white">Your Autonomous Appointment Assistant</h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              Ask about any booking status, late client follow-ups, or reschedule options — for example:
-              <span className="mt-2 block font-semibold text-amber-200/90">
-                &ldquo;Have you heard from the 11am booking?&rdquo;
-              </span>
-            </p>
-          </div>
-        ) : (
-          messages.map((msg) => {
-            if (msg.role === 'system') {
-              return (
-                <div key={msg.id} className="flex justify-center">
-                  <div className="max-w-xl rounded-full border border-slate-800 bg-slate-900/80 px-3.5 py-1 text-center text-[11px] text-slate-400">
-                    <span>{safeText(msg.text)}</span>
-                    <span className="ml-2 text-[10px] text-slate-500">{formatHobartTime(msg.createdAt)}</span>
-                  </div>
-                </div>
-              );
-            }
-
-            const isOutgoing = msg.role === 'user';
-            const actions = Array.isArray(msg.metadata?.actions) ? msg.metadata.actions : [];
-
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isOutgoing ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[85%] sm:max-w-[72%] rounded-2xl px-4 py-3 text-xs leading-relaxed shadow-sm ${
-                    isOutgoing
-                      ? 'bg-indigo-600 text-white rounded-br-sm'
-                      : 'border border-slate-800 bg-slate-900 text-slate-100 rounded-bl-sm'
-                  }`}
-                >
-                  {(msg.bookingSummary || msg.bookingId) && (
-                    <div className="mb-1.5 flex items-center gap-1.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          isOutgoing
-                            ? 'bg-indigo-500/60 text-indigo-100'
-                            : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      <div
+                        className={`mt-1.5 text-[10px] ${
+                          isOutgoing ? 'text-indigo-200/80 text-right' : 'text-slate-500'
                         }`}
                       >
-                        <CalendarClock className="h-3 w-3" />
-                        {safeText(msg.bookingSummary || msg.bookingId)}
-                      </span>
+                        {formatHobartDateTime(msg.createdAt)}
+                      </div>
                     </div>
-                  )}
-
-                  <p className="whitespace-pre-wrap break-words">{safeText(msg.text)}</p>
-
-                  {actions.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
-                      {actions.map((option, idx) => renderMessageActionButton(option, msg, idx))}
-                    </div>
-                  )}
-
-                  <div
-                    className={`mt-1.5 text-[10px] ${
-                      isOutgoing ? 'text-indigo-200/80 text-right' : 'text-slate-500'
-                    }`}
-                  >
-                    {formatHobartDateTime(msg.createdAt)}
                   </div>
-                </div>
-              </div>
-            );
-          })
-        )}
-        <div ref={messagesEndRef} />
-      </div>
-
-      {/* Chat Composer */}
-      <form
-        onSubmit={(e) => void handleSend(e)}
-        className="border-t border-slate-800/90 bg-slate-900/90 px-4 py-3 shrink-0"
-      >
-        <div className="mx-auto flex max-w-4xl flex-col gap-2">
-          {isUserAiDisabled && (
-            <div
-              role="status"
-              data-testid="user-assistant-ai-disabled-banner"
-              className="flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-950/40 px-3.5 py-2.5 text-xs font-medium text-amber-200"
-            >
-              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                Assistant AI responses are currently turned off by Admin. Past messages and monitored bookings remain visible here.
-              </span>
-            </div>
-          )}
-          {!isUser && sortedCases.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
-                Context:
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedBookingId('')}
-                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                  selectedBookingId === ''
-                    ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
-                    : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                All Bookings
-              </button>
-              {sortedCases.map((item) => {
-                const label = safeText(
-                  item.bookingSummary || item.clientName || item.bookingId,
                 );
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSelectedBookingId(item.bookingId)}
-                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                      selectedBookingId === item.bookingId
-                        ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
-                        : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              data-testid="appointment-assistant-input"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={
-                isUserAiDisabled
-                  ? 'Assistant AI responses are turned off by Admin.'
-                  : 'Ask about a booking, e.g. "Have you heard from the 11am booking?"'
-              }
-              disabled={sending || isUserAiDisabled}
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              data-testid="appointment-assistant-send"
-              disabled={sending || isUserAiDisabled || !draft.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              Send
-            </button>
+              })
+            )}
+            <div ref={messagesEndRef} />
           </div>
-        </div>
-      </form>
+
+          {/* Chat Composer */}
+          <form
+            onSubmit={(e) => void handleSend(e)}
+            className="border-t border-slate-800/90 bg-slate-900/90 px-4 py-3 shrink-0"
+          >
+            <div className="mx-auto flex max-w-4xl flex-col gap-2">
+              {isUserAiDisabled && (
+                <div
+                  role="status"
+                  data-testid="user-assistant-ai-disabled-banner"
+                  className="flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-950/40 px-3.5 py-2.5 text-xs font-medium text-amber-200"
+                >
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    Assistant AI responses are currently turned off by Admin. Past messages remain visible here.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="appointment-assistant-input"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    isUserAiDisabled
+                      ? 'Assistant AI responses are turned off by Admin.'
+                      : 'Ask about a booking, e.g. "Have you heard from the 11am booking?"'
+                  }
+                  disabled={sending || isUserAiDisabled}
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  data-testid="appointment-assistant-send"
+                  disabled={sending || isUserAiDisabled || !draft.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  Send
+                </button>
+              </div>
+            </div>
+          </form>
+        </>
+      )}
     </div>
   );
 }

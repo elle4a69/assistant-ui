@@ -53,6 +53,8 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
     ("PUT", re.compile(r"^/api/user/voice-trigger-settings$")),
     ("GET", re.compile(r"^/api/employee/voice-trigger-settings$")),
     ("PUT", re.compile(r"^/api/employee/voice-trigger-settings$")),
+    ("POST", re.compile(r"^/api/user/test-notification-receipt/[^/]+/ack$")),
+    ("POST", re.compile(r"^/api/employee/test-notification-receipt/[^/]+/ack$")),
     ("PUT", re.compile(r"^/api/arrival/admin/quick-replies$")),
     ("POST", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),
     ("DELETE", re.compile(r"^/api/arrival/admin/quick-replies/[0-5]/image$")),

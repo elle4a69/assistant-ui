@@ -47,6 +47,7 @@ try:
         ArrivalSession,
         CalendarEvent,
         UserAppEvent,
+        UserNotificationTestRun,
     )
     from backend.services.media_asset_service import get_quick_reply_image_state
 except ImportError:
@@ -75,6 +76,7 @@ except ImportError:
         ArrivalSession,
         CalendarEvent,
         UserAppEvent,
+        UserNotificationTestRun,
     )
     from services.media_asset_service import get_quick_reply_image_state
 
@@ -1451,9 +1453,13 @@ def get_user_audio_suppression_reason(
     cfg: Optional[Dict[str, Any]] = None,
     db: Optional[Session] = None,
     availability_cfg: Optional[Dict[str, Any]] = None,
+    simulate_active_booking: bool = False,
+    bypass_quiet_rules: bool = False,
 ) -> Optional[str]:
     """Return a suppression reason string if an audible user alert must be muted, else None."""
     if str(event_type) not in AUDIBLE_USER_ALERT_EVENT_TYPES:
+        return None
+    if bypass_quiet_rules:
         return None
 
     resolved_cfg = cfg if cfg is not None else load_user_app_config()
@@ -1464,6 +1470,9 @@ def get_user_audio_suppression_reason(
     else:
         now_aware_utc = eff_now_utc.astimezone(timezone.utc)
         now_naive_utc = now_aware_utc.replace(tzinfo=None)
+
+    if simulate_active_booking and bool(resolved_cfg.get("muteAudioDuringActiveBooking", True)):
+        return "active_booking_in_progress"
 
     if bool(resolved_cfg.get("notifyOnlyDuringScheduledHours", True)):
         now_hobart = now_aware_utc.astimezone(ZoneInfo("Australia/Hobart"))
@@ -1492,10 +1501,18 @@ def publish_user_event(
     event_type: str,
     payload: Dict[str, Any],
     alert_id: Optional[str] = None,
+    *,
+    simulate_active_booking: bool = False,
+    bypass_quiet_rules: bool = False,
 ) -> Optional[int]:
     """Persist a phone-scrubbed declarative event to user_app_events and wake SSE listeners."""
     now = datetime.utcnow()
-    suppression_reason = get_user_audio_suppression_reason(event_type, now_utc=now)
+    suppression_reason = get_user_audio_suppression_reason(
+        event_type,
+        now_utc=now,
+        simulate_active_booking=simulate_active_booking,
+        bypass_quiet_rules=bypass_quiet_rules,
+    )
     if suppression_reason is not None:
         logger.info("Suppressing user audio event %s (%s)", event_type, suppression_reason)
         if event_type in ("new_booking", "booking_rescheduled"):
@@ -1573,6 +1590,52 @@ def _serialize_event_row(row: UserAppEvent) -> Dict[str, Any]:
         "createdAt": row.created_at.isoformat() + "Z",
         **sanitized,
     }
+
+
+def serialize_notification_test_run(run: UserNotificationTestRun) -> Dict[str, Any]:
+    """Serialize a persisted UserNotificationTestRun row for Admin Settings status polling."""
+    return {
+        "id": run.id,
+        "eventType": run.event_type,
+        "alertId": run.alert_id,
+        "userAppEventId": int(run.user_app_event_id) if run.user_app_event_id is not None else None,
+        "simulateInBooking": bool(run.simulate_in_booking),
+        "bypassQuietRules": bool(run.bypass_quiet_rules),
+        "status": run.status,
+        "suppressionReason": run.suppression_reason,
+        "createdAt": run.created_at.isoformat() + "Z" if run.created_at else None,
+        "deliveredAt": run.delivered_at.isoformat() + "Z" if run.delivered_at else None,
+        "acknowledgedAt": run.acknowledged_at.isoformat() + "Z" if run.acknowledged_at else None,
+    }
+
+
+def mark_notification_test_delivered(
+    user_app_event_id: int,
+    alert_id: Optional[str] = None,
+) -> bool:
+    """Mark a matching UserNotificationTestRun as delivered_to_phone when yielded over live SSE."""
+    now = datetime.utcnow()
+    with db_session() as db:
+        conditions = [UserNotificationTestRun.user_app_event_id == int(user_app_event_id)]
+        if alert_id and str(alert_id).startswith("test-notif:"):
+            conditions.append(UserNotificationTestRun.alert_id == str(alert_id))
+        run = (
+            db.query(UserNotificationTestRun)
+            .filter(
+                or_(*conditions),
+                UserNotificationTestRun.delivered_at.is_(None),
+            )
+            .first()
+        )
+        if run is None:
+            return False
+        if run.user_app_event_id is None:
+            run.user_app_event_id = int(user_app_event_id)
+        run.delivered_at = now
+        if run.status != "acknowledged_on_phone":
+            run.status = "delivered_to_phone"
+        db.commit()
+        return True
 
 
 def fetch_user_events_since(cursor: int, limit: int = 100) -> List[Dict[str, Any]]:
@@ -1814,9 +1877,23 @@ async def stream_user_events(
 
             events = await asyncio.to_thread(fetch_user_events_since, cursor)
             for item in events:
-                cursor = max(cursor, int(item["eventId"]))
+                event_id = int(item["eventId"])
+                cursor = max(cursor, event_id)
                 if _is_stale_booking_end_warning_event(item):
                     continue
+                item_alert_id = item.get("alertId")
+                if item_alert_id and str(item_alert_id).startswith("test-notif:"):
+                    try:
+                        await asyncio.to_thread(
+                            mark_notification_test_delivered,
+                            event_id,
+                            str(item_alert_id),
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to mark notification test delivered for event_id=%s",
+                            event_id,
+                        )
                 yield _format_sse_frame(str(item["eventType"]), item, event_id=cursor)
                 last_emit_monotonic = time.monotonic()
 
@@ -1890,6 +1967,8 @@ __all__ = [
     "get_user_audio_suppression_reason",
     "publish_user_event",
     "prune_old_user_events",
+    "serialize_notification_test_run",
+    "mark_notification_test_delivered",
     "fetch_user_events_since",
     "build_user_active_snapshot",
     "stream_user_events",

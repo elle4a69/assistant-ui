@@ -17,28 +17,32 @@ logger = logging.getLogger(__name__)
 
 try:
     from backend.core.database import get_db
-    from backend.models.domain import ArrivalSession
-    from backend.schemas.domain import VoiceTriggerSettingsInput
+    from backend.models.domain import ArrivalSession, UserNotificationTestRun
+    from backend.schemas.domain import TriggerTestNotificationsInput, VoiceTriggerSettingsInput
     from backend.services.arrival_service import send_arrival_clear_notifications
     from backend.services.user_service import (
         build_user_app_config_response,
+        get_user_audio_suppression_reason,
         get_user_connection_count,
         load_user_app_config,
         publish_user_event,
         save_voice_trigger_settings,
+        serialize_notification_test_run,
         stream_user_events,
     )
 except ImportError:
     from core.database import get_db
-    from models.domain import ArrivalSession
-    from schemas.domain import VoiceTriggerSettingsInput
+    from models.domain import ArrivalSession, UserNotificationTestRun
+    from schemas.domain import TriggerTestNotificationsInput, VoiceTriggerSettingsInput
     from services.arrival_service import send_arrival_clear_notifications
     from services.user_service import (
         build_user_app_config_response,
+        get_user_audio_suppression_reason,
         get_user_connection_count,
         load_user_app_config,
         publish_user_event,
         save_voice_trigger_settings,
+        serialize_notification_test_run,
         stream_user_events,
     )
 
@@ -250,6 +254,252 @@ def silence_user_phone_alarm(
     }
 
 
+def _build_test_notification_payload(
+    event_type: str,
+    test_id: str,
+    new_booking_chime_count: int,
+) -> dict:
+    ack_endpoint = f"/api/user/test-notification-receipt/{test_id}/ack"
+    if event_type == "new_booking":
+        return {
+            "category": "new_booking",
+            "behavior": "burst",
+            "burstCount": max(1, min(10, int(new_booking_chime_count))),
+            "forceMaxAlarmVolume": True,
+            "title": "[TEST] New Booking",
+            "bodyLines": [
+                "Test Client — 60m Booking",
+                "Admin notification test (no real booking created)",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "allowAck": True,
+            "deepLinkPath": "/bookings",
+            "isTest": True,
+            "testId": test_id,
+        }
+    if event_type == "customer_arrival":
+        return {
+            "category": "customer_arrival",
+            "behavior": "continuous_until_ack",
+            "burstCount": 0,
+            "forceMaxAlarmVolume": True,
+            "title": "[TEST] Customer Has Arrived",
+            "bodyLines": [
+                "Test Client is waiting",
+                "Tap Acknowledge to confirm receipt",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "alertMode": "ack_or_message",
+            "allowAck": True,
+            "deepLinkPath": "/arrivals",
+            "isTest": True,
+            "testId": test_id,
+        }
+    if event_type == "booking_end_warning":
+        return {
+            "category": "booking_end_warning",
+            "behavior": "continuous_until_ack",
+            "burstCount": 0,
+            "maxDurationMs": 30000,
+            "forceMaxAlarmVolume": True,
+            "title": "[TEST] Booking Ending Soon (5m)",
+            "bodyLines": [
+                "Test Client — 5 minutes remaining",
+                "End-of-booking alarm test",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "allowAck": True,
+            "deepLinkPath": "/arrivals",
+            "isTest": True,
+            "testId": test_id,
+        }
+    if event_type == "arrival_message":
+        return {
+            "category": "arrival_message",
+            "behavior": "burst",
+            "burstCount": 1,
+            "forceMaxAlarmVolume": True,
+            "title": "[TEST] New Client Message",
+            "bodyLines": [
+                "Test Client: Just parked outside!",
+                "Admin notification test",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "allowAck": True,
+            "deepLinkPath": "/arrivals",
+            "isTest": True,
+            "testId": test_id,
+        }
+    if event_type == "appointment_assistant_alert":
+        return {
+            "category": "appointment_assistant",
+            "behavior": "burst",
+            "burstCount": 1,
+            "forceMaxAlarmVolume": True,
+            "title": "[TEST] Appointment Assistant Alert",
+            "bodyLines": [
+                "Test alert requiring quick review",
+                "Admin notification test",
+            ],
+            "ackEndpoint": ack_endpoint,
+            "allowAck": True,
+            "deepLinkPath": "/assistant",
+            "isTest": True,
+            "testId": test_id,
+        }
+    raise HTTPException(status_code=400, detail=f"Unsupported test notification trigger: {event_type}")
+
+
+@router.post("/api/admin/test-notifications/trigger")
+def trigger_admin_test_notifications(
+    request: Request,
+    payload: TriggerTestNotificationsInput,
+    db: Session = Depends(get_db),
+):
+    """Admin-only trigger for testing User App phone notifications with live SSE delivery/ack tracking."""
+    _require_admin_role(request)
+    cfg = load_user_app_config()
+    chime_count = int(cfg.get("newBookingChimeCount", 2))
+    created_runs: List[UserNotificationTestRun] = []
+
+    for event_type in payload.triggers:
+        now_utc = datetime.utcnow()
+        test_id = str(uuid.uuid4())
+        alert_id = f"test-notif:{test_id}"
+        suppression_reason = get_user_audio_suppression_reason(
+            event_type,
+            now_utc=now_utc,
+            cfg=cfg,
+            db=db,
+            simulate_active_booking=payload.simulateInBooking,
+            bypass_quiet_rules=payload.bypassQuietRules,
+        )
+        if suppression_reason is not None:
+            run = UserNotificationTestRun(
+                id=test_id,
+                event_type=event_type,
+                alert_id=alert_id,
+                user_app_event_id=None,
+                simulate_in_booking=bool(payload.simulateInBooking),
+                bypass_quiet_rules=bool(payload.bypassQuietRules),
+                status="suppressed",
+                suppression_reason=suppression_reason,
+                created_at=now_utc,
+            )
+            db.add(run)
+            db.commit()
+            db.refresh(run)
+            created_runs.append(run)
+            continue
+
+        envelope = _build_test_notification_payload(event_type, test_id, chime_count)
+        # Commit test run before publishing so immediate SSE wakeup can find and mark it delivered by alert_id.
+        run = UserNotificationTestRun(
+            id=test_id,
+            event_type=event_type,
+            alert_id=alert_id,
+            user_app_event_id=None,
+            simulate_in_booking=bool(payload.simulateInBooking),
+            bypass_quiet_rules=bool(payload.bypassQuietRules),
+            status="sent",
+            suppression_reason=None,
+            created_at=now_utc,
+        )
+        db.add(run)
+        db.commit()
+
+        event_id = publish_user_event(
+            event_type=event_type,
+            payload=envelope,
+            alert_id=alert_id,
+            simulate_active_booking=payload.simulateInBooking,
+            bypass_quiet_rules=payload.bypassQuietRules,
+        )
+        if event_id is None:
+            db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).delete()
+            db.commit()
+            logger.error("Failed to publish test notification SSE event (event_type=%s, test_id=%s)", event_type, test_id)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to publish test notification event for '{event_type}'.",
+            )
+
+        db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).update(
+            {"user_app_event_id": int(event_id)}
+        )
+        db.commit()
+        db.expire(run)
+        refreshed = db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).first()
+        created_runs.append(refreshed or run)
+
+    active_conns = get_user_connection_count()
+    return {
+        "ok": True,
+        "activeUserConnections": active_conns,
+        "userOnline": active_conns > 0,
+        "runs": [serialize_notification_test_run(r) for r in created_runs],
+    }
+
+
+@router.get("/api/admin/test-notifications/status")
+def get_admin_test_notifications_status(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Admin-only status polling endpoint returning live phone connection state and recent test runs."""
+    _require_admin_role(request)
+    rows = (
+        db.query(UserNotificationTestRun)
+        .order_by(UserNotificationTestRun.created_at.desc())
+        .limit(20)
+        .all()
+    )
+    active_conns = get_user_connection_count()
+    return {
+        "activeUserConnections": active_conns,
+        "userOnline": active_conns > 0,
+        "runs": [serialize_notification_test_run(r) for r in rows],
+    }
+
+
+@router.post("/api/user/test-notification-receipt/{test_id}/ack")
+@router.post("/api/employee/test-notification-receipt/{test_id}/ack")
+def acknowledge_user_test_notification(
+    test_id: str,
+    db: Session = Depends(get_db),
+):
+    """Phone receipt endpoint hit by Android AlarmEngine.dispatchAckPost() when User acknowledges a test alert."""
+    run = db.query(UserNotificationTestRun).filter(UserNotificationTestRun.id == test_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Notification test run not found.")
+
+    now_utc = datetime.utcnow()
+    if run.acknowledged_at is None:
+        run.acknowledged_at = now_utc
+    if run.delivered_at is None:
+        run.delivered_at = run.acknowledged_at
+    run.status = "acknowledged_on_phone"
+    db.commit()
+    db.refresh(run)
+
+    publish_user_event(
+        event_type="alert_silenced",
+        alert_id=run.alert_id,
+        payload={
+            "category": "system",
+            "behavior": "silence",
+            "targetAlertId": run.alert_id,
+            "title": "Test Notification Acknowledged",
+            "bodyLines": [],
+        },
+    )
+
+    return {
+        "ok": True,
+        "run": serialize_notification_test_run(run),
+    }
+
+
 __all__ = [
     "router",
     "TriggerUserAlarmInput",
@@ -259,4 +509,7 @@ __all__ = [
     "update_user_voice_trigger_settings",
     "trigger_user_phone_alarm",
     "silence_user_phone_alarm",
+    "trigger_admin_test_notifications",
+    "get_admin_test_notifications_status",
+    "acknowledge_user_test_notification",
 ]

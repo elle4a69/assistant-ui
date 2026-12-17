@@ -750,6 +750,40 @@ class VoiceTriggerSettingsInput(BaseModel):
     voiceTriggerMessage2: str = "Monitoring continues. Help is on the way Tori."
 
 
+ALLOWED_TEST_NOTIFICATION_TRIGGERS = (
+    "new_booking",
+    "customer_arrival",
+    "booking_end_warning",
+    "arrival_message",
+    "appointment_assistant_alert",
+)
+
+
+class TriggerTestNotificationsInput(BaseModel):
+    triggers: List[str] = Field(min_length=1, max_length=10)
+    simulateInBooking: bool = False
+    bypassQuietRules: bool = False
+
+    @model_validator(mode="after")
+    def validate_triggers(self):
+        cleaned: List[str] = []
+        seen = set()
+        for raw in self.triggers:
+            item = str(raw or "").strip()
+            if item not in ALLOWED_TEST_NOTIFICATION_TRIGGERS:
+                raise ValueError(
+                    f"Unsupported test notification trigger '{item}'. "
+                    f"Allowed values: {', '.join(ALLOWED_TEST_NOTIFICATION_TRIGGERS)}."
+                )
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        if not cleaned:
+            raise ValueError("At least one notification trigger must be selected.")
+        self.triggers = cleaned
+        return self
+
+
 class LocantoMessagePayload(BaseModel):
     event: str
     sender: str
@@ -870,6 +904,8 @@ __all__ = [
     "WebRtcIceInput",
     "UserAppSettingsInput",
     "VoiceTriggerSettingsInput",
+    "ALLOWED_TEST_NOTIFICATION_TRIGGERS",
+    "TriggerTestNotificationsInput",
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",

@@ -2683,6 +2683,58 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/test-notifications/trigger",
+    "name": "trigger_admin_test_notifications",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "trigger_admin_test_notifications",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/admin/test-notifications/status",
+    "name": "get_admin_test_notifications_status",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_admin_test_notifications_status",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/employee/test-notification-receipt/{test_id}/ack",
+    "name": "acknowledge_user_test_notification",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "acknowledge_user_test_notification",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
+    "path": "/api/user/test-notification-receipt/{test_id}/ack",
+    "name": "acknowledge_user_test_notification",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "acknowledge_user_test_notification",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/appointment-assistant/messages",
     "name": "list_appointment_assistant_messages",
     "route_type": "APIRoute",

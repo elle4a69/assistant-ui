@@ -5615,3 +5615,77 @@ export async function silenceUserPhoneAlarm(): Promise<UserPhoneAlarmSilenceResp
   }
   return response.json();
 }
+
+export type TestNotificationTriggerType =
+  | 'new_booking'
+  | 'customer_arrival'
+  | 'booking_end_warning'
+  | 'arrival_message'
+  | 'appointment_assistant_alert';
+
+export type TestNotificationRunStatus =
+  | 'sent'
+  | 'suppressed'
+  | 'delivered_to_phone'
+  | 'acknowledged_on_phone';
+
+export interface UserNotificationTestRunItem {
+  id: string;
+  eventType: TestNotificationTriggerType | string;
+  alertId: string;
+  userAppEventId: number | null;
+  simulateInBooking: boolean;
+  bypassQuietRules: boolean;
+  status: TestNotificationRunStatus | string;
+  suppressionReason: string | null;
+  createdAt: string | null;
+  deliveredAt: string | null;
+  acknowledgedAt: string | null;
+}
+
+export interface TriggerTestNotificationsInputPayload {
+  triggers: TestNotificationTriggerType[];
+  simulateInBooking: boolean;
+  bypassQuietRules: boolean;
+}
+
+export interface TriggerTestNotificationsResponse {
+  ok: boolean;
+  activeUserConnections: number;
+  userOnline: boolean;
+  runs: UserNotificationTestRunItem[];
+}
+
+export interface TestNotificationsStatusResponse {
+  activeUserConnections: number;
+  userOnline: boolean;
+  runs: UserNotificationTestRunItem[];
+}
+
+export async function triggerAdminTestNotifications(
+  input: TriggerTestNotificationsInputPayload
+): Promise<TriggerTestNotificationsResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/test-notifications/trigger`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to trigger test notifications: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function getAdminTestNotificationsStatus(): Promise<TestNotificationsStatusResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/test-notifications/status`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load test notification status: ${response.statusText}`));
+  }
+  return response.json();
+}

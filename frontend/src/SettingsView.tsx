@@ -110,6 +110,11 @@ import {
   getDailyAgentNote,
   saveDailyAgentNote,
   DailyAgentNoteExpiryPreset,
+  silenceUserPhoneAlarm,
+  triggerAdminTestNotifications,
+  getAdminTestNotificationsStatus,
+  UserNotificationTestRunItem,
+  TestNotificationTriggerType,
 } from './api';
 import {
   Key,
@@ -359,6 +364,27 @@ export default function SettingsView() {
   const [notifyOnlyDuringScheduledHours, setNotifyOnlyDuringScheduledHours] = useState(true);
   const [audioNotifyBeforeShiftMinutes, setAudioNotifyBeforeShiftMinutes] = useState(30);
   const [muteAudioDuringActiveBooking, setMuteAudioDuringActiveBooking] = useState(true);
+
+  // Notification Test & Verification Panel state
+  const [testNotifSelected, setTestNotifSelected] = useState<{
+    new_booking: boolean;
+    customer_arrival: boolean;
+    booking_end_warning: boolean;
+  }>({
+    new_booking: true,
+    customer_arrival: false,
+    booking_end_warning: false,
+  });
+  const [testNotifSimulateInBooking, setTestNotifSimulateInBooking] = useState(false);
+  const [testNotifBypassQuietRules, setTestNotifBypassQuietRules] = useState(true);
+  const [testNotifRuns, setTestNotifRuns] = useState<UserNotificationTestRunItem[]>([]);
+  const [testNotifActiveConnections, setTestNotifActiveConnections] = useState(0);
+  const [testNotifUserOnline, setTestNotifUserOnline] = useState(false);
+  const [testNotifTriggering, setTestNotifTriggering] = useState(false);
+  const [testNotifSilencing, setTestNotifSilencing] = useState(false);
+  const [testNotifPollingActive, setTestNotifPollingActive] = useState(false);
+  const [testNotifFeedback, setTestNotifFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const testNotifPollUntilRef = useRef<number>(0);
   const [arrivalTriggerSmsNumbersText, setArrivalTriggerSmsNumbersText] = useState('');
   const [arrivalTriggerSmsKeywordsText, setArrivalTriggerSmsKeywordsText] = useState('');
   const [webrtcStunUrlsText, setWebrtcStunUrlsText] = useState('stun:stun.l.google.com:19302\nstun:stun.cloudflare.com:3478');
@@ -694,6 +720,14 @@ export default function SettingsView() {
       setNotifyOnlyDuringScheduledHours(emp.notifyOnlyDuringScheduledHours !== false);
       setAudioNotifyBeforeShiftMinutes(Number(emp.audioNotifyBeforeShiftMinutes ?? 30));
       setMuteAudioDuringActiveBooking(emp.muteAudioDuringActiveBooking !== false);
+      try {
+        const testStatus = await getAdminTestNotificationsStatus();
+        setTestNotifActiveConnections(Number(testStatus.activeUserConnections ?? 0));
+        setTestNotifUserOnline(Boolean(testStatus.userOnline));
+        setTestNotifRuns(Array.isArray(testStatus.runs) ? testStatus.runs : []);
+      } catch (statusErr) {
+        console.error('Notification test status fetch failed:', statusErr);
+      }
       setArrivalTriggerSmsNumbersText((emp.arrivalTriggerSmsNumbers || []).join('\n'));
       setArrivalTriggerSmsKeywordsText((emp.arrivalTriggerSmsKeywords || []).join('\n'));
       setWebrtcStunUrlsText((emp.webrtcStunUrls || []).join('\n'));
@@ -743,6 +777,31 @@ export default function SettingsView() {
       triggerBanner('error', e instanceof Error ? e.message : 'Failed to load daily agent note.');
     }
   }, []);
+
+  useEffect(() => {
+    if (!testNotifPollingActive) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const latest = await getAdminTestNotificationsStatus();
+        if (cancelled) return;
+        setTestNotifActiveConnections(Number(latest.activeUserConnections ?? 0));
+        setTestNotifUserOnline(Boolean(latest.userOnline));
+        setTestNotifRuns(Array.isArray(latest.runs) ? latest.runs : []);
+      } catch (err) {
+        console.error('Notification test status poll failed:', err);
+      }
+      if (!cancelled && Date.now() >= testNotifPollUntilRef.current) {
+        setTestNotifPollingActive(false);
+      }
+    };
+    const intervalId = window.setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [testNotifPollingActive]);
 
   const fetchKnowledgeFilesList = useCallback(async () => {
     setLoadingFiles(true);
@@ -5144,6 +5203,348 @@ export default function SettingsView() {
                     Mute audio notifications while with a client (except booking end alarm)
                   </span>
                 </label>
+              </div>
+            </div>
+
+            {/* Test User Phone Notifications */}
+            <div
+              data-testid="settings-notification-test-panel"
+              className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-xs">Test User Phone Notifications</h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Trigger real [TEST] alerts to the User App phone without creating bookings or messaging clients.
+                  </p>
+                </div>
+                <span
+                  data-testid="test-notifications-connection-pill"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                    testNotifUserOnline && testNotifActiveConnections > 0
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      testNotifUserOnline && testNotifActiveConnections > 0
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-amber-500'
+                    }`}
+                  />
+                  {testNotifUserOnline && testNotifActiveConnections > 0
+                    ? `User Phone Connected (${testNotifActiveConnections})`
+                    : 'User Phone Offline'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="test-notif-toggle-new-booking"
+                    checked={testNotifSelected.new_booking}
+                    onChange={(e) =>
+                      setTestNotifSelected((prev) => ({ ...prev, new_booking: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">New Booking</span>
+                </label>
+
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="test-notif-toggle-customer-arrival"
+                    checked={testNotifSelected.customer_arrival}
+                    onChange={(e) =>
+                      setTestNotifSelected((prev) => ({ ...prev, customer_arrival: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">Client Arrival</span>
+                </label>
+
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="test-notif-toggle-booking-end"
+                    checked={testNotifSelected.booking_end_warning}
+                    onChange={(e) =>
+                      setTestNotifSelected((prev) => ({ ...prev, booking_end_warning: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">End of Booking Time</span>
+                </label>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="test-notif-simulate-in-booking"
+                    checked={testNotifSimulateInBooking}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setTestNotifSimulateInBooking(next);
+                      setTestNotifBypassQuietRules(!next);
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">
+                    In-Booking / Ongoing Booking (Simulate with client)
+                    <span className="block text-[10px] font-normal text-slate-500">
+                      Tests muting normal alerts during a booking while End of Booking Time still rings through.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="test-notif-bypass-quiet-rules"
+                    checked={testNotifBypassQuietRules}
+                    onChange={(e) => setTestNotifBypassQuietRules(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span className="text-xs font-medium text-slate-700">
+                    Ignore Scheduled Off-Hours (Force Ring)
+                    <span className="block text-[10px] font-normal text-slate-500">
+                      Bypasses quiet hours so you can ring the phone on demand at any time.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="test-notifications-trigger-selected"
+                  disabled={
+                    testNotifTriggering ||
+                    (!testNotifSelected.new_booking &&
+                      !testNotifSelected.customer_arrival &&
+                      !testNotifSelected.booking_end_warning)
+                  }
+                  onClick={async () => {
+                    const chosen: TestNotificationTriggerType[] = [];
+                    if (testNotifSelected.new_booking) chosen.push('new_booking');
+                    if (testNotifSelected.customer_arrival) chosen.push('customer_arrival');
+                    if (testNotifSelected.booking_end_warning) chosen.push('booking_end_warning');
+                    if (chosen.length === 0) return;
+                    setTestNotifTriggering(true);
+                    setTestNotifFeedback(null);
+                    try {
+                      const res = await triggerAdminTestNotifications({
+                        triggers: chosen,
+                        simulateInBooking: testNotifSimulateInBooking,
+                        bypassQuietRules: testNotifBypassQuietRules,
+                      });
+                      setTestNotifActiveConnections(Number(res.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(res.userOnline));
+                      const latest = await getAdminTestNotificationsStatus();
+                      setTestNotifActiveConnections(Number(latest.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(latest.userOnline));
+                      setTestNotifRuns(Array.isArray(latest.runs) ? latest.runs : []);
+                      testNotifPollUntilRef.current = Date.now() + 30_000;
+                      setTestNotifPollingActive(true);
+                      setTestNotifFeedback({
+                        type: 'success',
+                        text: `Triggered ${chosen.length} test notification${chosen.length === 1 ? '' : 's'}. Watching live phone delivery...`,
+                      });
+                    } catch (err: any) {
+                      setTestNotifFeedback({
+                        type: 'error',
+                        text: err?.message || 'Failed to trigger test notifications.',
+                      });
+                    } finally {
+                      setTestNotifTriggering(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                >
+                  {testNotifTriggering ? 'Triggering...' : 'Trigger Selected'}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="test-notifications-trigger-all"
+                  disabled={testNotifTriggering}
+                  onClick={async () => {
+                    const allTriggers: TestNotificationTriggerType[] = [
+                      'new_booking',
+                      'customer_arrival',
+                      'booking_end_warning',
+                    ];
+                    setTestNotifTriggering(true);
+                    setTestNotifFeedback(null);
+                    try {
+                      const res = await triggerAdminTestNotifications({
+                        triggers: allTriggers,
+                        simulateInBooking: testNotifSimulateInBooking,
+                        bypassQuietRules: testNotifBypassQuietRules,
+                      });
+                      setTestNotifActiveConnections(Number(res.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(res.userOnline));
+                      const latest = await getAdminTestNotificationsStatus();
+                      setTestNotifActiveConnections(Number(latest.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Boolean(latest.userOnline));
+                      setTestNotifRuns(Array.isArray(latest.runs) ? latest.runs : []);
+                      testNotifPollUntilRef.current = Date.now() + 30_000;
+                      setTestNotifPollingActive(true);
+                      setTestNotifFeedback({
+                        type: 'success',
+                        text: 'Triggered all 3 test notifications (New Booking, Client Arrival, End of Booking Time). Watching live phone delivery...',
+                      });
+                    } catch (err: any) {
+                      setTestNotifFeedback({
+                        type: 'error',
+                        text: err?.message || 'Failed to trigger all test notifications.',
+                      });
+                    } finally {
+                      setTestNotifTriggering(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                >
+                  Trigger All
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="test-notifications-silence"
+                  disabled={testNotifSilencing}
+                  onClick={async () => {
+                    setTestNotifSilencing(true);
+                    setTestNotifFeedback(null);
+                    try {
+                      const res = await silenceUserPhoneAlarm();
+                      setTestNotifActiveConnections(Number(res.activeUserConnections ?? 0));
+                      setTestNotifUserOnline(Number(res.activeUserConnections ?? 0) > 0);
+                      setTestNotifFeedback({
+                        type: 'success',
+                        text: 'Sent silence command to User App phone.',
+                      });
+                    } catch (err: any) {
+                      setTestNotifFeedback({
+                        type: 'error',
+                        text: err?.message || 'Failed to silence phone alarm.',
+                      });
+                    } finally {
+                      setTestNotifSilencing(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                >
+                  {testNotifSilencing ? 'Silencing...' : 'Silence Phone Alarm'}
+                </button>
+              </div>
+
+              {testNotifFeedback && (
+                <div
+                  className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
+                    testNotifFeedback.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {testNotifFeedback.text}
+                </div>
+              )}
+
+              {/* Live Phone Delivery & Trigger Indicator List */}
+              <div className="flex flex-col gap-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
+                    Live Phone Delivery &amp; Trigger Status
+                  </span>
+                  {testNotifPollingActive && (
+                    <span className="text-[10px] text-teal-700 font-medium">
+                      Live polling every 2s...
+                    </span>
+                  )}
+                </div>
+
+                {testNotifRuns.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 italic">
+                    No test notifications triggered yet.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
+                    {testNotifRuns.map((run) => {
+                      const labelMap: Record<string, string> = {
+                        new_booking: 'New Booking',
+                        customer_arrival: 'Client Arrival',
+                        booking_end_warning: 'End of Booking Time',
+                        arrival_message: 'Client Message',
+                        appointment_assistant_alert: 'Appointment Assistant',
+                      };
+                      const eventLabel = labelMap[run.eventType] || run.eventType;
+                      const formatTs = (iso: string | null) => {
+                        if (!iso) return '';
+                        const d = new Date(iso);
+                        return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
+                      };
+
+                      let dotClass = 'bg-amber-400';
+                      let statusText = 'Sent — Waiting for Phone...';
+                      let statusTextClass = 'text-slate-600';
+                      let tsText = formatTs(run.createdAt);
+
+                      if (run.status === 'acknowledged_on_phone') {
+                        dotClass = 'bg-emerald-500 ring-2 ring-emerald-200 animate-pulse';
+                        statusText = 'Triggered & Acknowledged on Phone';
+                        statusTextClass = 'text-emerald-700 font-bold';
+                        tsText = formatTs(run.acknowledgedAt || run.deliveredAt || run.createdAt);
+                      } else if (run.status === 'delivered_to_phone') {
+                        dotClass = 'bg-green-500';
+                        statusText = 'Triggered on User Phone (SSE Delivered)';
+                        statusTextClass = 'text-green-700 font-semibold';
+                        tsText = formatTs(run.deliveredAt || run.createdAt);
+                      } else if (run.status === 'suppressed') {
+                        dotClass = 'bg-amber-500';
+                        statusText = `Suppressed by Quiet Rule (${run.suppressionReason || 'quiet_policy'})`;
+                        statusTextClass = 'text-amber-700 font-semibold';
+                        tsText = formatTs(run.createdAt);
+                      }
+
+                      return (
+                        <div
+                          key={run.id}
+                          data-testid={`test-notif-run-${run.eventType}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotClass}`} />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-800">{eventLabel}</span>
+                                {run.simulateInBooking && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold">
+                                    Simulated In-Booking
+                                  </span>
+                                )}
+                                {run.bypassQuietRules && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-semibold">
+                                    Force Ring
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`text-[10px] ${statusTextClass}`}>{statusText}</div>
+                            </div>
+                          </div>
+                          {tsText && (
+                            <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                              {tsText}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
