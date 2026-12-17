@@ -166,6 +166,8 @@ function normalizeAuthRole(role: unknown, fallback: AuthRole = null): AuthRole {
 export interface AuthStatusResponse {
   authenticated: boolean;
   role?: AuthRole;
+  username?: string | null;
+  canLogout?: boolean;
 }
 
 export async function getAdminAuthStatus(): Promise<AuthStatusResponse> {
@@ -174,16 +176,19 @@ export async function getAdminAuthStatus(): Promise<AuthStatusResponse> {
     cache: 'no-store',
   });
   if (response.status === 401) {
-    return { authenticated: false, role: null };
+    return { authenticated: false, role: null, username: null, canLogout: false };
   }
   if (!response.ok) {
     throw new Error(`Auth status check failed (HTTP ${response.status})`);
   }
   const payload = await response.json();
   const authenticated = Boolean(payload?.authenticated);
+  const role = normalizeAuthRole(payload?.role, authenticated ? 'admin' : null);
   return {
     authenticated,
-    role: normalizeAuthRole(payload?.role, authenticated ? 'admin' : null),
+    role,
+    username: typeof payload?.username === 'string' ? payload.username : null,
+    canLogout: typeof payload?.canLogout === 'boolean' ? payload.canLogout : (authenticated && role !== 'user'),
   };
 }
 
@@ -200,10 +205,13 @@ export async function loginAdmin(username: string, password: string): Promise<Au
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.detail || 'Login failed.');
   }
-  const payload = await response.json().catch(() => ({ authenticated: true, role: 'admin' }));
+  const payload = await response.json().catch(() => ({ authenticated: true, role: 'admin', canLogout: true }));
+  const role = normalizeAuthRole(payload?.role, 'admin');
   return {
     authenticated: Boolean(payload?.authenticated ?? true),
-    role: normalizeAuthRole(payload?.role, 'admin'),
+    role,
+    username: typeof payload?.username === 'string' ? payload.username : username,
+    canLogout: typeof payload?.canLogout === 'boolean' ? payload.canLogout : role !== 'user',
   };
 }
 

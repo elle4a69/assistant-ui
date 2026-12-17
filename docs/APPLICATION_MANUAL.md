@@ -12,7 +12,8 @@
 - **Mobile Bottom Bar**: `Bookings` · `Tally` · `Arrivals` · `Assistant` · `Guide` · `Device Alerts` (on Android).
 - **Permanent Session Reliability**:
   - Tori stays signed in via a **365-day rolling session cookie**.
-  - The `Log out` button is hidden for User sessions and `/api/auth/logout` returns `403 Forbidden` to prevent accidental sign-out.
+  - The `Log out` button is hidden for Tori's permanent User session and `/api/auth/logout` returns `403 Forbidden` to prevent accidental sign-out.
+  - **Isolated Test User Account (`frank` / `frank`, configurable via `TEST_USER_USERNAME` / `TEST_USER_PASSWORD`)**: Signs in with `role="user"` and `canLogout=true` using a separate HMAC-signed session cookie (`test_user:*`), showing the `Log out` button on desktop and mobile so operators can test the User App cleanly without polluting Tori's online count, login history, diagnostics, or live Assistant chat thread.
   - On the Android app, tapping Sign Out backgrounds the app (`moveTaskToBack(true)`) instead of clearing Tori's session.
 - **Strict Privacy (Zero Phone Numbers)**: Client phone numbers are automatically redacted (`[redacted-phone]`) across every User App screen, chat message, alert, and voice response.
 
@@ -44,6 +45,7 @@ The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice as
   1. Say **`"Hey Rachel, give me a guided tour"`** (or click **`Start Full Guided Voice Tour with Rachel`** in the docked bar on `/assistant`).
   2. Open the **`Guide`** modal from the top/bottom bar and tap **`Start Full Guided Voice Tour with Rachel`**.
   3. Admin can remotely send an invite to Tori's phone via **`Settings -> Send Rachel's Guided Voice Tour to Tori's Phone`** (`POST /api/admin/user-guided-tour/trigger`), which opens a friendly accept/decline popup on Tori's screen.
+- **Per-User Long-Term Memory**: Rachel maintains private, per-user long-term memory (`rachel_memories`, strictly isolated by normalized username, phone-scrubbed for `user` accounts, and case-insensitively deduplicated). Whenever the user shares preferences, routines, or asks Rachel to remember or forget something in voice or chat, Rachel saves or forgets it server-side (`save_memory` / `forget_memory`) and injects active memories + the last 10 scoped Assistant messages into future voice and UI sessions. Tori and Admin share the live Assistant chat thread, while the isolated test user (`frank`) has both a private Assistant thread (`threadScope: "test_user:frank"`) and private Rachel memory.
 - **Explicit-Service Voice Sanitizer**: In live voice mode (`source="voice"`), the server automatically scrubs configured service/add-on names and explicit adult service terms/acronyms from page state and spoken replies (preserving client first name, time, duration such as `"1-hour appointment"`, and `$price`) while leaving the persisted text chat record untouched.
 - **Chat Tab**:
   - Ask Rachel live operational questions (next booking, late clients, ETAs, Today's Tally, Working Hours, Pending Questions) or issue actions (message a client, reschedule, cancel, or schedule/cancel a delayed task such as *"Cancel Davo in 25 minutes if he hasn't arrived"*).

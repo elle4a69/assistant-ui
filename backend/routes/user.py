@@ -96,11 +96,13 @@ async def get_user_events_stream(
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
     }
+    is_test_user = bool(getattr(getattr(request, "state", None), "is_test_user", False))
     return StreamingResponse(
         stream_user_events(
             request=request,
             last_event_id=cursor,
             stream_timeout_seconds=stream_timeout_seconds,
+            track_presence=not is_test_user,
         ),
         media_type="text/event-stream",
         headers=headers,
@@ -864,6 +866,8 @@ def report_user_app_diagnostic(
     db: Session = Depends(get_db),
 ):
     """Persist a phone-scrubbed User App crash, OS exit reason, or WebView error report."""
+    if bool(getattr(getattr(request, "state", None), "is_test_user", False)):
+        return {"recorded": False, "skipped": "test_user"}
     cfg = load_user_app_config()
     username = str(cfg.get("userUsername") or "user").strip() or "user"
     device = (

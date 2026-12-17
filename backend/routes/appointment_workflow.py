@@ -34,6 +34,7 @@ try:
     )
     from backend.services.assistant_simulation_service import run_assistant_simulation
     from backend.services.arrival_service import _parse_summary_parts
+    from backend.services.rachel_memory_service import resolve_thread_scope
     from backend.services.user_service import redact_phone_numbers, sanitize_user_payload
 except ImportError:
     from core.database import get_db
@@ -59,6 +60,7 @@ except ImportError:
     )
     from services.assistant_simulation_service import run_assistant_simulation
     from services.arrival_service import _parse_summary_parts
+    from services.rachel_memory_service import resolve_thread_scope
     from services.user_service import redact_phone_numbers, sanitize_user_payload
 
 router = APIRouter()
@@ -66,6 +68,16 @@ router = APIRouter()
 
 def _viewer_role(request: Request) -> str:
     return "user" if getattr(getattr(request, "state", None), "auth_role", None) == "user" else "admin"
+
+
+def _viewer_thread_context(request: Request) -> tuple[str, Optional[str], Optional[str]]:
+    """Return (role, username, thread_scope) from request.state."""
+    state = getattr(request, "state", None)
+    role = "user" if getattr(state, "auth_role", None) == "user" else "admin"
+    username = getattr(state, "auth_username", None)
+    is_test_user = bool(getattr(state, "is_test_user", False))
+    thread_scope = resolve_thread_scope(username, is_test_user=is_test_user)
+    return role, username, thread_scope
 
 
 def _maybe_sanitize_for_role(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -80,7 +92,8 @@ def list_appointment_assistant_messages(
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    payload = get_assistant_thread_state(db, limit=limit)
+    _, _, thread_scope = _viewer_thread_context(request)
+    payload = get_assistant_thread_state(db, limit=limit, thread_scope=thread_scope)
     return _maybe_sanitize_for_role(request, payload)
 
 
@@ -90,13 +103,15 @@ def send_appointment_assistant_message(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    role = _viewer_role(request)
+    role, username, thread_scope = _viewer_thread_context(request)
     try:
         result = handle_user_enquiry_message(
             db,
             message=payload.message,
             booking_id=payload.bookingId,
             sender_role=role,
+            username=username,
+            thread_scope=thread_scope,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

@@ -10,13 +10,15 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 try:
-    from backend.core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
+    from backend.core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD, AUTH_USERNAME
     from backend.schemas.domain import AdminLoginInput
     from backend.services.auth_service import (
         _set_admin_session_cookie,
         _set_user_session_cookie,
         _valid_admin_credentials,
+        _valid_test_user_credentials,
         _valid_user_credentials,
+        resolve_request_identity,
         resolve_request_role,
     )
     from backend.services.notification_service import build_notification_url, send_notification
@@ -24,13 +26,15 @@ try:
         record_user_login,
     )
 except ImportError:
-    from core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD
+    from core.config import AUTH_COOKIE_NAME, AUTH_PASSWORD, AUTH_USERNAME
     from schemas.domain import AdminLoginInput
     from services.auth_service import (
         _set_admin_session_cookie,
         _set_user_session_cookie,
         _valid_admin_credentials,
+        _valid_test_user_credentials,
         _valid_user_credentials,
+        resolve_request_identity,
         resolve_request_role,
     )
     from services.notification_service import build_notification_url, send_notification
@@ -63,14 +67,25 @@ def health_check():
 def admin_auth_status(request: Request, response: Response):
     auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     if not auth_password:
-        return {"authenticated": True, "role": "admin"}
-    role = resolve_request_role(request)
-    if role == "user":
-        _set_user_session_cookie(response, request)
-        return {"authenticated": True, "role": "user"}
-    if role == "admin":
-        return {"authenticated": True, "role": "admin"}
-    return {"authenticated": False, "role": None}
+        auth_username = str(_dyn("AUTH_USERNAME", AUTH_USERNAME) or "admin")
+        return {"authenticated": True, "role": "admin", "username": auth_username, "canLogout": True}
+    identity = resolve_request_identity(request)
+    if identity and identity.role == "user":
+        _set_user_session_cookie(response, request, is_test_user=identity.is_test_user)
+        return {
+            "authenticated": True,
+            "role": "user",
+            "username": identity.username,
+            "canLogout": identity.can_logout,
+        }
+    if identity and identity.role == "admin":
+        return {
+            "authenticated": True,
+            "role": "admin",
+            "username": identity.username,
+            "canLogout": identity.can_logout,
+        }
+    return {"authenticated": False, "role": None, "username": None, "canLogout": False}
 
 
 @router.post("/api/auth/login")
@@ -82,9 +97,13 @@ def admin_auth_login(
 ):
     if _valid_admin_credentials(payload.username, payload.password):
         _set_admin_session_cookie(response, request)
-        return {"authenticated": True, "role": "admin"}
+        auth_username = str(_dyn("AUTH_USERNAME", AUTH_USERNAME) or payload.username or "admin")
+        return {"authenticated": True, "role": "admin", "username": auth_username, "canLogout": True}
+    if _valid_test_user_credentials(payload.username, payload.password):
+        _set_user_session_cookie(response, request, is_test_user=True)
+        return {"authenticated": True, "role": "user", "username": payload.username, "canLogout": True}
     if _valid_user_credentials(payload.username, payload.password):
-        _set_user_session_cookie(response, request)
+        _set_user_session_cookie(response, request, is_test_user=False)
         login_entry = None
         try:
             login_entry = record_user_login(payload.username, request.headers.get("user-agent"))
@@ -101,18 +120,18 @@ def admin_auth_login(
             priority=2,
             dedupe_key=f"user-login:{now_at}",
         )
-        return {"authenticated": True, "role": "user"}
+        return {"authenticated": True, "role": "user", "username": payload.username, "canLogout": False}
     raise HTTPException(status_code=401, detail="Incorrect username or password.")
 
 
 @router.post("/api/auth/logout")
 def admin_auth_logout(request: Request, response: Response):
-    role = resolve_request_role(request)
-    if role == "user":
+    identity = resolve_request_identity(request)
+    if identity and identity.role == "user" and not identity.can_logout:
         raise HTTPException(status_code=403, detail="User logout is disabled.")
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     response.delete_cookie(cookie_name, path="/")
-    return {"authenticated": False, "role": None}
+    return {"authenticated": False, "role": None, "username": None, "canLogout": False}
 
 
 __all__ = [

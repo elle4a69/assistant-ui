@@ -7,8 +7,9 @@ import hashlib
 import hmac
 import inspect
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from fastapi import Request, Response
 
@@ -18,6 +19,8 @@ try:
         AUTH_PASSWORD,
         AUTH_SESSION_MAX_AGE,
         AUTH_USERNAME,
+        TEST_USER_PASSWORD,
+        TEST_USER_USERNAME,
     )
     from backend.core.constants import (
         PORTAL_SPA_PATHS,
@@ -35,6 +38,8 @@ except ImportError:
         AUTH_PASSWORD,
         AUTH_SESSION_MAX_AGE,
         AUTH_USERNAME,
+        TEST_USER_PASSWORD,
+        TEST_USER_USERNAME,
     )
     from core.constants import (
         PORTAL_SPA_PATHS,
@@ -280,15 +285,96 @@ def _set_admin_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _set_user_session_cookie(response: Response, request: Request) -> None:
+@dataclass(frozen=True)
+class AuthIdentity:
+    """Resolved authenticated identity with role, normalized username, logout policy, and test-user flag."""
+    role: str
+    username: str
+    can_logout: bool
+    is_test_user: bool = False
+
+
+def _test_user_config() -> Optional[Tuple[str, str]]:
+    """Return (username, password) when the isolated test-user account is enabled and non-colliding."""
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    auth_username = str(_dyn("AUTH_USERNAME", AUTH_USERNAME) or "").strip()
+    test_username = str(_dyn("TEST_USER_USERNAME", TEST_USER_USERNAME) or "").strip()
+    test_password = str(_dyn("TEST_USER_PASSWORD", TEST_USER_PASSWORD) or "")
+    if not auth_password or not test_username or not test_password:
+        return None
+    if test_username.lower() == auth_username.lower():
+        return None
+    cfg_loader = _dyn("load_user_app_config", load_user_app_config)
+    cfg = cfg_loader() if callable(cfg_loader) else {}
+    tori_username = str((cfg or {}).get("userUsername") or "").strip()
+    if tori_username and test_username.lower() == tori_username.lower():
+        return None
+    return (test_username, test_password)
+
+
+def _test_user_hmac_key(auth_password: str, test_password: str) -> bytes:
+    return f"test_user:{auth_password}:{test_password}".encode("utf-8")
+
+
+def _valid_test_user_credentials(username: str, password: str) -> bool:
+    test_cfg = _test_user_config()
+    if not test_cfg or not username or not password:
+        return False
+    expected_user, expected_pass = test_cfg
+    return hmac.compare_digest(username, expected_user) and hmac.compare_digest(password, expected_pass)
+
+
+def _test_user_session_token(expires_at: int) -> str:
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    test_cfg = _test_user_config()
+    if not auth_password or not test_cfg:
+        raise ValueError("Test user session cannot be created when test user is disabled.")
+    test_user, test_pass = test_cfg
+    payload = f"test_user:{test_user}:1:{expires_at}"
+    signature = hmac.new(
+        _test_user_hmac_key(auth_password, test_pass),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}:{signature}".encode("utf-8")).decode("ascii")
+
+
+def _valid_test_user_session(token: str) -> bool:
+    auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+    test_cfg = _test_user_config()
+    if not auth_password or not test_cfg or not token:
+        return False
+    test_user, test_pass = test_cfg
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        role, username, epoch_text, expires_text, signature = decoded.split(":", 4)
+        token_epoch = int(epoch_text)
+        expires_at = int(expires_text)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if role != "test_user" or token_epoch != 1:
+        return False
+    if expires_at <= int(datetime.now(timezone.utc).timestamp()):
+        return False
+    payload = f"test_user:{username}:1:{expires_at}"
+    expected = hmac.new(
+        _test_user_hmac_key(auth_password, test_pass),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(username, test_user) and hmac.compare_digest(signature, expected)
+
+
+def _set_user_session_cookie(response: Response, request: Request, *, is_test_user: bool = False) -> None:
     forwarded_proto = request.headers.get("x-forwarded-proto", "")
     secure = request.url.scheme == "https" or forwarded_proto.lower() == "https"
     max_age = _dyn("AUTH_SESSION_MAX_AGE", AUTH_SESSION_MAX_AGE)
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
     expires_at = int(datetime.now(timezone.utc).timestamp()) + max_age
+    token = _test_user_session_token(expires_at) if is_test_user else _user_session_token(expires_at)
     response.set_cookie(
         cookie_name,
-        _user_session_token(expires_at),
+        token,
         max_age=max_age,
         httponly=True,
         secure=secure,
@@ -297,17 +383,26 @@ def _set_user_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def resolve_request_role(request: Request) -> Optional[str]:
-    """Return 'admin', 'user', or None from session cookie or HTTP Basic auth."""
+def resolve_request_identity(request: Request) -> Optional[AuthIdentity]:
+    """Return resolved AuthIdentity or None from session cookie or HTTP Basic auth."""
     cookie_name = _dyn("AUTH_COOKIE_NAME", AUTH_COOKIE_NAME)
+    auth_username = str(_dyn("AUTH_USERNAME", AUTH_USERNAME) or "admin").strip() or "admin"
     token = request.cookies.get(cookie_name, "")
     if token:
         validate_admin_sess = _dyn("_valid_admin_session", _valid_admin_session)
         if callable(validate_admin_sess) and validate_admin_sess(token):
-            return "admin"
+            return AuthIdentity(role="admin", username=auth_username, can_logout=True, is_test_user=False)
+        validate_test_sess = _dyn("_valid_test_user_session", _valid_test_user_session)
+        if callable(validate_test_sess) and validate_test_sess(token):
+            test_cfg = _test_user_config()
+            test_username = test_cfg[0] if test_cfg else str(_dyn("TEST_USER_USERNAME", TEST_USER_USERNAME) or "frank")
+            return AuthIdentity(role="user", username=test_username, can_logout=True, is_test_user=True)
         validate_usr_sess = _dyn("_valid_user_session", _valid_user_session)
         if callable(validate_usr_sess) and validate_usr_sess(token):
-            return "user"
+            cfg_loader = _dyn("load_user_app_config", load_user_app_config)
+            cfg = cfg_loader() if callable(cfg_loader) else {}
+            usr_name = str((cfg or {}).get("userUsername") or "user").strip() or "user"
+            return AuthIdentity(role="user", username=usr_name, can_logout=False, is_test_user=False)
 
     authorization = request.headers.get("Authorization", "")
     scheme, _, encoded = authorization.partition(" ")
@@ -318,13 +413,27 @@ def resolve_request_role(request: Request) -> Optional[str]:
             if separator:
                 validate_admin_creds = _dyn("_valid_admin_credentials", _valid_admin_credentials)
                 if callable(validate_admin_creds) and validate_admin_creds(supplied_username, supplied_password):
-                    return "admin"
+                    return AuthIdentity(role="admin", username=auth_username, can_logout=True, is_test_user=False)
+                validate_test_creds = _dyn("_valid_test_user_credentials", _valid_test_user_credentials)
+                if callable(validate_test_creds) and validate_test_creds(supplied_username, supplied_password):
+                    test_cfg = _test_user_config()
+                    test_username = test_cfg[0] if test_cfg else supplied_username
+                    return AuthIdentity(role="user", username=test_username, can_logout=True, is_test_user=True)
                 validate_usr_creds = _dyn("_valid_user_credentials", _valid_user_credentials)
                 if callable(validate_usr_creds) and validate_usr_creds(supplied_username, supplied_password):
-                    return "user"
+                    cfg_loader = _dyn("load_user_app_config", load_user_app_config)
+                    cfg = cfg_loader() if callable(cfg_loader) else {}
+                    usr_name = str((cfg or {}).get("userUsername") or supplied_username or "user").strip() or "user"
+                    return AuthIdentity(role="user", username=usr_name, can_logout=False, is_test_user=False)
         except Exception:
             pass
     return None
+
+
+def resolve_request_role(request: Request) -> Optional[str]:
+    """Return 'admin', 'user', or None from session cookie or HTTP Basic auth."""
+    identity = resolve_request_identity(request)
+    return identity.role if identity else None
 
 
 def is_admin_request(request: Request) -> bool:
@@ -510,6 +619,7 @@ def build_authority_context(query: str, account_key: str, *, booking_or_availabi
 
 
 __all__ = [
+    "AuthIdentity",
     "_valid_admin_credentials",
     "_admin_session_token",
     "_valid_admin_session",
@@ -517,7 +627,11 @@ __all__ = [
     "_valid_user_credentials",
     "_user_session_token",
     "_valid_user_session",
+    "_valid_test_user_credentials",
+    "_test_user_session_token",
+    "_valid_test_user_session",
     "_set_user_session_cookie",
+    "resolve_request_identity",
     "resolve_request_role",
     "is_user_allowed_request",
     "is_public_request",

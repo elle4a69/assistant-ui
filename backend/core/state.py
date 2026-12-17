@@ -57,6 +57,7 @@ USER_EVENT_WAKEUP: asyncio.Event = asyncio.Event()
 _user_config_lock: threading.RLock = threading.RLock()
 _user_sse_lock: threading.Lock = threading.Lock()
 _user_sse_waiters: Set[Tuple[Any, Any]] = set()
+_test_user_sse_waiters: Set[Tuple[Any, Any]] = set()
 
 # Operations code security boundaries
 OPERATIONS_CODE_BLOCKED_PARTS: Set[str] = {
@@ -103,6 +104,7 @@ __all__ = [
     "_user_config_lock",
     "_user_sse_lock",
     "_user_sse_waiters",
+    "_test_user_sse_waiters",
     "OPERATIONS_CODE_BLOCKED_PARTS",
     "OPERATIONS_CODE_BLOCKED_NAMES",
     "KNOWLEDGE_CHUNKS",

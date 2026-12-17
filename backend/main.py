@@ -237,8 +237,12 @@ async def disable_api_response_caching(request: Request, call_next):
 
 @app.middleware("http")
 async def require_basic_auth(request: Request, call_next):
-    role = resolve_request_role(request)
+    identity = resolve_request_identity(request)
+    role = identity.role if identity else None
     request.state.auth_role = role
+    request.state.auth_username = identity.username if identity else None
+    request.state.can_logout = identity.can_logout if identity else False
+    request.state.is_test_user = identity.is_test_user if identity else False
 
     if role == "user":
         if not is_user_allowed_request(request):
@@ -248,7 +252,7 @@ async def require_basic_auth(request: Request, call_next):
             )
         response = await call_next(request)
         if not request.cookies.get(AUTH_COOKIE_NAME, ""):
-            _set_user_session_cookie(response, request)
+            _set_user_session_cookie(response, request, is_test_user=bool(identity and identity.is_test_user))
         return response
 
     if role == "admin":
@@ -262,6 +266,9 @@ async def require_basic_auth(request: Request, call_next):
 
     if not AUTH_PASSWORD:
         request.state.auth_role = "admin"
+        request.state.auth_username = AUTH_USERNAME
+        request.state.can_logout = True
+        request.state.is_test_user = False
         return await call_next(request)
 
     headers = {}

@@ -40,6 +40,7 @@ import {
   type AppointmentAssistantAlert,
   type ArrivalSession,
   type AuthRole,
+  type AuthStatusResponse,
   type CalendarBooking,
   type TestNotificationAckMode,
   type UserAppSettings,
@@ -53,6 +54,7 @@ import {
   markArrivalAlertHandled,
   mergeArrivalAlertQueue,
   playBookingAlarm,
+  playQuestionAlertBeeps,
   processArrivalSessionSnapshot,
   processArrivalThreadSnapshot,
   processBookingRescheduleSnapshot,
@@ -156,7 +158,18 @@ function resolveViewFromLocation(path: string, isUser: boolean): PortalView {
   return 'agent';
 }
 
-function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () => void }) {
+function PortalApp({
+  authRole,
+  canLogout,
+  authUsername,
+  onLogout,
+}: {
+  authRole: AuthRole;
+  canLogout: boolean;
+  authUsername?: string | null;
+  onLogout: () => void;
+}) {
+  void authUsername;
   const isUser = authRole === 'user';
   const isEmbeddedBooking = typeof window !== 'undefined' && window.location.pathname.startsWith('/v2');
   const isBookingRoute = typeof window !== 'undefined' && window.location.pathname === '/booking';
@@ -628,9 +641,11 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
         const hasNewAlert = activeAlerts.some((item) => !seenAssistantAlertIdsRef.current.has(item.id));
         if (hasNewAlert) {
           activeAlerts.forEach((item) => seenAssistantAlertIdsRef.current.add(item.id));
-          void playBookingAlarm().catch((error) => {
-            console.warn('Appointment assistant alert sound was blocked by the browser:', error);
-          });
+          if (!getUserNativeBridge()) {
+            void playQuestionAlertBeeps().catch((error) => {
+              console.warn('Appointment assistant alert sound was blocked by the browser:', error);
+            });
+          }
         }
       } catch (error) {
         console.warn('Appointment assistant alert check failed:', error);
@@ -1648,8 +1663,13 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                 <ShieldAlert className="h-3.5 w-3.5" /> Device Alerts
               </button>
             )}
-            {!isUser && (
-              <button onClick={onLogout} className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-2 text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white" title="Log out">
+            {canLogout && (
+              <button
+                data-testid="header-logout-button"
+                onClick={onLogout}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-2 text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                title="Log out"
+              >
                 <LogOut className="h-3.5 w-3.5" /> Log out
               </button>
             )}
@@ -1741,6 +1761,17 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
                           label: 'Device Alerts',
                           icon: <ShieldAlert className="w-4.5 h-4.5" />,
                           action: () => nativeBridge.openDeviceReadiness?.(),
+                        },
+                      ]
+                    : []),
+                  ...(canLogout
+                    ? [
+                        {
+                          id: 'user-logout',
+                          active: false,
+                          label: 'Log out',
+                          icon: <LogOut className="w-4.5 h-4.5" />,
+                          action: onLogout,
                         },
                       ]
                     : []),
@@ -2567,7 +2598,7 @@ function GuidedTourInviteModal({
   );
 }
 
-function AdminLogin({ onAuthenticated }: { onAuthenticated: (role: AuthRole) => void }) {
+function AdminLogin({ onAuthenticated }: { onAuthenticated: (status: AuthStatusResponse) => void }) {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -2579,7 +2610,7 @@ function AdminLogin({ onAuthenticated }: { onAuthenticated: (role: AuthRole) => 
     setError('');
     try {
       const result = await loginAdmin(username, password);
-      onAuthenticated(result.role ?? 'admin');
+      onAuthenticated(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed.');
     } finally {
@@ -2617,6 +2648,8 @@ function App() {
     || window.location.pathname === '/call';
   const [authenticated, setAuthenticated] = useState<boolean | null>(isPublicView ? true : null);
   const [authRole, setAuthRole] = useState<AuthRole>(isPublicView ? null : null);
+  const [authUsername, setAuthUsername] = useState<string | null>(null);
+  const [canLogout, setCanLogout] = useState<boolean>(false);
   const [authCheckError, setAuthCheckError] = useState<string | null>(null);
   const [authRetrying, setAuthRetrying] = useState(false);
   const [authRetryTrigger, setAuthRetryTrigger] = useState(0);
@@ -2639,7 +2672,14 @@ function App() {
           setAuthCheckError(null);
           setAuthRetrying(false);
           setAuthenticated(result.authenticated);
-          setAuthRole(result.role ?? (result.authenticated ? 'admin' : null));
+          const resolvedRole = result.role ?? (result.authenticated ? 'admin' : null);
+          setAuthRole(resolvedRole);
+          setAuthUsername(result.username ?? null);
+          setCanLogout(
+            typeof result.canLogout === 'boolean'
+              ? result.canLogout
+              : (result.authenticated && resolvedRole !== 'user'),
+          );
           return;
         } catch (err) {
           if (cancelled) return;
@@ -2670,6 +2710,8 @@ function App() {
     const requireLogin = () => {
       setAuthenticated(false);
       setAuthRole(null);
+      setAuthUsername(null);
+      setCanLogout(false);
     };
     window.addEventListener('admin-auth-required', requireLogin);
     return () => window.removeEventListener('admin-auth-required', requireLogin);
@@ -2705,8 +2747,13 @@ function App() {
   if (!authenticated) {
     return (
       <AdminLogin
-        onAuthenticated={role => {
-          setAuthRole(role);
+        onAuthenticated={status => {
+          const resolvedRole = status.role ?? 'admin';
+          setAuthRole(resolvedRole);
+          setAuthUsername(status.username ?? null);
+          setCanLogout(
+            typeof status.canLogout === 'boolean' ? status.canLogout : resolvedRole !== 'user',
+          );
           setAuthenticated(true);
         }}
       />
@@ -2714,7 +2761,7 @@ function App() {
   }
 
   const handleLogout = () => {
-    if (authRole === 'user') return;
+    if (!canLogout) return;
     try {
       getUserNativeBridge()?.onWebLogout?.();
     } catch {
@@ -2723,9 +2770,11 @@ function App() {
     void logoutAdmin().finally(() => {
       setAuthenticated(false);
       setAuthRole(null);
+      setAuthUsername(null);
+      setCanLogout(false);
     });
   };
-  return <PortalApp authRole={authRole} onLogout={handleLogout} />;
+  return <PortalApp authRole={authRole} canLogout={canLogout} authUsername={authUsername} onLogout={handleLogout} />;
 }
 
 export default App

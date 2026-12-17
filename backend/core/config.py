@@ -132,6 +132,8 @@ AUTH_USERNAME = os.getenv("APP_USERNAME", "admin")
 AUTH_PASSWORD = os.getenv("APP_PASSWORD", "")
 AUTH_COOKIE_NAME = "assistant_ui_admin_session"
 AUTH_SESSION_MAX_AGE = 60 * 60 * 24 * 365
+TEST_USER_USERNAME = os.getenv("TEST_USER_USERNAME", "frank").strip()
+TEST_USER_PASSWORD = os.getenv("TEST_USER_PASSWORD", "frank")
 
 # Global flag to enable/disable auto-replies
 AUTO_REPLY_GLOBAL_ENABLED = True

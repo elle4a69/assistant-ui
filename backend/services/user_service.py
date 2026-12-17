@@ -39,6 +39,7 @@ try:
     from backend.core.database import db_session
     from backend.core.state import (
         USER_EVENT_WAKEUP,
+        _test_user_sse_waiters,
         _user_config_lock,
         _user_sse_lock,
         _user_sse_waiters,
@@ -69,6 +70,7 @@ except ImportError:
     from core.database import db_session
     from core.state import (
         USER_EVENT_WAKEUP,
+        _test_user_sse_waiters,
         _user_config_lock,
         _user_sse_lock,
         _user_sse_waiters,
@@ -1535,7 +1537,7 @@ def _pulse_user_sse_waiters() -> None:
         running_loop = None
 
     with _user_sse_lock:
-        waiters: List[Tuple[Any, Any]] = list(_user_sse_waiters)
+        waiters: List[Tuple[Any, Any]] = list(_user_sse_waiters) + list(_test_user_sse_waiters)
 
     for loop, waiter in waiters:
         try:
@@ -1787,8 +1789,8 @@ def publish_user_event(
             event_id = int(row.id)
         _pulse_user_sse_waiters()
         return event_id
-    except Exception as exc:
-        logger.warning("Failed to publish user SSE event (%s): %s", event_type, type(exc).__name__)
+    except Exception:
+        logger.exception("publish_user_event failed for event_type=%s", event_type)
         return None
 
 
@@ -2074,6 +2076,8 @@ async def stream_user_events(
     request: Any,
     last_event_id: int = 0,
     stream_timeout_seconds: Optional[float] = None,
+    *,
+    track_presence: bool = True,
 ) -> AsyncGenerator[str, None]:
     """Pool-safe async SSE generator that never holds a DB connection across awaits."""
     loop = asyncio.get_running_loop()
@@ -2087,10 +2091,11 @@ async def stream_user_events(
             user_agent = None
     device_label = _summarize_user_agent(user_agent)
 
+    target_waiters = _user_sse_waiters if track_presence else _test_user_sse_waiters
     with _user_sse_lock:
         prev_count = len(_user_sse_waiters)
-        _user_sse_waiters.add(waiter_entry)
-        became_online = prev_count == 0
+        target_waiters.add(waiter_entry)
+        became_online = track_presence and prev_count == 0
 
     started_monotonic = time.monotonic()
     last_emit_monotonic = started_monotonic
@@ -2120,7 +2125,7 @@ async def stream_user_events(
                 if _is_stale_booking_end_warning_event(item):
                     continue
                 item_alert_id = item.get("alertId")
-                if item_alert_id and str(item_alert_id).startswith("test-notif:"):
+                if track_presence and item_alert_id and str(item_alert_id).startswith("test-notif:"):
                     try:
                         await asyncio.to_thread(
                             mark_notification_test_delivered,
@@ -2161,8 +2166,8 @@ async def stream_user_events(
                 pass
     finally:
         with _user_sse_lock:
-            _user_sse_waiters.discard(waiter_entry)
-            became_offline = len(_user_sse_waiters) == 0
+            target_waiters.discard(waiter_entry)
+            became_offline = track_presence and len(_user_sse_waiters) == 0
         if became_offline:
             try:
                 record_user_session_event("offline", "", device_label)

@@ -56,6 +56,39 @@ export async function unlockIncomingAlarmAudio() {
   if (context.state === 'suspended') await context.resume();
 }
 
+/** Two short, gentle sine beeps (~880 Hz, ~140ms each with ~120ms gap) for Question / Assistant alerts. */
+export async function playQuestionAlertBeeps(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const context = getAudioContext();
+  if (context.state === 'suspended') {
+    await context.resume();
+  }
+  const now = context.currentTime;
+  const beepDuration = 0.14;
+  const gap = 0.12;
+  const offsets = [0, beepDuration + gap];
+
+  const oscillator = context.createOscillator();
+  const gain = context.createGain();
+  oscillator.type = 'sine';
+  oscillator.frequency.setValueAtTime(880, now);
+  gain.gain.setValueAtTime(0.0001, now);
+
+  offsets.forEach((offset) => {
+    const start = now + offset;
+    const end = start + beepDuration;
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.14, start + 0.015);
+    gain.gain.setValueAtTime(0.14, end - 0.02);
+    gain.gain.linearRampToValueAtTime(0.0001, end);
+  });
+
+  oscillator.connect(gain);
+  gain.connect(context.destination);
+  oscillator.start(now);
+  oscillator.stop(now + offsets[offsets.length - 1] + beepDuration + 0.02);
+}
+
 export function unlockVoiceRingtoneAudio(): void {
   try {
     const context = getAudioContext();

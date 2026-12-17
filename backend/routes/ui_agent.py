@@ -25,7 +25,15 @@ try:
         handle_user_enquiry_message,
         post_assistant_message,
     )
-    from backend.services.auth_service import resolve_request_role
+    from backend.services.auth_service import resolve_request_identity, resolve_request_role
+    from backend.services.rachel_memory_service import (
+        forget_rachel_memory,
+        format_rachel_memories_for_prompt,
+        format_recent_assistant_messages_for_prompt,
+        normalize_memory_username,
+        resolve_thread_scope,
+        save_rachel_memory,
+    )
     from backend.services.settings_service import load_all_line_services, load_service_addons
     from backend.services.user_service import load_user_app_config, redact_phone_numbers
 except ImportError:
@@ -36,7 +44,15 @@ except ImportError:
         handle_user_enquiry_message,
         post_assistant_message,
     )
-    from services.auth_service import resolve_request_role
+    from services.auth_service import resolve_request_identity, resolve_request_role
+    from services.rachel_memory_service import (
+        forget_rachel_memory,
+        format_rachel_memories_for_prompt,
+        format_recent_assistant_messages_for_prompt,
+        normalize_memory_username,
+        resolve_thread_scope,
+        save_rachel_memory,
+    )
     from services.settings_service import load_all_line_services, load_service_addons
     from services.user_service import load_user_app_config, redact_phone_numbers
 
@@ -66,8 +82,8 @@ OPENAI_LIVE_VOICES = frozenset(
 MAX_SESSIONS = 100
 MAX_TURNS_PER_SESSION = 20  # 20 turns = 40 messages (user/observation + assistant)
 
-# Bounded in-memory LRU history keyed by (role, session_id)
-_SESSION_HISTORIES: "OrderedDict[Tuple[str, str], List[Dict[str, str]]]" = OrderedDict()
+# Bounded in-memory LRU history keyed by (role, username, session_id)
+_SESSION_HISTORIES: "OrderedDict[Tuple[str, str, str], List[Dict[str, str]]]" = OrderedDict()
 
 USER_VOICE_INSTRUCTIONS = (
     "You are Rachel, the warm, down-to-earth, empathetic voice assistant and app guide for Tori's User App "
@@ -82,6 +98,8 @@ USER_VOICE_INSTRUCTIONS = (
     "or take an action in the app, hand the request off to the UI agent instead of guessing. While it works, give a brief warm acknowledgement. "
     "When the agent's result arrives, relay it conversationally as Rachel. "
     "During the Full Guided Voice Tour (full_tori_onboarding_tour), walk through all 5 stops warmly and thoroughly — never rush it in one sentence. "
+    "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares personal preferences, life details, "
+    "recurring habits, or asks you to remember or forget something, hand it off to the UI agent so it saves or forgets it cleanly in long-term memory. "
     "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
     "only by client first name, time, duration, price, and status (e.g., 'John at 2pm for a 1-hour appointment, $600'). "
     "Never read out or expose raw client phone numbers, and never click destructive actions during demos or walkthroughs."
@@ -95,6 +113,8 @@ ADMIN_VOICE_INSTRUCTIONS = (
     "AND navigate screens to demonstrate features live in the UI. "
     "Whenever the admin asks an operational question/command or asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
     "While it works, give a brief acknowledgement, then relay the agent's result conversationally. "
+    "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares preferences, recurring habits, or asks you to "
+    "remember or forget something, hand it off to the UI agent so it saves or forgets it in long-term memory. "
     "VOICE RULE: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, "
     "time, duration, price, and status."
 )
@@ -118,6 +138,13 @@ Available actions:
 - {"type":"scroll","ref":"<ref>"}
 - {"type":"wait","ms":500}
 - {"type":"delegate_assistant","query":"<exact user request>"}
+- {"type":"save_memory","category":"personal|preference|routine|work|other","content":"concise fact to remember"}
+- {"type":"forget_memory","query":"keyword or topic to forget"}
+
+LONG-TERM MEMORY RULES:
+- Whenever the user shares personal preferences, life details, recurring habits, or explicitly asks you to remember something, include a `save_memory` action with a concise self-contained fact (never include raw phone numbers).
+- Whenever the user asks you to forget a stored detail or preference, include a `forget_memory` action with a short matching `query`.
+- Memory actions are executed server-side automatically; you can combine them with a warm `"say"` confirmation and `"continue": false`.
 
 ROUTING: UI WALKTHROUGHS vs LIVE OPERATIONAL REQUESTS
 1. Use DOM actions (navigate/click/type/select/scroll/wait) ONLY for UI walkthroughs, app tours, opening screens/tabs/modals, or demonstrating how a feature works. Never click destructive buttons (Cancel, Delete, Close Session, Hang Up, Logout) during a demo or walkthrough.
@@ -253,8 +280,25 @@ def _resolve_caller_role(request: Request) -> str:
     return "user" if role == "user" else "admin"
 
 
-def _get_session_history(role: str, session_id: str) -> List[Dict[str, str]]:
-    key = (role, session_id)
+def _resolve_caller_identity(request: Request) -> Tuple[str, str, bool]:
+    """Return (role, normalized_username, is_test_user) for the authenticated caller."""
+    state = getattr(request, "state", None)
+    state_role = getattr(state, "auth_role", None)
+    state_username = getattr(state, "auth_username", None)
+    state_is_test = bool(getattr(state, "is_test_user", False))
+    if state_role and state_username:
+        role = "user" if state_role == "user" else "admin"
+        return role, normalize_memory_username(state_username), state_is_test
+    identity = resolve_request_identity(request)
+    if identity is not None:
+        role = "user" if identity.role == "user" else "admin"
+        return role, normalize_memory_username(identity.username), bool(identity.is_test_user)
+    fallback_role = _resolve_caller_role(request)
+    return fallback_role, fallback_role, False
+
+
+def _get_session_history(role: str, session_id: str, username: str = "") -> List[Dict[str, str]]:
+    key = (role, normalize_memory_username(username) or role, session_id)
     if key in _SESSION_HISTORIES:
         _SESSION_HISTORIES.move_to_end(key)
         return _SESSION_HISTORIES[key]
@@ -265,8 +309,14 @@ def _get_session_history(role: str, session_id: str) -> List[Dict[str, str]]:
     return history
 
 
-def _append_session_entry(role: str, session_id: str, msg_role: str, brief: str) -> None:
-    history = _get_session_history(role, session_id)
+def _append_session_entry(
+    role: str,
+    session_id: str,
+    msg_role: str,
+    brief: str,
+    username: str = "",
+) -> None:
+    history = _get_session_history(role, session_id, username=username)
     history.append({"role": msg_role, "brief": brief})
     max_entries = MAX_TURNS_PER_SESSION * 2
     if len(history) > max_entries:
@@ -426,7 +476,14 @@ def _is_user_assistant_ai_enabled() -> bool:
     return bool(cfg.get("userAssistantAiEnabled", True))
 
 
-def _run_delegated_assistant(query_text: str, role: str, source: str) -> str:
+def _run_delegated_assistant(
+    query_text: str,
+    role: str,
+    source: str,
+    *,
+    username: Optional[str] = None,
+    thread_scope: Optional[str] = None,
+) -> str:
     """Execute handle_user_enquiry_message inside a short-lived DB session."""
     with db_session() as db:
         out = handle_user_enquiry_message(
@@ -434,6 +491,8 @@ def _run_delegated_assistant(query_text: str, role: str, source: str) -> str:
             message=query_text,
             sender_role=role,
             source=source,
+            username=username,
+            thread_scope=thread_scope,
         )
         assistant_msg = out.get("assistantMessage") or {}
         return str(assistant_msg.get("text") or "").strip()
@@ -444,20 +503,73 @@ def _persist_walkthrough_message(
     sender: str,
     text_body: str,
     source: str,
+    thread_scope: Optional[str] = None,
 ) -> None:
     """Persist a single walkthrough turn message into AppointmentAssistantMessage."""
     cleaned = (text_body or "").strip()
     if not cleaned:
         return
+    meta: Dict[str, Any] = {"source": source, "kind": "ui_walkthrough"}
+    if thread_scope:
+        meta["threadScope"] = thread_scope
     with db_session() as db:
         post_assistant_message(
             db,
             sender=sender,
             text_body=cleaned,
-            metadata={"source": source, "kind": "ui_walkthrough"},
+            metadata=meta,
             requires_alert=False,
         )
         db.commit()
+
+
+def _apply_memory_actions(
+    actions: Any,
+    *,
+    username: str,
+    role: str,
+) -> Tuple[List[Any], bool]:
+    """Intercept save_memory/forget_memory server-side and strip them from client DOM actions."""
+    if not isinstance(actions, list):
+        return [], False
+    remaining: List[Any] = []
+    memory_ops: List[Dict[str, Any]] = []
+    for act in actions:
+        if isinstance(act, dict) and str(act.get("type") or "").strip().lower() in ("save_memory", "forget_memory"):
+            memory_ops.append(act)
+        else:
+            remaining.append(act)
+
+    if not memory_ops or not normalize_memory_username(username):
+        return remaining, False
+
+    mutated = False
+    redact_phones = role == "user"
+    with db_session() as db:
+        for op in memory_ops:
+            op_type = str(op.get("type") or "").strip().lower()
+            if op_type == "save_memory":
+                content = str(op.get("content") or "").strip()
+                category = str(op.get("category") or "personal").strip() or "personal"
+                if content:
+                    saved = save_rachel_memory(
+                        db,
+                        username,
+                        content,
+                        category=category,
+                        redact_phones=redact_phones,
+                    )
+                    if saved is not None:
+                        mutated = True
+            elif op_type == "forget_memory":
+                query = str(op.get("query") or "").strip() or None
+                raw_id = op.get("memory_id") or op.get("id")
+                memory_id = int(raw_id) if isinstance(raw_id, int) else None
+                if query or memory_id is not None:
+                    count = forget_rachel_memory(db, username, query=query, memory_id=memory_id)
+                    if count > 0:
+                        mutated = True
+    return remaining, mutated
 
 
 def _extract_delegate_query(actions: Any, fallback_query: str) -> Optional[str]:
@@ -561,14 +673,60 @@ def render_app_knowledge_for_role(role: str, knowledge: Optional[Dict[str, Any]]
     return "\n".join(lines)
 
 
-def build_voice_instructions(role: str) -> str:
+def _load_memory_and_recent_context(
+    username: Optional[str],
+    *,
+    is_test_user: bool = False,
+) -> str:
+    """Load per-user Rachel long-term memories + recent scoped Assistant chat for prompt injection."""
+    norm_user = normalize_memory_username(username)
+    if not norm_user:
+        return ""
+    thread_scope = resolve_thread_scope(norm_user, is_test_user=is_test_user)
+    sections: List[str] = []
+    with db_session() as db:
+        mem_block = format_rachel_memories_for_prompt(db, norm_user, limit=50, max_chars=3000)
+        if mem_block:
+            sections.append(mem_block)
+        recent_block = format_recent_assistant_messages_for_prompt(
+            db,
+            thread_scope=thread_scope,
+            limit=10,
+            max_chars=2000,
+        )
+        if recent_block:
+            sections.append(recent_block)
+    return "\n\n".join(sections)
+
+
+def build_voice_instructions(
+    role: str,
+    username: Optional[str] = None,
+    *,
+    is_test_user: bool = False,
+) -> str:
     base = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
-    return f"{base}\n\n{render_app_knowledge_for_role(role)}"
+    parts = [base, render_app_knowledge_for_role(role)]
+    if username:
+        mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
+        if mem_ctx:
+            parts.append(mem_ctx)
+    return "\n\n".join(parts)
 
 
-def build_system_prompt(role: str) -> str:
+def build_system_prompt(
+    role: str,
+    username: Optional[str] = None,
+    *,
+    is_test_user: bool = False,
+) -> str:
     base = USER_SYSTEM_PROMPT if role == "user" else ADMIN_SYSTEM_PROMPT
-    return f"{base}\n\n{render_app_knowledge_for_role(role)}"
+    parts = [base, render_app_knowledge_for_role(role)]
+    if username:
+        mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
+        if mem_ctx:
+            parts.append(mem_ctx)
+    return "\n\n".join(parts)
 
 
 @router.get("/voice/providers")
@@ -583,7 +741,7 @@ async def ui_agent_voice_providers(request: Request):
 @router.post("/voice/openai/session")
 async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     """Create an OpenAI GPT-Live WebRTC session using client delegation."""
-    role = _resolve_caller_role(request)
+    role, username, is_test_user = _resolve_caller_identity(request)
     if role == "user" and not _is_user_assistant_ai_enabled():
         raise HTTPException(
             status_code=403,
@@ -598,7 +756,12 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     if voice not in OPENAI_LIVE_VOICES:
         raise HTTPException(status_code=400, detail=f"Unknown GPT-Live voice '{voice}'.")
 
-    instructions = build_voice_instructions(role)
+    instructions = await asyncio.to_thread(
+        build_voice_instructions,
+        role,
+        username,
+        is_test_user=is_test_user,
+    )
     body = {
         "session": {
             "model": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1",
@@ -640,7 +803,8 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
 @router.post("/chat/stream")
 async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     """Stream UI agent reasoning and structured DOM actions as Server-Sent Events."""
-    role = _resolve_caller_role(request)
+    role, username, is_test_user = _resolve_caller_identity(request)
+    thread_scope = resolve_thread_scope(username, is_test_user=is_test_user)
     if role == "user" and not _is_user_assistant_ai_enabled():
         raise HTTPException(
             status_code=403,
@@ -651,7 +815,12 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     if not api_key:
         raise HTTPException(status_code=503, detail="OpenAI API key is not configured.")
 
-    system_prompt = build_system_prompt(role)
+    system_prompt = await asyncio.to_thread(
+        build_system_prompt,
+        role,
+        username,
+        is_test_user=is_test_user,
+    )
     raw_user_message = (payload.message or "").strip() if payload.message is not None else ""
     source_val = (payload.source or "").strip().lower() or None
 
@@ -675,13 +844,13 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
 
     current_content = f"{brief}\n\nCURRENT PAGE STATE:\n{page_state_json}"
 
-    history = _get_session_history(role, payload.session_id)
+    history = _get_session_history(role, payload.session_id, username=username)
     messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
     for item in history[-(MAX_TURNS_PER_SESSION * 2) :]:
         messages.append({"role": item["role"], "content": item["brief"]})
     messages.append({"role": "user", "content": current_content})
 
-    _append_session_entry(role, payload.session_id, "user", brief)
+    _append_session_entry(role, payload.session_id, "user", brief, username=username)
 
     model_name = (os.getenv("UI_AGENT_MODEL") or "gpt-4o-mini").strip() or "gpt-4o-mini"
 
@@ -715,6 +884,15 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             if source_val == "voice":
                 result["say"] = sanitize_voice_text(result["say"])
 
+            # Intercept save_memory / forget_memory server-side before DOM actions or delegation
+            filtered_actions, _memory_mutated = await asyncio.to_thread(
+                _apply_memory_actions,
+                result.get("actions"),
+                username=username,
+                role=role,
+            )
+            result["actions"] = filtered_actions
+
             delegate_query = _extract_delegate_query(result.get("actions"), raw_user_message)
             if delegate_query is not None:
                 effective_query = raw_user_message if (role == "admin" and raw_user_message) else delegate_query
@@ -724,6 +902,8 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                         effective_query,
                         role,
                         source_val or "voice",
+                        username=username,
+                        thread_scope=thread_scope,
                     )
                 except UserAssistantDisabledError as exc:
                     raise RuntimeError(str(exc)) from exc
@@ -749,6 +929,7 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                         sender=role,
                         text_body=raw_user_message,
                         source=source_val,
+                        thread_scope=thread_scope,
                     )
                     persisted = True
                 if not result.get("continue") and persisted_walkthrough_say:
@@ -757,12 +938,19 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                         sender="assistant",
                         text_body=persisted_walkthrough_say,
                         source=source_val,
+                        thread_scope=thread_scope,
                     )
                     persisted = True
                 if persisted:
                     result["thread_updated"] = True
 
-            _append_session_entry(role, payload.session_id, "assistant", json.dumps(result))
+            _append_session_entry(
+                role,
+                payload.session_id,
+                "assistant",
+                json.dumps(result),
+                username=username,
+            )
             yield f"data: {json.dumps({'type': 'result', **result})}\n\n"
         except Exception as exc:
             logger.exception("UI agent chat stream failed")

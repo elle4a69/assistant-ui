@@ -593,6 +593,19 @@ class BulkSmsRecipient(Base):
     campaign = relationship("BulkSmsCampaign", back_populates="recipients")
 
 
+class RachelMemory(Base):
+    """Per-user long-term memory for Rachel, strictly isolated by normalized username."""
+    __tablename__ = "rachel_memories"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String, nullable=False, index=True)
+    category = Column(String, nullable=False, default="personal")
+    content = Column(Text, nullable=False)
+    active = Column(Boolean, nullable=False, default=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 __all__ = [
     "Thread",
     "BlockedContact",
@@ -626,4 +639,5 @@ __all__ = [
     "BulkSmsOptOut",
     "BulkSmsCampaign",
     "BulkSmsRecipient",
+    "RachelMemory",
 ]

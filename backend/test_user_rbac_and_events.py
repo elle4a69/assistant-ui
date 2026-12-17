@@ -102,7 +102,7 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
     assert admin_client.post(
         "/api/auth/login",
         json={"username": "admin", "password": "super-secret-admin"},
-    ).json() == {"authenticated": True, "role": "admin"}
+    ).json() == {"authenticated": True, "role": "admin", "username": "admin", "canLogout": True}
 
     # Configure employee account via admin
     save_res = admin_client.post(
@@ -166,8 +166,8 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
         json={"username": "staff", "password": "staff-password-999"},
     )
     assert emp_login.status_code == 200
-    assert emp_login.json() == {"authenticated": True, "role": "user"}
-    assert emp_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
+    assert emp_login.json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
+    assert emp_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
 
     # Allowlisted GET /api/calendar/bookings succeeds and scrubs PII
     emp_bookings = emp_client.get("/api/calendar/bookings")
@@ -528,7 +528,7 @@ def test_legacy_employee_config_auto_migrates_to_user_app_config_with_credential
         json={"username": "legacyuser", "password": "legacy-staff-pw-123"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "user"}
+    assert login_res.json() == {"authenticated": True, "role": "user", "username": "legacyuser", "canLogout": False}
 
 
 def test_legacy_employee_app_events_table_auto_migrates_in_ensure_additive_schema(tmp_path):
@@ -623,7 +623,7 @@ def test_legacy_employee_hmac_cookie_and_employee_route_aliases(isolated_env):
 
     status_res = legacy_client.get("/api/auth/status")
     assert status_res.status_code == 200
-    assert status_res.json() == {"authenticated": True, "role": "user"}
+    assert status_res.json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
 
     # Legacy /api/employee/* aliases work for authenticated user session
     assert legacy_client.get("/api/employee/app-config").status_code == 200
@@ -809,7 +809,7 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
         headers={"User-Agent": "okhttp/4.12.0"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "user"}
+    assert login_res.json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
 
     settings_after_login = admin_client.get("/api/settings/user-app").json()
     first_login_at = settings_after_login["lastUserLoginAt"]
@@ -866,7 +866,7 @@ def test_user_login_tracking_notification_and_live_online_status(isolated_env, m
     )
     assert user_logout_res.status_code == 403
     assert user_logout_res.json()["detail"] == "User logout is disabled."
-    assert user_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
+    assert user_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
 
     from backend.services.user_service import record_user_logout
 
@@ -1018,7 +1018,7 @@ def test_user_logout_disabled_rolling_365_day_renewal_and_admin_logout_intact(is
     # GET /api/auth/status keeps user authenticated AND rolls the 365-day session cookie forward
     status_res = user_client.get("/api/auth/status")
     assert status_res.status_code == 200
-    assert status_res.json() == {"authenticated": True, "role": "user"}
+    assert status_res.json() == {"authenticated": True, "role": "user", "username": "staff", "canLogout": False}
     set_cookie_header = status_res.headers.get("set-cookie", "")
     assert f"{AUTH_COOKIE_NAME}=" in set_cookie_header
     assert f"Max-Age={AUTH_SESSION_MAX_AGE}" in set_cookie_header
@@ -1027,9 +1027,9 @@ def test_user_logout_disabled_rolling_365_day_renewal_and_admin_logout_intact(is
     # Admin logout continues to work identically (returns 200 and clears session)
     admin_status_before = admin_client.get("/api/auth/status")
     assert admin_status_before.status_code == 200
-    assert admin_status_before.json() == {"authenticated": True, "role": "admin"}
+    assert admin_status_before.json() == {"authenticated": True, "role": "admin", "username": "admin", "canLogout": True}
 
     admin_logout_res = admin_client.post("/api/auth/logout")
     assert admin_logout_res.status_code == 200
-    assert admin_logout_res.json() == {"authenticated": False, "role": None}
-    assert admin_client.get("/api/auth/status").json() == {"authenticated": False, "role": None}
+    assert admin_logout_res.json() == {"authenticated": False, "role": None, "username": None, "canLogout": False}
+    assert admin_client.get("/api/auth/status").json() == {"authenticated": False, "role": None, "username": None, "canLogout": False}

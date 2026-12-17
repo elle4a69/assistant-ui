@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_
+from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 
 try:
@@ -1089,27 +1089,63 @@ def confirm_conversational_booking(
         )
     try:
         user_cfg = load_user_app_config()
-        publish_user_event(
+        new_booking_payload = {
+            "category": "new_booking",
+            "behavior": "burst",
+            "burstCount": int(user_cfg.get("newBookingChimeCount", 2)),
+            "forceMaxAlarmVolume": True,
+            "title": "New Booking Confirmed",
+            "bodyLines": [
+                redact_phone_numbers(f"{proposal['customer_name']} · {proposal['service_name']}"),
+                start.strftime("%a %d %b, %I:%M %p"),
+            ],
+            "ackEndpoint": None,
+            "deepLinkPath": "/bookings",
+            "bookingId": str(booking_id),
+        }
+        _schedule_post_commit_user_event(
+            db,
             event_type="new_booking",
             alert_id=f"booking:{booking_id}",
-            payload={
-                "category": "new_booking",
-                "behavior": "burst",
-                "burstCount": int(user_cfg.get("newBookingChimeCount", 2)),
-                "forceMaxAlarmVolume": True,
-                "title": "New Booking Confirmed",
-                "bodyLines": [
-                    redact_phone_numbers(f"{proposal['customer_name']} · {proposal['service_name']}"),
-                    start.strftime("%a %d %b, %I:%M %p"),
-                ],
-                "ackEndpoint": None,
-                "deepLinkPath": "/bookings",
-                "bookingId": str(booking_id),
-            },
+            payload=new_booking_payload,
         )
     except Exception:
-        pass
+        logger.exception("Failed to schedule new_booking notification for booking_id=%s", booking_id)
     return {"status": "confirmed", "booking": proposal}, True
+
+
+def _schedule_post_commit_user_event(
+    db: Optional[Session],
+    *,
+    event_type: str,
+    alert_id: Optional[str],
+    payload: Dict[str, Any],
+) -> None:
+    """Publish a User App SSE event only after the current SQLAlchemy transaction commits.
+
+    Prevents SQLite self-deadlocks when `db` holds an uncommitted write lock (e.g. from
+    `db.flush()` inside `_issue_arrival_invite`) and `publish_user_event` opens a separate
+    DB session to insert into `user_app_events`.
+    """
+    def _publish_after_commit(_session: Any = None) -> None:
+        try:
+            pub_fn = _dyn("publish_user_event", publish_user_event)
+            pub_fn(
+                event_type=event_type,
+                alert_id=alert_id,
+                payload=payload,
+            )
+        except Exception:
+            logger.exception(
+                "Post-commit publish_user_event failed for event_type=%s alert_id=%s",
+                event_type,
+                alert_id,
+            )
+
+    if db is not None and db.in_transaction():
+        event.listen(db, "after_commit", _publish_after_commit, once=True)
+    else:
+        _publish_after_commit()
 
 
 def _availability_policy_inputs(local_date: Optional[str]) -> Dict[str, Any]:

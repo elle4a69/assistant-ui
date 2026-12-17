@@ -63,7 +63,7 @@ def isolated_clients(monkeypatch, tmp_path):
         json={"username": "admin", "password": "super-secret-admin"},
     )
     assert res.status_code == 200
-    assert res.json() == {"authenticated": True, "role": "admin"}
+    assert res.json() == {"authenticated": True, "role": "admin", "username": "admin", "canLogout": True}
 
     # Enable user account (Tori)
     save_res = admin_client.post(
@@ -82,7 +82,7 @@ def isolated_clients(monkeypatch, tmp_path):
         json={"username": "tori", "password": "tori-password-123"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "user"}
+    assert login_res.json() == {"authenticated": True, "role": "user", "username": "tori", "canLogout": False}
 
     anon_client = TestClient(main.app)
 

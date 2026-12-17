@@ -36,6 +36,7 @@ try:
         BulkSmsOptOut,
         BulkSmsCampaign,
         BulkSmsRecipient,
+        RachelMemory,
     )
 except ImportError:
     from models.domain import (
@@ -68,6 +69,7 @@ except ImportError:
         BulkSmsOptOut,
         BulkSmsCampaign,
         BulkSmsRecipient,
+        RachelMemory,
     )
 
 __all__ = [
@@ -100,4 +102,5 @@ __all__ = [
     "BulkSmsOptOut",
     "BulkSmsCampaign",
     "BulkSmsRecipient",
+    "RachelMemory",
 ]

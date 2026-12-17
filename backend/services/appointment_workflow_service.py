@@ -67,6 +67,10 @@ try:
         is_contact_blocked,
         sanitize_outgoing_urls,
     )
+    from backend.services.rachel_memory_service import (
+        load_rachel_memories,
+        message_matches_thread_scope,
+    )
     from backend.services.user_service import (
         load_user_app_config,
         publish_user_event,
@@ -113,6 +117,10 @@ except ImportError:
         find_thread_by_phone,
         is_contact_blocked,
         sanitize_outgoing_urls,
+    )
+    from services.rachel_memory_service import (
+        load_rachel_memories,
+        message_matches_thread_scope,
     )
     from services.user_service import (
         load_user_app_config,
@@ -689,7 +697,8 @@ def post_assistant_message(
                 "severity": severity,
                 "actionRequired": bool(action_required),
                 "behavior": "burst",
-                "burstCount": 1,
+                "burstCount": 2,
+                "forceMaxAlarmVolume": False,
                 "deepLinkPath": "/assistant",
             },
         }
@@ -1018,15 +1027,25 @@ def serialize_audit_log(row: AppointmentAuditLog) -> Dict[str, Any]:
     }
 
 
-def get_assistant_thread_state(db: Session, *, limit: int = 100) -> Dict[str, Any]:
+def get_assistant_thread_state(
+    db: Session,
+    *,
+    limit: int = 100,
+    thread_scope: Optional[str] = None,
+) -> Dict[str, Any]:
     clamped_limit = max(1, min(500, int(limit or 100)))
     cfg = _dyn("load_user_app_config", load_user_app_config)()
-    msg_rows = (
+    fetch_limit = max(clamped_limit * 4, 200)
+    raw_msg_rows = (
         db.query(AppointmentAssistantMessage)
-        .order_by(AppointmentAssistantMessage.created_at.desc())
-        .limit(clamped_limit)
+        .order_by(AppointmentAssistantMessage.created_at.desc(), AppointmentAssistantMessage.id.desc())
+        .limit(fetch_limit)
         .all()
     )
+    msg_rows = [
+        row for row in raw_msg_rows
+        if message_matches_thread_scope(row.metadata_json, thread_scope)
+    ][:clamped_limit]
     msg_rows.reverse()
 
     case_rows = (
@@ -4132,6 +4151,8 @@ def handle_user_enquiry_message(
     booking_id: Optional[str] = None,
     sender_role: str = "user",
     source: Optional[str] = None,
+    username: Optional[str] = None,
+    thread_scope: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Answer a natural-language staff/user enquiry using deterministic live DB context + OpenAI."""
     now_utc = _now_utc()
@@ -4141,12 +4162,17 @@ def handle_user_enquiry_message(
         raise UserAssistantDisabledError("Assistant AI responses are currently turned off by admin.")
     settings = _extract_workflow_settings(cfg)
     normalized_source = str(source).strip() if source and str(source).strip() else None
+    normalized_thread_scope = str(thread_scope).strip() if thread_scope and str(thread_scope).strip() else None
+    normalized_username = str(username).strip().lower() if username and str(username).strip() else None
 
     def _with_source(meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-        if not normalized_source:
+        if not normalized_source and not normalized_thread_scope:
             return meta
         merged = dict(meta or {})
-        merged["source"] = normalized_source
+        if normalized_source:
+            merged["source"] = normalized_source
+        if normalized_thread_scope:
+            merged["threadScope"] = normalized_thread_scope
         return merged
 
     user_msg, _ = post_assistant_message(
@@ -4179,13 +4205,17 @@ def handle_user_enquiry_message(
 
     booking_snapshots = _build_enquiry_booking_snapshots(db, bookings, now_utc, now_hobart, cfg)
 
-    history_rows = (
+    raw_history_rows = (
         db.query(AppointmentAssistantMessage)
         .filter(AppointmentAssistantMessage.id != user_msg.id)
-        .order_by(AppointmentAssistantMessage.created_at.desc())
-        .limit(8)
+        .order_by(AppointmentAssistantMessage.created_at.desc(), AppointmentAssistantMessage.id.desc())
+        .limit(40)
         .all()
     )
+    history_rows = [
+        row for row in raw_history_rows
+        if message_matches_thread_scope(row.metadata_json, normalized_thread_scope)
+    ][:8]
     history_rows.reverse()
     recent_conversation = [
         {
@@ -4229,6 +4259,12 @@ def handle_user_enquiry_message(
     today_tally = _build_today_tally_snapshot(db, now_hobart)
     working_hours_snapshot = _build_working_hours_snapshot(now_hobart, days=4)
     pending_questions = _build_pending_questions_snapshot(db, limit=10)
+    rachel_memories: List[Dict[str, Any]] = []
+    if normalized_username:
+        rachel_memories = [
+            {"category": row.category, "content": _scrub_text(row.content)}
+            for row in load_rachel_memories(db, normalized_username, limit=50)
+        ]
 
     enquiry_payload = {
         "currentLocalTime": format_hobart_iso(now_hobart),
@@ -4243,6 +4279,7 @@ def handle_user_enquiry_message(
         "pendingQuestions": pending_questions,
         "pendingScheduledTasks": pending_scheduled_tasks,
         "recentConversation": recent_conversation,
+        "rachelMemories": rachel_memories,
         "staffMessage": _scrub_text(message),
     }
 
@@ -5076,7 +5113,7 @@ def handle_user_enquiry_message(
         db.commit()
         db.refresh(assistant_msg)
 
-    state = get_assistant_thread_state(db, limit=1)
+    state = get_assistant_thread_state(db, limit=1, thread_scope=normalized_thread_scope)
     return {
         "userMessage": serialize_assistant_message(db, user_msg),
         "assistantMessage": serialize_assistant_message(db, assistant_msg),
