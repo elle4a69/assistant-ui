@@ -39,7 +39,6 @@ import {
 } from './api';
 import {
   isDiagnosticModeRequest,
-  isGuidedTourRequest,
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
   useAgent,
@@ -236,12 +235,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     const trimmed = draft.trim();
     if (!trimmed) return;
     if (sending || agent.busy || isUserAiDisabled) return;
-    if (isGuidedTourRequest(trimmed)) {
-      setDraft('');
-      setError(null);
-      void voice.startGuidedTour();
-      return;
-    }
     if (isDiagnosticModeRequest(trimmed) || WALKTHROUGH_INTENT_RE.test(trimmed)) {
       setDraft('');
       setError(null);
@@ -654,19 +647,9 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       </div>
 
-      {/* Row 2: Slim Quick-Action Bar (Guided Tour + Diagnostics) */}
+      {/* Row 2: Slim Quick-Action Bar (Diagnostics) */}
       {!isUserAiDisabled && (
         <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="assistant-start-guided-tour-btn"
-            disabled={agent.busy || sending}
-            onClick={() => void voice.startGuidedTour()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45 cursor-pointer transition-colors"
-          >
-            <Compass className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-            <span>Guided Tour</span>
-          </button>
           <button
             type="button"
             data-testid="assistant-diagnostics-btn"
@@ -938,81 +921,6 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 Answers are saved to learned knowledge automatically
               </span>
             </div>
-
-            {voice.tourActive &&
-              (voice.tourDemoStage === 'question_appear' ||
-                voice.tourDemoStage === 'question_typing' ||
-                voice.tourDemoStage === 'question_saved') && (
-                <div
-                  data-testid="tour-demo-question-card"
-                  className={`rounded-xl border p-3.5 space-y-2.5 shadow-lg transition-colors ${
-                    voice.tourDemoStage === 'question_saved'
-                      ? 'border-emerald-400/60 bg-emerald-950/35'
-                      : 'border-amber-400/60 bg-slate-900/95 ring-2 ring-amber-400/20'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="rounded-full border border-amber-400/60 bg-amber-500/25 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200">
-                        DEMO QUESTION
-                      </span>
-                      <span className="rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
-                        Sam
-                      </span>
-                      <span className="text-[11px] font-bold text-amber-200">
-                        Parking enquiry (sample preview)
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-semibold text-slate-400">
-                      Safe demo — zero DB writes
-                    </span>
-                  </div>
-
-                  <p className="rounded-lg bg-slate-950/85 border border-slate-800 px-3 py-2 text-xs text-slate-100">
-                    &ldquo;Do you have free parking out back?&rdquo;
-                  </p>
-
-                  {voice.tourDemoStage === 'question_saved' ? (
-                    <div
-                      data-testid="tour-demo-question-saved-banner"
-                      className="space-y-2"
-                    >
-                      <div className="rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-xs text-slate-200">
-                        <span className="font-bold text-emerald-300">Your answer: </span>
-                        {voice.demoTypedAnswer}
-                      </div>
-                      <div className="flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" />
-                        Saved &amp; Sent (DEMO) — Added to Learned Knowledge
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="text"
-                        readOnly
-                        data-testid="tour-demo-question-input"
-                        value={
-                          voice.tourDemoStage === 'question_typing'
-                            ? `${voice.demoTypedAnswer}|`
-                            : voice.demoTypedAnswer
-                        }
-                        placeholder="Type your answer so Tori can learn it and reply…"
-                        className="flex-1 rounded-lg border border-amber-400/50 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        data-testid="tour-demo-question-save-btn"
-                        tabIndex={-1}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-sm"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        Save &amp; Reply
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
 
             {loading && pendingInfoRequests.length === 0 ? (
               <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">

@@ -784,13 +784,13 @@ def test_rachel_persona_and_full_tori_onboarding_tour():
     assert "Tori" in voice_instructions
     assert "Hey Rachel" in voice_instructions
     assert "explicit" in voice_instructions.lower()
-    assert "DO NOT try to narrate the tour yourself" in voice_instructions
-    assert "session.delegation.created" in voice_instructions
+    assert "DO NOT try to narrate the tour yourself" not in voice_instructions
+    assert "session.delegation.created" not in voice_instructions
     assert "Rachel's Full Guided Voice Tour for Tori" not in voice_instructions
 
     admin_voice_instructions = ui_agent_routes.build_voice_instructions("admin")
-    assert "DO NOT try to narrate the tour yourself" in admin_voice_instructions
-    assert "session.delegation.created" in admin_voice_instructions
+    assert "DO NOT try to narrate the tour yourself" not in admin_voice_instructions
+    assert "session.delegation.created" not in admin_voice_instructions
 
     system_prompt = ui_agent_routes.build_system_prompt("user")
     assert "full_tori_onboarding_tour" in system_prompt

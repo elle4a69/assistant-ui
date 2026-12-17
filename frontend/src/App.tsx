@@ -15,11 +15,9 @@ import AppointmentAssistantView from './AppointmentAssistantView'
 import UserGuideModal from './UserGuideModal'
 import {
   GhostCursor,
-  GuidedTourBanner,
   RachelDiagnosticsModal,
   UiAgentProvider,
   UiAgentWidget,
-  useVoice,
   type RouteInfo,
 } from './ui-agent'
 import {
@@ -696,7 +694,9 @@ function PortalApp({
       try {
         const res = await getPendingUserTestNotifications();
         if (!active) return;
-        const runs = Array.isArray(res.runs) ? res.runs : [];
+        const runs = (Array.isArray(res.runs) ? res.runs : []).filter(
+          (item) => item.eventType !== 'guided_voice_tour_invite',
+        );
         setPendingTestNotifications(runs);
         if (runs.length > 0) {
           setGuidedTestCompleteVisible(false);
@@ -1017,7 +1017,7 @@ function PortalApp({
       const res = await acknowledgeUserTestNotification(run.id, ackMode);
       stopIncomingAlarm();
       stopBookingEndRingtone();
-      if (res.nextStep) {
+      if (res.nextStep && res.nextStep.eventType !== 'guided_voice_tour_invite') {
         setPendingTestNotifications((prev) => [
           res.nextStep!,
           ...prev.filter((item) => item.id !== run.id && item.id !== res.nextStep!.id),
@@ -2680,96 +2680,10 @@ function PortalApp({
       onNavigate={handleUiAgentNavigate}
     >
       {portalShell}
-      {isUser &&
-        !isStandalone &&
-        currentPendingTestNotification?.eventType === 'guided_voice_tour_invite' && (
-          <GuidedTourInviteModal
-            run={currentPendingTestNotification}
-            busy={acknowledgingTestNotif}
-            error={testNotifModalError}
-            onRespond={handleAckUserTestNotification}
-          />
-        )}
-      <GuidedTourBanner />
       <RachelDiagnosticsModal />
       <UiAgentWidget isAssistantPage={view === 'assistant'} />
       <GhostCursor />
     </UiAgentProvider>
-  );
-}
-
-function GuidedTourInviteModal({
-  run,
-  busy,
-  error,
-  onRespond,
-}: {
-  run: UserNotificationTestRunItem;
-  busy: boolean;
-  error: string | null;
-  onRespond: (run: UserNotificationTestRunItem, ackMode: TestNotificationAckMode) => Promise<void>;
-}) {
-  const voice = useVoice();
-
-  const handleAccept = async () => {
-    await onRespond(run, 'accepted');
-    void voice.startGuidedTour();
-  };
-
-  return (
-    <div
-      data-testid="guided-tour-invite-modal"
-      className="fixed inset-0 z-[86] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="guided-tour-invite-title"
-    >
-      <div className="w-full max-w-sm overflow-hidden rounded-3xl border-4 border-amber-400 bg-white text-center shadow-2xl">
-        <div className="bg-gradient-to-br from-indigo-600 to-cyan-600 px-5 py-5 text-white">
-          <Sparkles className="mx-auto h-11 w-11 animate-pulse" />
-          <span className="mt-2 inline-block rounded-full bg-white/20 px-3 py-0.5 text-[11px] font-black uppercase tracking-wider">
-            Rachel — Voice Assistant
-          </span>
-          <h2 id="guided-tour-invite-title" className="mt-2 text-2xl font-black tracking-tight">
-            Guided Voice Tour
-          </h2>
-        </div>
-        <div className="space-y-2.5 px-6 py-5 text-slate-800">
-          <p className="text-sm font-bold leading-relaxed text-slate-900">
-            Rachel is ready to give you a guided voice tour of how your app, notifications, arrivals, and assistant
-            work. Ready to start?
-          </p>
-          {error && (
-            <p
-              role="alert"
-              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
-            >
-              {error}
-            </p>
-          )}
-        </div>
-        <div className="grid grid-cols-2 gap-3 px-5 pb-5">
-          <button
-            type="button"
-            data-testid="guided-tour-invite-decline"
-            disabled={busy}
-            onClick={() => void onRespond(run, 'declined')}
-            className="rounded-2xl border-2 border-slate-300 bg-white px-4 py-3.5 text-sm font-black text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-          >
-            {busy ? 'Saving...' : 'Not Now'}
-          </button>
-          <button
-            type="button"
-            data-testid="guided-tour-invite-accept"
-            disabled={busy}
-            onClick={() => void handleAccept()}
-            className="rounded-2xl bg-indigo-600 px-4 py-3.5 text-sm font-black text-white shadow-md hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
-          >
-            {busy ? 'Starting...' : 'Yes, Start Voice Tour'}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

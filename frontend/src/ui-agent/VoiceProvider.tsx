@@ -9,13 +9,7 @@ import {
 } from 'react';
 import { useAgent } from './AgentProvider';
 import { recordRachelDiagEvent } from './diagnostics';
-import {
-  DEMO_QUESTION_ANSWER_TEXT,
-  GUIDED_TOUR_CHAPTERS,
-  GUIDED_TOUR_TTS_INSTRUCTIONS,
-  isGuidedTourRequest,
-  type TourDemoStage,
-} from './guidedTour';
+import { type TourDemoStage } from './guidedTour';
 import { startOpenAILive, type OpenAILiveConnection } from './openaiLive';
 import { createScreenWakeLockController, type ScreenWakeLockController } from './wakeLock';
 import { startWakeListener, wakeSupported } from './wakeWord';
@@ -54,7 +48,7 @@ export interface GuidedTourState {
 const INITIAL_TOUR_STATE: GuidedTourState = {
   active: false,
   chapterIndex: 0,
-  totalChapters: GUIDED_TOUR_CHAPTERS.length,
+  totalChapters: 0,
   title: '',
   subtitle: '',
   paused: false,
@@ -185,37 +179,6 @@ function usePersisted<T>(key: string, init: T): [T, (next: T) => void] {
   return [val, set];
 }
 
-type TtsPlayOutcome = 'completed' | 'skipped' | 'aborted';
-
-function playDemoChime(): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.075, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
-    gain.connect(ctx.destination);
-
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, now);
-    osc.frequency.setValueAtTime(1174.66, now + 0.13);
-    osc.connect(gain);
-    osc.start(now);
-    osc.stop(now + 0.38);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 500);
-  } catch {
-    // Ignore Web Audio errors in restricted environments
-  }
-}
-
 export function VoiceProvider({
   children,
   apiBase = '/api/ui-agent',
@@ -223,12 +186,12 @@ export function VoiceProvider({
   children: ReactNode;
   apiBase?: string;
 }) {
-  const { send, busy, role, performTourStep, clearPointer } = useAgent();
+  const { send, busy, role } = useAgent();
   const [available, setAvailable] = useState(false);
-  const [tourState, setTourState] = useState<GuidedTourState>(INITIAL_TOUR_STATE);
-  const [tourDemoStage, setTourDemoStage] = useState<TourDemoStage>('none');
-  const [demoTypedAnswer, setDemoTypedAnswer] = useState('');
-  const tourActive = tourState.active;
+  const tourState: GuidedTourState = INITIAL_TOUR_STATE;
+  const tourDemoStage: TourDemoStage = 'none';
+  const demoTypedAnswer = '';
+  const tourActive = false;
   const [voice, setVoice] = usePersisted<string>('ui_agent_voice', 'marin');
   const [wakeEnabled, setWakeEnabledPersisted] = usePersisted<boolean>('ui_agent_wake_enabled', true);
   const [wakePhrase, setWakePhrase] = usePersisted<string>('ui_agent_wake_phrase', 'Rachel');
@@ -286,21 +249,12 @@ export function VoiceProvider({
 
   const conn = useRef<OpenAILiveConnection | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
-  const tourAbortRef = useRef<AbortController | null>(null);
-  const tourNextResolverRef = useRef<(() => void) | null>(null);
-  const tourPausedRef = useRef(false);
-  const tourSkipChapterRef = useRef(false);
-  const tourAudioRef = useRef<HTMLAudioElement | null>(null);
   const greetingAudioRef = useRef<HTMLAudioElement | null>(null);
   const greetingCacheRef = useRef<Map<string, string>>(new Map());
   const greetingInFlightRef = useRef<Map<string, Promise<string>>>(new Map());
 
   const sendRef = useRef(send);
   sendRef.current = send;
-  const performTourStepRef = useRef(performTourStep);
-  performTourStepRef.current = performTourStep;
-  const clearPointerRef = useRef(clearPointer);
-  clearPointerRef.current = clearPointer;
 
   const ensureAudioElement = useCallback((ref: { current: HTMLAudioElement | null }): HTMLAudioElement => {
     if (!ref.current) {
@@ -435,155 +389,10 @@ export function VoiceProvider({
     }
   }, []);
 
-  const playTtsUrl = useCallback(
-    (url: string, signal: AbortSignal): Promise<TtsPlayOutcome> => {
-      if (signal.aborted) {
-        return Promise.resolve('aborted');
-      }
-      const audio = ensureAudioElement(tourAudioRef);
-      return new Promise<TtsPlayOutcome>((resolve, reject) => {
-        let settled = false;
-
-        const cleanupListeners = () => {
-          audio.onended = null;
-          audio.onerror = null;
-          signal.removeEventListener('abort', onAbort);
-          if (tourNextResolverRef.current === onNext) {
-            tourNextResolverRef.current = null;
-          }
-        };
-
-        const finish = (outcome: TtsPlayOutcome) => {
-          if (settled) return;
-          settled = true;
-          cleanupListeners();
-          resolve(outcome);
-        };
-
-        const fail = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          cleanupListeners();
-          reject(err);
-        };
-
-        const onAbort = () => {
-          try {
-            audio.pause();
-            audio.currentTime = 0;
-          } catch {
-            // ignore
-          }
-          finish('aborted');
-        };
-
-        const onNext = () => {
-          try {
-            audio.pause();
-            audio.currentTime = 0;
-          } catch {
-            // ignore
-          }
-          finish('skipped');
-        };
-
-        tourNextResolverRef.current = onNext;
-        signal.addEventListener('abort', onAbort, { once: true });
-
-        audio.onended = () => {
-          recordRachelDiagEvent('audio_play_ended', 'tour');
-          finish('completed');
-        };
-        audio.onerror = () => {
-          const mediaErr = audio.error;
-          const detail = `MediaError(code=${mediaErr?.code ?? 'unknown'}): ${mediaErr?.message || 'Audio playback failed during Guided Tour.'}`;
-          recordRachelDiagEvent('audio_play_error', `tour: ${detail}`);
-          fail(new Error(detail));
-        };
-
-        audio.src = url;
-        audio.currentTime = 0;
-        recordRachelDiagEvent('audio_play_start', 'tour');
-        const playPromise = audio.play();
-        if (playPromise) {
-          playPromise.catch((err: unknown) => {
-            if (settled) return;
-            const formatted =
-              err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? 'Playback blocked');
-            recordRachelDiagEvent('audio_play_error', `tour: ${formatted}`);
-            fail(
-              err instanceof Error
-                ? new Error(`Audio playback blocked: ${formatted}`)
-                : new Error('Audio playback was blocked by the browser.'),
-            );
-          });
-        }
-      });
-    },
-    [ensureAudioElement],
-  );
-
-  const pauseGuidedTour = useCallback(() => {
-    tourPausedRef.current = true;
-    const audio = tourAudioRef.current;
-    if (audio && !audio.paused) {
-      try {
-        audio.pause();
-      } catch {
-        // ignore
-      }
-    }
-    setTourState((prev) => (prev.active ? { ...prev, paused: true } : prev));
-  }, []);
-
-  const resumeGuidedTour = useCallback(() => {
-    tourPausedRef.current = false;
-    const audio = tourAudioRef.current;
-    if (audio && audio.paused && audio.src) {
-      void audio.play().catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Unable to resume tour audio.');
-      });
-    }
-    setTourState((prev) => (prev.active ? { ...prev, paused: false } : prev));
-  }, []);
-
-  const nextGuidedTourChapter = useCallback(() => {
-    tourPausedRef.current = false;
-    tourSkipChapterRef.current = true;
-    setTourState((prev) => (prev.active ? { ...prev, paused: false } : prev));
-    if (tourNextResolverRef.current) {
-      const fn = tourNextResolverRef.current;
-      tourNextResolverRef.current = null;
-      fn();
-    }
-  }, []);
-
-  const stopGuidedTour = useCallback(() => {
-    tourPausedRef.current = false;
-    tourSkipChapterRef.current = false;
-    if (tourAbortRef.current) {
-      recordRachelDiagEvent('tour_abort', 'user_stop');
-      tourAbortRef.current.abort();
-      tourAbortRef.current = null;
-    }
-    tourNextResolverRef.current = null;
-    if (tourAudioRef.current) {
-      try {
-        tourAudioRef.current.pause();
-        tourAudioRef.current.removeAttribute('src');
-        tourAudioRef.current.load();
-      } catch {
-        // ignore
-      }
-    }
-    setTourState(INITIAL_TOUR_STATE);
-    setTourDemoStage('none');
-    setDemoTypedAnswer('');
-    clearPointerRef.current();
-    if (!conn.current) {
-      setState('off');
-    }
-  }, []);
+  const pauseGuidedTour = useCallback(() => {}, []);
+  const resumeGuidedTour = useCallback(() => {}, []);
+  const nextGuidedTourChapter = useCallback(() => {}, []);
+  const stopGuidedTour = useCallback(() => {}, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -610,16 +419,6 @@ export function VoiceProvider({
       });
     return () => {
       cancelled = true;
-      tourAbortRef.current?.abort();
-      tourAbortRef.current = null;
-      tourNextResolverRef.current = null;
-      if (tourAudioRef.current) {
-        try {
-          tourAudioRef.current.pause();
-        } catch {
-          // ignore
-        }
-      }
       if (greetingAudioRef.current) {
         try {
           greetingAudioRef.current.pause();
@@ -769,8 +568,6 @@ export function VoiceProvider({
     getCurrentSessionId,
   ]);
 
-  const startGuidedTourRef = useRef<() => Promise<void>>(async () => {});
-
   const onDelegate = useCallback(
     async (text: string, reply: (content: string) => void) => {
       if (!text) {
@@ -778,11 +575,6 @@ export function VoiceProvider({
         return;
       }
       setCaption('');
-      if (isGuidedTourRequest(text)) {
-        reply('Starting the guided tour now.');
-        void startGuidedTourRef.current();
-        return;
-      }
       const said = await sendRef.current(text, { source: 'voice' });
       reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
     },
@@ -869,9 +661,7 @@ export function VoiceProvider({
             stopGreetingAudio();
             conn.current = null;
             setWebrtcIceState('closed');
-            if (!tourAbortRef.current) {
-              setState('off');
-            }
+            setState('off');
             setCaption('');
           },
         });
@@ -898,368 +688,13 @@ export function VoiceProvider({
 
   startVoiceRef.current = start;
 
-  const startGuidedTour = useCallback(async () => {
-    // Synchronously unlock audio element on user click gesture
-    const flatBeats = GUIDED_TOUR_CHAPTERS.flatMap((chapter, chapterIndex) =>
-      chapter.beats.map((beat) => ({ chapterIndex, chapter, beat })),
-    );
-    recordRachelDiagEvent(
-      'tour_start',
-      `${GUIDED_TOUR_CHAPTERS.length} chapters (${flatBeats.length} beats), voice=${voice}`,
-    );
-    if (tourAbortRef.current) {
-      tourAbortRef.current.abort();
-      tourAbortRef.current = null;
-      if (tourAudioRef.current) {
-        try {
-          tourAudioRef.current.pause();
-          tourAudioRef.current.removeAttribute('src');
-          tourAudioRef.current.load();
-        } catch {
-          // ignore
-        }
-      }
-    }
-    unlockAudioElement(tourAudioRef);
-    stopGreetingAudio();
-
-    // Stop live voice cleanly first so the mic never talks over or interrupts the tour
-    if (conn.current) {
-      const activeConn = conn.current;
-      conn.current = null;
-      activeConn.stop();
-    }
-
-    const ac = new AbortController();
-    tourAbortRef.current = ac;
-    tourPausedRef.current = false;
-    tourSkipChapterRef.current = false;
-
-    setError('');
-    setNotice('');
-    setTourDemoStage('none');
-    setDemoTypedAnswer('');
-    touch();
-
-    const waitBreathingPause = (ms: number): Promise<'completed' | 'skipped' | 'aborted'> =>
-      new Promise((resolve) => {
-        if (ac.signal.aborted) {
-          resolve('aborted');
-          return;
-        }
-        let remaining = Math.max(0, ms);
-        let settled = false;
-        let tickTimer: number | null = null;
-
-        const finish = (result: 'completed' | 'skipped' | 'aborted') => {
-          if (settled) return;
-          settled = true;
-          if (tickTimer !== null) {
-            window.clearInterval(tickTimer);
-            tickTimer = null;
-          }
-          ac.signal.removeEventListener('abort', onAbort);
-          if (tourNextResolverRef.current === onSkip) {
-            tourNextResolverRef.current = null;
-          }
-          resolve(result);
-        };
-
-        const onAbort = () => finish('aborted');
-        const onSkip = () => finish('skipped');
-
-        tourNextResolverRef.current = onSkip;
-        ac.signal.addEventListener('abort', onAbort, { once: true });
-
-        tickTimer = window.setInterval(() => {
-          if (ac.signal.aborted) {
-            finish('aborted');
-            return;
-          }
-          if (tourPausedRef.current) {
-            return;
-          }
-          remaining -= 100;
-          if (remaining <= 0) {
-            finish('completed');
-          }
-        }, 100);
-      });
-
-    let typingTimer: number | null = null;
-    const stopTypingAnimation = () => {
-      if (typingTimer !== null) {
-        window.clearInterval(typingTimer);
-        typingTimer = null;
-      }
-    };
-
-    const startDemoQuestionTyping = () => {
-      stopTypingAnimation();
-      setDemoTypedAnswer('');
-      let charIdx = 0;
-      typingTimer = window.setInterval(() => {
-        if (ac.signal.aborted) {
-          stopTypingAnimation();
-          return;
-        }
-        if (tourPausedRef.current) {
-          return;
-        }
-        charIdx += 1;
-        setDemoTypedAnswer(DEMO_QUESTION_ANSWER_TEXT.slice(0, charIdx));
-        if (charIdx >= DEMO_QUESTION_ANSWER_TEXT.length) {
-          stopTypingAnimation();
-        }
-      }, 52);
-    };
-
-    let completedNaturally = false;
-    let prefetchedIndex = -1;
-    let prefetchedPromise: Promise<string> | null = null;
-
-    const discardPrefetch = () => {
-      if (prefetchedPromise) {
-        const stale = prefetchedPromise;
-        prefetchedPromise = null;
-        prefetchedIndex = -1;
-        void stale
-          .then((unusedUrl) => {
-            URL.revokeObjectURL(unusedUrl);
-          })
-          .catch(() => {
-            // ignore
-          });
-      }
-    };
-
-    try {
-      let idx = 0;
-      while (idx < flatBeats.length) {
-        if (ac.signal.aborted) break;
-        const { chapterIndex, chapter, beat } = flatBeats[idx];
-        touch();
-
-        setTourState({
-          active: true,
-          chapterIndex,
-          totalChapters: GUIDED_TOUR_CHAPTERS.length,
-          title: chapter.title,
-          subtitle: beat.spokenText,
-          paused: false,
-          loading: true,
-        });
-
-        if (beat.demoStage !== undefined) {
-          if (beat.demoStage === 'question_saved') {
-            stopTypingAnimation();
-            setDemoTypedAnswer(DEMO_QUESTION_ANSWER_TEXT);
-            // Pulse GhostCursor on the demo Save & Reply button before flipping to Saved & Sent (DEMO)
-            await performTourStepRef.current({
-              pointSelectors: ['[data-testid="tour-demo-question-save-btn"]'],
-              pointerLabel: '7/8 · Save & Reply',
-            });
-            if (!ac.signal.aborted) {
-              await new Promise((r) => window.setTimeout(r, 320));
-            }
-            if (!ac.signal.aborted) {
-              setTourDemoStage('question_saved');
-            }
-          } else {
-            setTourDemoStage(beat.demoStage);
-            if (beat.demoStage === 'question_appear') {
-              stopTypingAnimation();
-              setDemoTypedAnswer('');
-            } else if (beat.demoStage !== 'question_typing') {
-              stopTypingAnimation();
-              setDemoTypedAnswer('');
-            }
-          }
-        }
-
-        const audioPromise =
-          prefetchedPromise && prefetchedIndex === idx
-            ? prefetchedPromise
-            : fetchTtsAudioBlob(
-                beat.spokenText,
-                voice,
-                ac.signal,
-                GUIDED_TOUR_TTS_INSTRUCTIONS,
-              );
-        if (prefetchedIndex === idx) {
-          prefetchedPromise = null;
-          prefetchedIndex = -1;
-        } else {
-          discardPrefetch();
-        }
-
-        let audioUrl: string | null = null;
-        let beatOutcome: TtsPlayOutcome = 'completed';
-        try {
-          recordRachelDiagEvent(
-            'tour_chapter_nav',
-            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id}`,
-          );
-          const [resolvedUrl] = await Promise.all([
-            audioPromise,
-            performTourStepRef.current({
-              path: beat.path,
-              clickSelectors: beat.clickSelectors,
-              pointSelectors: beat.pointSelectors,
-              pointerLabel: beat.pointerLabel ?? chapter.pointerLabel,
-            }),
-          ]);
-          audioUrl = resolvedUrl;
-
-          if (ac.signal.aborted) {
-            break;
-          }
-
-          // Pre-fetch Beat idx + 1 audio in the background while Beat idx plays
-          if (idx + 1 < flatBeats.length) {
-            const nextBeat = flatBeats[idx + 1].beat;
-            prefetchedIndex = idx + 1;
-            prefetchedPromise = fetchTtsAudioBlob(
-              nextBeat.spokenText,
-              voice,
-              ac.signal,
-              GUIDED_TOUR_TTS_INSTRUCTIONS,
-            );
-            prefetchedPromise.catch(() => {
-              // Handled when awaited or ignored if aborted
-            });
-          }
-
-          setTourState((prev) => (prev.active ? { ...prev, loading: false, paused: false } : prev));
-          setState('speaking');
-          touch();
-
-          if (beat.playChime) {
-            playDemoChime();
-          }
-          if (beat.demoStage === 'question_typing') {
-            startDemoQuestionTyping();
-          }
-
-          recordRachelDiagEvent(
-            'tour_chapter_play',
-            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id}`,
-          );
-          beatOutcome = await playTtsUrl(audioUrl, ac.signal);
-          touch();
-          recordRachelDiagEvent(
-            'tour_chapter_done',
-            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id} outcome=${beatOutcome}`,
-          );
-
-          if (beatOutcome === 'aborted') {
-            break;
-          }
-        } finally {
-          if (audioUrl) {
-            URL.revokeObjectURL(audioUrl);
-          }
-        }
-
-        if (tourSkipChapterRef.current || beatOutcome === 'skipped') {
-          tourSkipChapterRef.current = false;
-          stopTypingAnimation();
-          const currentChapterIdx = chapterIndex;
-          let nextIdx = idx + 1;
-          while (nextIdx < flatBeats.length && flatBeats[nextIdx].chapterIndex === currentChapterIdx) {
-            nextIdx += 1;
-          }
-          if (nextIdx >= flatBeats.length) {
-            break;
-          }
-          idx = nextIdx;
-          continue;
-        }
-
-        if (idx === flatBeats.length - 1 && !ac.signal.aborted) {
-          completedNaturally = true;
-          break;
-        }
-
-        const pauseMs = beat.pauseAfterMs ?? 1400;
-        if (pauseMs > 0 && !ac.signal.aborted) {
-          const pauseOutcome = await waitBreathingPause(pauseMs);
-          if (pauseOutcome === 'aborted') {
-            break;
-          }
-          if (pauseOutcome === 'skipped' || tourSkipChapterRef.current) {
-            tourSkipChapterRef.current = false;
-            stopTypingAnimation();
-            const currentChapterIdx = chapterIndex;
-            let nextIdx = idx + 1;
-            while (nextIdx < flatBeats.length && flatBeats[nextIdx].chapterIndex === currentChapterIdx) {
-              nextIdx += 1;
-            }
-            if (nextIdx >= flatBeats.length) {
-              break;
-            }
-            idx = nextIdx;
-            continue;
-          }
-        }
-
-        idx += 1;
-      }
-    } catch (err) {
-      if (!ac.signal.aborted) {
-        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-        recordRachelDiagEvent('tour_error', msg);
-        setError(err instanceof Error ? err.message : 'Guided Tour audio failed.');
-      }
-    } finally {
-      stopTypingAnimation();
-      discardPrefetch();
-      if (tourAbortRef.current === ac) {
-        tourAbortRef.current = null;
-        tourNextResolverRef.current = null;
-        tourPausedRef.current = false;
-        tourSkipChapterRef.current = false;
-        if (tourAudioRef.current) {
-          try {
-            tourAudioRef.current.pause();
-            tourAudioRef.current.removeAttribute('src');
-            tourAudioRef.current.load();
-          } catch {
-            // ignore
-          }
-        }
-        setTourState(INITIAL_TOUR_STATE);
-        setTourDemoStage('none');
-        setDemoTypedAnswer('');
-        clearPointerRef.current();
-        if (!conn.current) {
-          setState('off');
-        }
-      }
-    }
-
-    if (completedNaturally && available) {
-      void start({ greet: false });
-    }
-  }, [
-    available,
-    voice,
-    touch,
-    unlockAudioElement,
-    stopGreetingAudio,
-    fetchTtsAudioBlob,
-    playTtsUrl,
-    start,
-  ]);
-
-  startGuidedTourRef.current = startGuidedTour;
+  const startGuidedTour = useCallback(async () => {}, []);
 
   const stop = useCallback(() => {
     recordRachelDiagEvent('voice_stop');
-    stopGuidedTour();
     stopGreetingAudio();
     conn.current?.stop();
-  }, [stopGuidedTour, stopGreetingAudio]);
+  }, [stopGreetingAudio]);
 
   const toggle = useCallback(() => {
     if (conn.current) {
@@ -1308,7 +743,7 @@ export function VoiceProvider({
     if (busy || tourActive) touch();
   }, [busy, tourActive, touch]);
 
-  const keepScreenAwake = state !== 'off' || (tourState.active && !tourState.paused);
+  const keepScreenAwake = state !== 'off';
 
   useEffect(() => {
     if (!wakeLockRef.current) {

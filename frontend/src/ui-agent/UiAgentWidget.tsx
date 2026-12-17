@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useAgent, type AgentSpeed } from './AgentProvider';
 import { isDiagnosticModeRequest } from './diagnostics';
-import { isGuidedTourRequest } from './guidedTour';
 import { OPENAI_LIVE_VOICES, SLEEP_OPTIONS, useVoice } from './VoiceProvider';
 
 const STATUS_COLOR: Record<string, string> = {
@@ -27,7 +26,6 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 const USER_SUGGESTIONS = [
-  'Give me a full guided tour of my app',
   'Show me how Arrivals & quick replies work',
   'Open the Assistant and explain the Questions tab',
   'Explain how notifications and quiet hours work',
@@ -241,12 +239,6 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (isGuidedTourRequest(trimmed)) {
-      void v.startGuidedTour();
-      setOpen(false);
-      setText('');
-      return;
-    }
     if (isDiagnosticModeRequest(trimmed)) {
       v.openDiagnostics(true);
       setText('');
@@ -387,12 +379,6 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                           key={s}
                           data-testid={`agent-suggestion-${i}`}
                           onClick={() => {
-                            if (isGuidedTourRequest(s)) {
-                              void v.startGuidedTour();
-                              setOpen(false);
-                              setText('');
-                              return;
-                            }
                             void send(s);
                           }}
                           disabled={busy}
