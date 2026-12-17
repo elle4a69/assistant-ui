@@ -773,8 +773,6 @@ def respond_to_information_request(
     thread = db.query(Thread).filter(Thread.id == thread_id).first()
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
-    if thread.state != "needs-review":
-        raise HTTPException(status_code=409, detail="This conversation no longer needs information.")
 
     request_event = find_pending_information_request(db, thread_id, payload.requestEventId)
     if not request_event:
@@ -830,6 +828,10 @@ def respond_to_information_request(
         current_thread = db.query(Thread).filter(Thread.id == thread_id).first()
         if not current_thread:
             return "The conversation no longer exists"
+        if is_contact_blocked(db, current_thread.sms_account_key, current_thread.customer_phone):
+            return "The contact is blocked"
+        if current_thread.state != "needs-review":
+            return f"The conversation already moved on (state={current_thread.state})"
         if not is_latest_customer_turn(
             db,
             current_thread.id,
@@ -840,8 +842,6 @@ def respond_to_information_request(
             return "The customer message was superseded before the answer was ready"
         if callable(arrival_state_fn) and arrival_state_fn(db, current_thread.id):
             return "The customer arrived before the answer was ready"
-        if is_contact_blocked(db, current_thread.sms_account_key, current_thread.customer_phone):
-            return "The contact is blocked"
         return None
 
     def save_owner_knowledge() -> str:

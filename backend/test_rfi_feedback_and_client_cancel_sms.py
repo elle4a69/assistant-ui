@@ -540,3 +540,112 @@ def test_arrival_reschedule_mirrors_sms_into_thread_when_thread_id_is_null(
     resched_events = check_db.query(ThreadEvent).filter(ThreadEvent.thread_id == thread_id, ThreadEvent.type == "booking-rescheduled").all()
     assert len(resched_events) == 1
     check_db.close()
+
+
+@pytest.mark.parametrize("thread_state", ["auto-reply", "resolved"])
+def test_respond_to_rfi_when_thread_moved_out_of_needs_review_saves_knowledge_and_skips_sms(
+    isolated_env, monkeypatch, thread_state
+):
+    TestingSession, tmp_path = isolated_env
+    db = TestingSession()
+    now = datetime.utcnow()
+
+    thread = Thread(
+        id=f"thread-rfi-stale-{thread_state}",
+        customer_phone="+61488111222",
+        sms_account_key="primary",
+        state=thread_state,
+        priority="medium",
+        sla_due_at=now + timedelta(hours=1),
+        unread_count=0,
+        created_at=now,
+        updated_at=now,
+    )
+    cust_msg = Message(
+        id=f"cust-rfi-stale-{thread_state}",
+        thread_id=thread.id,
+        role="customer",
+        text="Do you have street parking nearby?",
+        provider_message_id=f"prov-stale-{thread_state}",
+        at=now,
+    )
+    req_event = ThreadEvent(
+        id=f"req-rfi-stale-{thread_state}",
+        thread_id=thread.id,
+        type="information-request",
+        meta=json.dumps({
+            "reason": "Client asked about street parking.",
+            "status": "pending",
+            "customer_message_id": cust_msg.id,
+        }),
+        at=now,
+    )
+    thread_id = thread.id
+    req_event_id = req_event.id
+    db.add_all([thread, cust_msg, req_event])
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(main, "classify_knowledge_entries", lambda entries: {
+        entries[0]["id"]: {
+            "scope": "primary",
+            "category": "location_access",
+            "retrieval_enabled": True,
+            "classification_status": "classified",
+            "classification_version": 1,
+        },
+    })
+    sent_sms = []
+    monkeypatch.setattr(
+        main.mobilemessage_service,
+        "send_sms",
+        lambda phone, text, idempotency_key, account_key="primary": sent_sms.append((phone, text, account_key)) or {},
+    )
+    monkeypatch.setattr(main.mobilemessage_service, "delivery_error", lambda _r: None)
+
+    admin_client = TestClient(main.app)
+    _login_admin(admin_client)
+    user_client = _login_user(admin_client)
+
+    # Pending RFI is visible before answering
+    before_list = user_client.get("/api/appointment-assistant/information-requests")
+    assert before_list.status_code == 200
+    assert [item["requestEventId"] for item in before_list.json()["items"]] == [req_event_id]
+
+    resp = user_client.post(
+        f"/api/appointment-assistant/information-requests/{req_event_id}/respond",
+        json={"answer": "Yes, free 2-hour street parking right out front."},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "saved_only"
+    assert body["knowledgeSaved"] is True
+    assert body["replySent"] is False
+    assert body["message"] == "Saved to learned knowledge for next time (skipped sending SMS because the conversation already moved on)."
+
+    # Zero SMS sent
+    assert sent_sms == []
+
+    # Saved to learned_information.jsonl
+    learned_path = tmp_path / main.LEARNED_INFORMATION_FILENAME
+    assert learned_path.exists()
+    entries = [json.loads(line) for line in learned_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(
+        e.get("id") == req_event_id
+        and "free 2-hour street parking" in ((e.get("owner_guidance") or e.get("text") or "").lower())
+        for e in entries
+    )
+
+    # Disappeared from pending list and marked resolved with saved_only_stale
+    after_list = user_client.get("/api/appointment-assistant/information-requests")
+    assert after_list.status_code == 200
+    assert after_list.json()["items"] == []
+
+    check_db = TestingSession()
+    updated_event = check_db.query(ThreadEvent).filter(ThreadEvent.id == req_event_id).one()
+    updated_meta = json.loads(updated_event.meta or "{}")
+    assert updated_meta["status"] == "resolved"
+    assert updated_meta["resolution"] == "saved_only_stale"
+    updated_thread = check_db.query(Thread).filter(Thread.id == thread_id).one()
+    assert updated_thread.state == thread_state
+    check_db.close()

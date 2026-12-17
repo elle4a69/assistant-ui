@@ -165,6 +165,12 @@ _ETA_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RELATIVE_LATENESS_RE = re.compile(r"\b(late|behind|delayed)\b", re.IGNORECASE)
+_TRAVEL_ETA_RE = re.compile(
+    r"\b(away|in\s+\d+\s*(?:m|min|mins|minute|minutes)|from\s+now)\b",
+    re.IGNORECASE,
+)
+
 TORI_FIRST_PERSON_SMS_PERSONA = (
     "You are Tori, a sole operator texting your client directly. "
     "ALWAYS write in the first person as Tori ('I', 'me', 'my', 'you'). "
@@ -2590,8 +2596,13 @@ def handle_client_workflow_reply(
         "- ALWAYS read the full Recent SMS thread to resolve relative dates, days, and AM/PM references.\n"
         "- For example, if an earlier message says 'tomorrow around 9' and the latest reply says '9pm', "
         "set requested_start_iso to TOMORROW's date at 21:00 Australia/Hobart, NEVER today.\n"
-        "- If the client says e.g. '15 mins away' or 'running 15 min late', set intent='running_late' "
-        "and eta_minutes_from_now=15.\n"
+        "- RELATIVE LATENESS vs. TRAVEL ETA RULE:\n"
+        "  * When the client says they are 'running X minutes late' or 'X minutes behind' (relative to their scheduled appointment time), "
+        "set intent='running_late' and calculate requested_start_iso from `Current booked slot` start + X minutes "
+        "(for example, a 2:30 PM booking + 'running 20 mins late' = 14:50 Australia/Hobart, NEVER `Current Australia/Hobart time` + 20 minutes!). "
+        "Leave eta_minutes_from_now as null (or the minutes from `Current Australia/Hobart time` until that arrival time, NOT X).\n"
+        "  * ONLY calculate requested_start_iso from `Current Australia/Hobart time` + X minutes (and set eta_minutes_from_now=X) "
+        "when the client says they are 'X minutes away' or 'be there in X minutes'.\n"
         "- If they confirm they are on time / leaving now for their scheduled time, set intent='on_time'.\n"
         "- If ripple_phase == 'pushback_pending' and they agree to the pushed-back time, set intent='accept_pushback'.\n"
         "- If ripple_phase == 'pushback_pending' and they decline or cannot push back, set intent='decline_pushback'."
@@ -2674,19 +2685,60 @@ def handle_client_workflow_reply(
     # Parse ETA / requested start time
     eta_mins_raw = parsed.get("eta_minutes_from_now")
     req_iso = parsed.get("requested_start_iso")
+    booking_start_hobart = booking.start_time.replace(tzinfo=TZ_HOBART)
+    mentions_relative_lateness = (
+        bool(_RELATIVE_LATENESS_RE.search(body or ""))
+        and not bool(_TRAVEL_ETA_RE.search(body or ""))
+    )
+    eta_mins: Optional[int] = None
+    if eta_mins_raw is not None:
+        try:
+            eta_mins = max(1, int(eta_mins_raw))
+        except (TypeError, ValueError):
+            eta_mins = None
+
     revised_start_aware: Optional[datetime] = None
     if req_iso:
         try:
             revised_start_aware = parse_business_datetime(str(req_iso))
         except Exception:
             revised_start_aware = None
-    if revised_start_aware is None and eta_mins_raw is not None:
-        try:
-            eta_mins = max(1, int(eta_mins_raw))
-            revised_start_aware = (now_hobart_aware + timedelta(minutes=eta_mins)).replace(second=0, microsecond=0)
-            ctx["eta_minutes"] = eta_mins
-        except (TypeError, ValueError):
-            revised_start_aware = None
+
+    # Deterministic guard: if client texted BEFORE their scheduled start time saying they are
+    # running late, and the classifier erroneously computed an ETA before booking.start_time
+    # (e.g. now + 20m = 2:22 PM instead of 2:30 PM + 20m = 2:50 PM), re-anchor to booking_start_hobart.
+    if (
+        intent == "running_late"
+        and booking_start_hobart > now_hobart_aware
+        and revised_start_aware is not None
+        and revised_start_aware < booking_start_hobart
+    ):
+        late_offset_mins: Optional[int] = eta_mins
+        if late_offset_mins is None and revised_start_aware > now_hobart_aware:
+            late_offset_mins = max(
+                1,
+                int(round((revised_start_aware - now_hobart_aware).total_seconds() / 60.0)),
+            )
+        if late_offset_mins is not None:
+            revised_start_aware = (
+                booking_start_hobart + timedelta(minutes=late_offset_mins)
+            ).replace(second=0, microsecond=0)
+            ctx["eta_minutes"] = late_offset_mins
+            # Discard pre-generated reply_to_client because it may quote the stale pre-booking time.
+            reply_to_client = ""
+
+    if revised_start_aware is None and eta_mins is not None:
+        anchor_base = (
+            booking_start_hobart
+            if (
+                intent == "running_late"
+                and mentions_relative_lateness
+                and (booking_start_hobart + timedelta(minutes=eta_mins)) > now_hobart_aware
+            )
+            else now_hobart_aware
+        )
+        revised_start_aware = (anchor_base + timedelta(minutes=eta_mins)).replace(second=0, microsecond=0)
+        ctx["eta_minutes"] = eta_mins
     if revised_start_aware is None and intent == "accept_alternative" and case.proposed_start_time is not None:
         revised_start_aware = case.proposed_start_time.replace(tzinfo=TZ_HOBART)
 

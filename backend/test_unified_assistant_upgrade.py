@@ -1126,3 +1126,130 @@ def test_cancel_booking_uses_delete_booking_event_tolerates_404_closes_arrival_s
     assert stub_sms.sent[0]["phone"] == "+61466111222"
     assert "cancel" in stub_sms.sent[0]["text"].lower() or "something's come up" in stub_sms.sent[0]["text"].lower()
     db.close()
+
+
+# ---------------------------------------------------------------------------
+# 13. Relative lateness ("Running 20 mins late myself") before booking start
+# ---------------------------------------------------------------------------
+def test_relative_lateness_before_booking_start_anchors_to_booking_time_not_now(upg_env, monkeypatch):
+    """Client B booked for 2:30 PM replying 'Running 20 mins late myself' at 2:02 PM
+    MUST resolve to 2:50 PM (booking.start + 20m), never 2:22 PM (now + 20m), even if
+    the classifier returns eta_minutes_from_now=20 without requested_start_iso OR
+    erroneously computes requested_start_iso = now + 20m (14:22)."""
+    TestingSession, _, stub_sms, _ = upg_env
+    now_hobart = datetime(2026, 12, 10, 14, 2, 0, tzinfo=TZ_HOBART)
+    now_utc = now_hobart.astimezone(timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    scenarios = [
+        (
+            "eta_only",
+            {
+                "intent": "running_late",
+                "eta_minutes_from_now": 20,
+                "requested_start_iso": None,
+                "summary_for_staff": "Sam running 20 mins late.",
+                "reply_to_client": "Too easy, moved you to 2:50.",
+            },
+            False,
+        ),
+        (
+            "bad_iso_with_eta",
+            {
+                "intent": "running_late",
+                "eta_minutes_from_now": 20,
+                "requested_start_iso": "2026-12-10T14:22:00+11:00",
+                "summary_for_staff": "Sam running 20 mins late.",
+                "reply_to_client": "Too easy, moved you to 2:22.",
+            },
+            True,
+        ),
+        (
+            "bad_iso_no_eta",
+            {
+                "intent": "running_late",
+                "eta_minutes_from_now": None,
+                "requested_start_iso": "2026-12-10T14:22:00+11:00",
+                "summary_for_staff": "Sam running 20 mins late.",
+                "reply_to_client": "Too easy, moved you to 2:22.",
+            },
+            True,
+        ),
+    ]
+
+    for idx, (tag, classifier_payload, expects_regen_sms) in enumerate(scenarios):
+        stub_sms.sent.clear()
+        db = TestingSession()
+        # Client A moved to 14:25-14:55 (overlaps Client B 14:30-15:00 by 25m -> targetPushback = 10m -> 14:40)
+        bk_a, _ = _seed_booking(
+            db,
+            booking_id=f"bk-rel-a-{idx}",
+            start_hobart=datetime(2026, 12, 10, 14, 25, 0),
+            duration_minutes=30,
+            phone=f"+6141100{idx}111",
+            summary="Alex - 30min",
+        )
+        bk_b, thr_b = _seed_booking(
+            db,
+            booking_id=f"bk-rel-b-{idx}",
+            start_hobart=datetime(2026, 12, 10, 14, 30, 0),
+            duration_minutes=30,
+            phone=f"+6142200{idx}222",
+            summary="Sam - 30min",
+        )
+        case_b = AppointmentWorkflowCase(
+            id=f"case-rel-b-{idx}",
+            booking_id=bk_b.id,
+            thread_id=thr_b.id,
+            sms_account_key="primary",
+            state="awaiting_client_reply",
+            monitored_start_time=bk_b.start_time,
+            followup_count=1,
+            context_json=json.dumps({
+                "ripple": {
+                    "phase": "eta_check",
+                    "sourceBookingId": bk_a.id,
+                    "origStartIso": "2026-12-10T14:30:00+11:00",
+                    "origOverlapMinutes": 25,
+                    "targetPushbackMinutes": 10,
+                    "depth": 1,
+                }
+            }),
+        )
+        db.add(case_b)
+        db.commit()
+
+        captured_prompts = []
+        call_num = {"n": 0}
+
+        def _ai_handler(kw, _payload=classifier_payload):
+            call_num["n"] += 1
+            captured_prompts.append(kw["input"][0]["content"])
+            if call_num["n"] == 1:
+                return json.dumps(_payload)
+            return "Too easy, I've moved you to 2:50 PM!"
+
+        monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_handler))
+
+        res = handle_client_workflow_reply(
+            db,
+            thread_id=thr_b.id,
+            body="Running 20 mins late myself",
+            received_at_utc=now_utc,
+        )
+
+        # Classifier prompt explicitly distinguishes relative lateness from travel ETA
+        assert "running X minutes late" in captured_prompts[0]
+        assert "14:50" in captured_prompts[0]
+        assert "X minutes away" in captured_prompts[0]
+
+        assert res["outcome"] == "ripple_auto_moved_eta", f"{tag}: got {res}"
+        db.refresh(bk_b)
+        assert bk_b.start_time == datetime(2026, 12, 10, 14, 50, 0), f"{tag}: got {bk_b.start_time}"
+        assert bk_b.end_time == datetime(2026, 12, 10, 15, 20, 0), f"{tag}: got {bk_b.end_time}"
+        assert len(stub_sms.sent) == 1
+        assert "2:22" not in stub_sms.sent[0]["text"], f"{tag}: stale 2:22 leaked into SMS"
+        assert "2:50" in stub_sms.sent[0]["text"], f"{tag}: expected 2:50 in SMS, got {stub_sms.sent[0]['text']}"
+        if expects_regen_sms:
+            assert call_num["n"] == 2
+        db.close()
