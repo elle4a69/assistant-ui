@@ -2878,6 +2878,17 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/assistant-simulation/run",
+    "name": "run_admin_assistant_simulation",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "run_admin_assistant_simulation",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

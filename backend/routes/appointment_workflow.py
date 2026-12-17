@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import json
 from typing import Any, Dict, List, Optional
@@ -31,6 +32,7 @@ try:
         get_booking_audit_trail,
         handle_user_enquiry_message,
     )
+    from backend.services.assistant_simulation_service import run_assistant_simulation
     from backend.services.arrival_service import _parse_summary_parts
     from backend.services.user_service import redact_phone_numbers, sanitize_user_payload
 except ImportError:
@@ -55,6 +57,7 @@ except ImportError:
         get_booking_audit_trail,
         handle_user_enquiry_message,
     )
+    from services.assistant_simulation_service import run_assistant_simulation
     from services.arrival_service import _parse_summary_parts
     from services.user_service import redact_phone_numbers, sanitize_user_payload
 
@@ -300,6 +303,14 @@ def delete_forwarded_information_request(
     return {"ok": True, "requestEventId": request_event_id}
 
 
+@router.post("/api/admin/assistant-simulation/run")
+async def run_admin_assistant_simulation(request: Request):
+    """Admin-only: run the isolated 6-scenario live Assistant simulation."""
+    if _viewer_role(request) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return await asyncio.to_thread(run_assistant_simulation)
+
+
 __all__ = [
     "router",
     "list_appointment_assistant_messages",
@@ -310,4 +321,5 @@ __all__ = [
     "list_pending_information_requests_for_assistant",
     "respond_to_forwarded_information_request",
     "delete_forwarded_information_request",
+    "run_admin_assistant_simulation",
 ]

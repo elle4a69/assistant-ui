@@ -116,6 +116,8 @@ import {
   getAdminTestNotificationsStatus,
   UserNotificationTestRunItem,
   TestNotificationTriggerType,
+  AssistantSimulationResponse,
+  runAdminAssistantSimulation,
 } from './api';
 import {
   Key,
@@ -412,6 +414,10 @@ export default function SettingsView() {
   const [appointmentIgnoreBufferOnLateReschedule, setAppointmentIgnoreBufferOnLateReschedule] = useState(true);
   const [appointmentAutoRescheduleEnabled, setAppointmentAutoRescheduleEnabled] = useState(true);
   const [appointmentEscalateOnConflict, setAppointmentEscalateOnConflict] = useState(true);
+  const [runningAssistantSimulation, setRunningAssistantSimulation] = useState(false);
+  const [assistantSimulationResult, setAssistantSimulationResult] = useState<AssistantSimulationResponse | null>(null);
+  const [assistantSimulationError, setAssistantSimulationError] = useState<string | null>(null);
+  const [expandedSimScenarios, setExpandedSimScenarios] = useState<Record<string, boolean>>({});
   const [userOnline, setUserOnline] = useState(false);
   const [activeUserConnections, setActiveUserConnections] = useState(0);
   const [lastUserLoginAt, setLastUserLoginAt] = useState<string | null>(null);
@@ -6080,6 +6086,197 @@ export default function SettingsView() {
                     </span>
                   </span>
                 </label>
+              </div>
+
+              {/* Full Assistant Simulation */}
+              <div
+                data-testid="settings-assistant-simulation-panel"
+                className="mt-1 rounded-xl border border-amber-200 bg-white p-3.5 flex flex-col gap-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div>
+                    <h4 className="font-bold text-slate-800 text-xs">Full Assistant Simulation</h4>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Runs the real workflow engine + live OpenAI across all 6 core scenarios in an isolated in-memory sandbox (0 real SMS, 0 Google Calendar calls, 0 phone alerts).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="run-assistant-simulation-button"
+                    disabled={runningAssistantSimulation}
+                    onClick={async () => {
+                      setRunningAssistantSimulation(true);
+                      setAssistantSimulationError(null);
+                      try {
+                        const res = await runAdminAssistantSimulation();
+                        setAssistantSimulationResult(res);
+                        const initialExpanded: Record<string, boolean> = {};
+                        for (const sc of res.scenarios) {
+                          initialExpanded[sc.id] = !sc.passed;
+                        }
+                        setExpandedSimScenarios(initialExpanded);
+                      } catch (err) {
+                        setAssistantSimulationError(
+                          err instanceof Error ? err.message : 'Assistant simulation failed.'
+                        );
+                      } finally {
+                        setRunningAssistantSimulation(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white shadow-sm transition-colors cursor-pointer shrink-0"
+                  >
+                    {runningAssistantSimulation ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        Running 6 live AI scenarios (~15–30s)...
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        Go — Run Full Simulation
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {assistantSimulationError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{assistantSimulationError}</span>
+                  </div>
+                )}
+
+                {assistantSimulationResult && (
+                  <div className="flex flex-col gap-2.5">
+                    <div
+                      data-testid="assistant-simulation-scorecard"
+                      className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold ${
+                        assistantSimulationResult.overallPassed
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-rose-200 bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {assistantSimulationResult.overallPassed ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        )}
+                        {assistantSimulationResult.passedCount} / {assistantSimulationResult.totalCount} Scenarios Passed
+                      </span>
+                      <span className="text-[10px] font-semibold opacity-80 inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {(assistantSimulationResult.durationMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-2">
+                      {assistantSimulationResult.scenarios.map((scenario) => {
+                        const isExpanded = Boolean(expandedSimScenarios[scenario.id]);
+                        return (
+                          <div
+                            key={scenario.id}
+                            data-testid={`assistant-simulation-scenario-${scenario.id}`}
+                            className="rounded-lg border border-slate-200 bg-slate-50/60 overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSimScenarios((prev) => ({
+                                  ...prev,
+                                  [scenario.id]: !prev[scenario.id],
+                                }))
+                              }
+                              className="w-full px-3 py-2 flex items-start justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-start gap-2 min-w-0">
+                                <span
+                                  className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 ${
+                                    scenario.passed
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {scenario.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-800">{scenario.title}</div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">{scenario.summary}</div>
+                                </div>
+                              </div>
+                              {isExpanded ? (
+                                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                              )}
+                            </button>
+
+                            {isExpanded && (
+                              <div className="border-t border-slate-200 bg-white px-3 py-2.5 flex flex-col gap-2.5">
+                                <div className="flex flex-col gap-1">
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    Verified Assertions
+                                  </div>
+                                  {scenario.checks.map((chk, idx) => (
+                                    <div key={idx} className="flex items-start gap-1.5 text-[11px]">
+                                      {chk.passed ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                      ) : (
+                                        <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                                      )}
+                                      <div className="min-w-0">
+                                        <span className={chk.passed ? 'font-semibold text-slate-700' : 'font-semibold text-rose-700'}>
+                                          {chk.label}
+                                        </span>
+                                        {chk.detail && (
+                                          <span className="text-[10px] text-slate-500 ml-1.5">({chk.detail})</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {scenario.transcript.length > 0 && (
+                                  <div className="flex flex-col gap-1.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                      Sandbox Transcript
+                                    </div>
+                                    <div className="flex flex-col gap-1.5">
+                                      {scenario.transcript.map((entry, idx) => {
+                                        const badgeClass =
+                                          entry.kind === 'client_sms'
+                                            ? 'bg-sky-50 border-sky-200 text-slate-800'
+                                            : entry.kind === 'ai_sms'
+                                              ? 'bg-emerald-50 border-emerald-200 text-slate-800'
+                                              : entry.kind === 'tori_chat'
+                                                ? 'bg-indigo-50 border-indigo-200 text-slate-800'
+                                                : entry.kind === 'calendar'
+                                                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                                  : 'bg-slate-50 border-slate-200 text-slate-700';
+                                        return (
+                                          <div
+                                            key={idx}
+                                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${badgeClass}`}
+                                          >
+                                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold opacity-80">
+                                              <span>{entry.speaker}</span>
+                                              {entry.at && <span>{entry.at}</span>}
+                                            </div>
+                                            <div className="mt-0.5 whitespace-pre-wrap leading-snug">{entry.text}</div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

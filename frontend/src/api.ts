@@ -5783,3 +5783,46 @@ export async function acknowledgeUserTestNotification(
   }
   return response.json();
 }
+
+export interface AssistantSimulationCheck {
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface AssistantSimulationTranscriptEntry {
+  kind: 'client_sms' | 'ai_sms' | 'tori_chat' | 'assistant_reply' | 'calendar' | string;
+  speaker: string;
+  text: string;
+  at?: string;
+}
+
+export interface AssistantSimulationScenario {
+  id: string;
+  title: string;
+  summary: string;
+  passed: boolean;
+  checks: AssistantSimulationCheck[];
+  transcript: AssistantSimulationTranscriptEntry[];
+}
+
+export interface AssistantSimulationResponse {
+  ok: boolean;
+  overallPassed: boolean;
+  passedCount: number;
+  totalCount: number;
+  durationMs: number;
+  scenarios: AssistantSimulationScenario[];
+}
+
+export async function runAdminAssistantSimulation(): Promise<AssistantSimulationResponse> {
+  const response = await apiFetch(`${API_BASE}/api/admin/assistant-simulation/run`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to run Assistant simulation: ${response.statusText}`));
+  }
+  return response.json();
+}
