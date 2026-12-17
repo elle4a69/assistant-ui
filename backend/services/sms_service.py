@@ -2542,6 +2542,29 @@ def run_sms_reply_logic(
                     },
                     "strict": True,
                 },
+                {
+                    "type": "function",
+                    "name": "add_to_bulk_sms_dnc",
+                    "description": (
+                        "Add the current caller's phone number to the Bulk SMS Do Not Call (DNC / opt-out) "
+                        "list and cancel any pending bulk SMS messages for them. Use whenever the client asks "
+                        "not to be contacted, says they previously asked not to be messaged/called, says wrong "
+                        "number, asks to be removed from the list, or when learned instructions instruct adding "
+                        "them to the Bulk SMS DNC list."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "reason": {
+                                "type": "string",
+                                "description": "Short reason why the caller is being added to the Bulk SMS DNC list.",
+                            },
+                        },
+                        "required": ["reason"],
+                        "additionalProperties": False,
+                    },
+                    "strict": True,
+                },
             ]
             # Style examples have already been compiled into `instructions`.
             # Do not carry them into the live tool-execution phase.
@@ -2607,6 +2630,13 @@ def run_sms_reply_logic(
                 "the booking: do not recap the service or ask a second confirmation question. Reply only with a short, informal confirmation such "
                 "as 'All good, see you tomorrow.' Never ask the customer to visit a form or webpage. "
                 "Never claim a booking is confirmed unless propose_booking reports confirmed or already_confirmed."
+            )
+            instructions += (
+                "\n\nBulk SMS DNC / opt-out rule: if the client asks not to be contacted or messaged, "
+                "says they previously asked not to be contacted, says wrong number, asks to be taken off "
+                "your list, or learned instructions direct you to add them to the Bulk SMS DNC list, call "
+                "add_to_bulk_sms_dnc(reason=...) directly and confirm briefly and politely instead of "
+                "raising a [[HANDOFF:...]]."
             )
             if draft_only:
                 instructions += (
@@ -3095,6 +3125,81 @@ def run_sms_reply_logic(
                                     "status": "queued",
                                     "photo_ids": list(queued_photo_ids),
                                 }
+                    elif tool_call.name == "add_to_bulk_sms_dnc":
+                        try:
+                            args = json.loads(tool_call.arguments or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            args = {}
+                        if not isinstance(args, dict):
+                            args = {}
+                        reason = str(args.get("reason") or "Client requested not to be contacted").strip()[:300]
+                        if not reason:
+                            reason = "Client requested not to be contacted"
+                        if is_simulation or draft_only:
+                            tool_result = {
+                                "status": "dry_run",
+                                "message": (
+                                    "Simulation or draft-only mode: caller was not added to the live "
+                                    "Bulk SMS DNC list."
+                                ),
+                            }
+                        else:
+                            dnc_thread_id = thread.id
+                            dnc_account_key = thread.sms_account_key or "primary"
+                            dnc_phone = thread.customer_phone
+                            dnc_digits = re.sub(r"\D", "", str(dnc_phone or ""))
+                            if not dnc_phone or len(dnc_digits) < 8:
+                                tool_result = {
+                                    "status": "error",
+                                    "error": "Caller phone number is missing or invalid.",
+                                }
+                            else:
+                                try:
+                                    opt_out_fn = _dyn("record_bulk_sms_opt_out", record_bulk_sms_opt_out)
+                                    opt_out = opt_out_fn(
+                                        db,
+                                        dnc_account_key,
+                                        dnc_phone,
+                                        source="ai_dnc_tool",
+                                        trigger_text=reason,
+                                    )
+                                    db.add(ThreadEvent(
+                                        id=str(uuid.uuid4()),
+                                        thread_id=dnc_thread_id,
+                                        type="bulk-sms-opted-out",
+                                        agent_id=None,
+                                        meta=json.dumps({
+                                            "source": "ai_dnc_tool",
+                                            "reason": reason,
+                                            "phone": opt_out.customer_phone,
+                                        }),
+                                        at=datetime.utcnow(),
+                                    ))
+                                    db.commit()
+                                    tool_result = {
+                                        "status": "added_to_dnc",
+                                        "message": (
+                                            "Caller added to Bulk SMS DNC list and any pending bulk SMS "
+                                            "messages cancelled."
+                                        ),
+                                    }
+                                except Exception as exc:
+                                    db.rollback()
+                                    error_detail = (
+                                        getattr(exc, "detail", None)
+                                        or str(exc)
+                                        or "Failed to add caller to Bulk SMS DNC list."
+                                    )
+                                    logger.warning(
+                                        "[Bulk SMS DNC Tool Error] thread=%s phone=%s error=%s",
+                                        dnc_thread_id,
+                                        dnc_phone,
+                                        error_detail,
+                                    )
+                                    tool_result = {
+                                        "status": "error",
+                                        "error": str(error_detail),
+                                    }
                     else:
                         tool_result = {"status": "rejected", "reason": "Unknown tool call."}
                     tool_results[tool_call.call_id] = tool_result
