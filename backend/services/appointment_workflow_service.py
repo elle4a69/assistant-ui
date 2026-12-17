@@ -40,6 +40,7 @@ try:
         ArrivalSession,
         CalendarEvent,
         Message,
+        ScheduledAssistantTask,
         Thread,
         ThreadEvent,
     )
@@ -86,6 +87,7 @@ except ImportError:
         ArrivalSession,
         CalendarEvent,
         Message,
+        ScheduledAssistantTask,
         Thread,
         ThreadEvent,
     )
@@ -159,6 +161,15 @@ SUPPORTED_CASE_ACTIONS = frozenset({
     "cancel_booking",
     "dismiss",
 })
+
+SUPPORTED_SCHEDULED_TASK_ACTIONS = frozenset({
+    "cancel_booking",
+    "send_message",
+    "reschedule_booking",
+})
+SCHEDULED_TASK_MIN_LEAD_SECONDS = 30
+SCHEDULED_TASK_MAX_LEAD_DAYS = 7
+SCHEDULED_TASK_MAX_DELAY_MINUTES = 10080
 
 _ETA_HINT_RE = re.compile(
     r"\b(late|running\s+late|delayed|traffic|mins?|minutes?|be\s+there|on\s+my\s+way|omw|arriving|eta|sorry)\b",
@@ -1820,26 +1831,445 @@ def _check_and_trigger_ripple(
         _release_case_lease(db, case_b.id)
 
 
-def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int:
-    """Run one deterministic monitoring pass over due scheduled bookings.
+def process_due_scheduled_assistant_tasks(
+    db: Session,
+    now_utc: Optional[datetime] = None,
+) -> int:
+    """Execute all due pending ScheduledAssistantTask rows.
 
-    Returns the number of bookings actively processed in this tick.
+    Always runs regardless of whether autonomous appointmentWorkflowEnabled is on.
+    Fails closed on Calendar/OpenAI/SMS errors by marking the task `failed` and
+    posting a warning alert in Assistant chat.
     """
-    cfg = _dyn("load_user_app_config", load_user_app_config)()
-    if not cfg.get("appointmentWorkflowEnabled"):
+    now_naive_utc = (now_utc or _now_utc()).replace(tzinfo=None)
+    due_rows = (
+        db.query(ScheduledAssistantTask)
+        .filter(
+            ScheduledAssistantTask.status == "pending",
+            ScheduledAssistantTask.run_at_utc <= now_naive_utc,
+        )
+        .order_by(ScheduledAssistantTask.run_at_utc.asc())
+        .all()
+    )
+    if not due_rows:
         return 0
 
-    now = now_utc or _now_utc()
-    now_hobart = to_hobart_naive(now.replace(tzinfo=timezone.utc))
-    grace_minutes = int(cfg.get("appointmentGraceMinutes", 5))
-    followup_interval = int(cfg.get("appointmentFollowupIntervalMinutes", 10))
-    max_followups = int(cfg.get("appointmentMaxFollowups", 2))
-    no_show_threshold = int(cfg.get("appointmentNoShowThresholdMinutes", 25))
+    due_ids = [row.id for row in due_rows]
+    processed = 0
 
+    for task_id in due_ids:
+        claimed = (
+            db.query(ScheduledAssistantTask)
+            .filter(
+                ScheduledAssistantTask.id == task_id,
+                ScheduledAssistantTask.status == "pending",
+                ScheduledAssistantTask.run_at_utc <= now_naive_utc,
+            )
+            .update(
+                {ScheduledAssistantTask.status: "executing"},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        if claimed != 1:
+            continue
+
+        task = (
+            db.query(ScheduledAssistantTask)
+            .filter(ScheduledAssistantTask.id == task_id)
+            .first()
+        )
+        if task is None:
+            continue
+
+        booking_id = task.booking_id
+        action_type = (task.action_type or "").strip().lower()
+        requested_by_role = task.requested_by_role or "user"
+        task_note = _scrub_text(task.note) if task.note else None
+
+        booking = db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
+        if booking is None or (booking.status or "").strip().lower() == "cancelled":
+            task.status = "skipped"
+            task.executed_at = now_naive_utc
+            task.result_summary = "Booking already cancelled or removed."
+            record_audit_log(
+                db,
+                booking_id=booking_id,
+                event_type="scheduled_task_skipped",
+                actor="system",
+                summary=f"Skipped scheduled {action_type}: booking already cancelled or removed.",
+                details={"taskId": task.id, "actionType": action_type},
+                created_at=now_naive_utc,
+            )
+            db.commit()
+            processed += 1
+            continue
+
+        label = _scrub_text(booking.summary or f"Booking {booking.id}")
+        thread = _resolve_booking_thread(db, booking)
+        thread_id = thread.id if thread else booking.thread_id
+        account_key = (
+            booking.sms_account_key
+            or (thread.sms_account_key if thread else "primary")
+            or "primary"
+        )
+
+        if task.only_if_not_arrived and _booking_has_arrived(db, booking, thread_id):
+            task.status = "skipped"
+            task.executed_at = now_naive_utc
+            task.result_summary = "Skipped because client has already arrived."
+            record_audit_log(
+                db,
+                booking_id=booking.id,
+                event_type="scheduled_task_skipped",
+                actor="system",
+                summary=f"Skipped scheduled {action_type} for {label}: client has already arrived.",
+                details={"taskId": task.id, "actionType": action_type},
+                created_at=now_naive_utc,
+            )
+            post_assistant_message(
+                db,
+                sender="assistant",
+                text_body=(
+                    f"Skipped scheduled {action_type.replace('_', ' ')} for {label} "
+                    "because the client has already arrived."
+                ),
+                booking_id=booking.id,
+                metadata={
+                    "scheduledTaskId": task.id,
+                    "scheduledAction": action_type,
+                    "scheduledTaskStatus": "skipped",
+                },
+                requires_alert=False,
+                created_at=now_naive_utc,
+            )
+            db.commit()
+            processed += 1
+            continue
+
+        admin_paused, _ = is_admin_takeover_paused(db, thread_id, now_naive_utc)
+
+        try:
+            if action_type == "cancel_booking":
+                case = _get_or_create_workflow_case(db, booking, now_naive_utc)
+                execute_user_case_action(
+                    db,
+                    case_id=case.id,
+                    action="cancel_booking",
+                    note=task_note,
+                    actor_role=requested_by_role,
+                )
+                sms_suffix = ""
+                if task.notify_client:
+                    if admin_paused:
+                        sms_suffix = " (Didn't text the client because Admin is currently messaging them directly.)"
+                    elif (booking.customer_phone or "").strip():
+                        transcript = _load_recent_thread_transcript(db, thread_id)
+                        sms_ok, _ = _send_post_commit_confirmation_sms(
+                            db,
+                            booking=booking,
+                            case=case,
+                            account_key=account_key,
+                            thread_id=thread_id,
+                            idempotency_key=f"sched-task:{task.id}:cancel",
+                            now_utc=now_naive_utc,
+                            action_description=f"Cancelled {label}",
+                            task_directive="Let the client know warmly and briefly that their appointment has been cancelled.",
+                            user_prompt=(
+                                f"Booking: {label}\n"
+                                f"Extra context: {task_note or 'Scheduled cancellation'}\n"
+                                f"Recent SMS thread:\n{transcript}"
+                            ),
+                        )
+                        if not sms_ok:
+                            sms_suffix = " (Booking cancelled, but notification SMS could not be sent.)"
+
+                summary_text = f"Completed scheduled task: cancelled {label}.{sms_suffix}"
+                task.status = "executed"
+                task.executed_at = now_naive_utc
+                task.result_summary = _scrub_text(summary_text)
+                record_audit_log(
+                    db,
+                    booking_id=booking.id,
+                    case_id=case.id,
+                    event_type="scheduled_task_executed",
+                    actor=requested_by_role,
+                    summary=summary_text,
+                    details={"taskId": task.id, "actionType": action_type, "notifyClient": bool(task.notify_client)},
+                    created_at=now_naive_utc,
+                )
+                post_assistant_message(
+                    db,
+                    sender="assistant",
+                    text_body=summary_text,
+                    case_id=case.id,
+                    booking_id=booking.id,
+                    metadata={
+                        "scheduledTaskId": task.id,
+                        "scheduledAction": action_type,
+                        "scheduledTaskStatus": "executed",
+                    },
+                    requires_alert=False,
+                    created_at=now_naive_utc,
+                )
+                db.commit()
+                processed += 1
+
+            elif action_type == "send_message":
+                if admin_paused:
+                    skip_summary = (
+                        f"Skipped scheduled message for {label} because Admin is currently messaging them directly."
+                    )
+                    task.status = "skipped"
+                    task.executed_at = now_naive_utc
+                    task.result_summary = _scrub_text(skip_summary)
+                    record_audit_log(
+                        db,
+                        booking_id=booking.id,
+                        event_type="scheduled_task_skipped",
+                        actor="system",
+                        summary=skip_summary,
+                        details={"taskId": task.id, "actionType": action_type, "reason": "admin_takeover_paused"},
+                        created_at=now_naive_utc,
+                    )
+                    post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=skip_summary,
+                        booking_id=booking.id,
+                        metadata={
+                            "scheduledTaskId": task.id,
+                            "scheduledAction": action_type,
+                            "scheduledTaskStatus": "skipped",
+                        },
+                        requires_alert=False,
+                        created_at=now_naive_utc,
+                    )
+                    db.commit()
+                    processed += 1
+                else:
+                    case = _get_or_create_workflow_case(db, booking, now_naive_utc)
+                    execute_user_case_action(
+                        db,
+                        case_id=case.id,
+                        action="send_message",
+                        note=task_note,
+                        actor_role=requested_by_role,
+                    )
+                    summary_text = f"Completed scheduled task: sent message to {label}."
+                    task.status = "executed"
+                    task.executed_at = now_naive_utc
+                    task.result_summary = _scrub_text(summary_text)
+                    record_audit_log(
+                        db,
+                        booking_id=booking.id,
+                        case_id=case.id,
+                        event_type="scheduled_task_executed",
+                        actor=requested_by_role,
+                        summary=summary_text,
+                        details={"taskId": task.id, "actionType": action_type},
+                        created_at=now_naive_utc,
+                    )
+                    post_assistant_message(
+                        db,
+                        sender="assistant",
+                        text_body=summary_text,
+                        case_id=case.id,
+                        booking_id=booking.id,
+                        metadata={
+                            "scheduledTaskId": task.id,
+                            "scheduledAction": action_type,
+                            "scheduledTaskStatus": "executed",
+                        },
+                        requires_alert=False,
+                        created_at=now_naive_utc,
+                    )
+                    db.commit()
+                    processed += 1
+
+            elif action_type == "reschedule_booking":
+                if not (task.new_start_iso or "").strip():
+                    raise ValueError("Scheduled reschedule task is missing newStartIso.")
+                new_start_aware = parse_business_datetime(str(task.new_start_iso))
+                case = _get_or_create_workflow_case(db, booking, now_naive_utc)
+                duration_minutes = max(
+                    15, int((booking.end_time - booking.start_time).total_seconds() // 60)
+                )
+                ok_resched, resched_err = _execute_reschedule_under_lock(
+                    db,
+                    booking=booking,
+                    case=case,
+                    new_start_aware=new_start_aware,
+                    duration_minutes=duration_minutes,
+                    include_buffers=False,
+                    now_utc=now_naive_utc,
+                    allow_overlap=True,
+                )
+                if not ok_resched:
+                    raise RuntimeError(
+                        _scrub_text(resched_err or "Calendar provider could not reschedule this booking.")
+                    )
+
+                _clear_booking_reminder_marker(booking.id)
+                _dyn("publish_user_event", publish_user_event)(
+                    "calendar_refresh",
+                    {"bookingId": booking.id, "reason": "scheduled_rescheduled"},
+                )
+                new_slot_label = (
+                    new_start_aware.astimezone(TZ_HOBART)
+                    .strftime("%a %d %b, %I:%M %p")
+                    .replace(" 0", " ")
+                )
+                db.commit()
+
+                _check_and_trigger_ripple(
+                    db,
+                    moved_booking=booking,
+                    moved_case=case,
+                    now_utc=now_naive_utc,
+                    ripple_depth=0,
+                )
+
+                sms_suffix = ""
+                if task.notify_client:
+                    if admin_paused:
+                        sms_suffix = " (Updated the calendar, but didn't text the client because Admin is currently messaging them directly.)"
+                    elif (booking.customer_phone or "").strip():
+                        transcript = _load_recent_thread_transcript(db, thread_id)
+                        sms_ok, _ = _send_post_commit_confirmation_sms(
+                            db,
+                            booking=booking,
+                            case=case,
+                            account_key=account_key,
+                            thread_id=thread_id,
+                            idempotency_key=f"sched-task:{task.id}:resched",
+                            now_utc=now_naive_utc,
+                            action_description=f"Rescheduled {label} to {new_slot_label}",
+                            task_directive=f"Let the client know casually and warmly that their booking has been moved to {new_slot_label}.",
+                            user_prompt=(
+                                f"Booking: {label}\n"
+                                f"New time: {new_slot_label}\n"
+                                f"Extra context: {task_note or 'Scheduled reschedule'}\n"
+                                f"Recent SMS thread:\n{transcript}"
+                            ),
+                        )
+                        if not sms_ok:
+                            sms_suffix = " (Calendar updated, but confirmation SMS could not be sent.)"
+
+                summary_text = f"Completed scheduled task: rescheduled {label} to {new_slot_label}.{sms_suffix}"
+                task.status = "executed"
+                task.executed_at = now_naive_utc
+                task.result_summary = _scrub_text(summary_text)
+                record_audit_log(
+                    db,
+                    booking_id=booking.id,
+                    case_id=case.id,
+                    event_type="scheduled_task_executed",
+                    actor=requested_by_role,
+                    summary=summary_text,
+                    details={
+                        "taskId": task.id,
+                        "actionType": action_type,
+                        "newStartTime": new_start_aware.isoformat(),
+                        "notifyClient": bool(task.notify_client),
+                    },
+                    created_at=now_naive_utc,
+                )
+                post_assistant_message(
+                    db,
+                    sender="assistant",
+                    text_body=summary_text,
+                    case_id=case.id,
+                    booking_id=booking.id,
+                    metadata={
+                        "scheduledTaskId": task.id,
+                        "scheduledAction": action_type,
+                        "scheduledTaskStatus": "executed",
+                        "newStartTime": new_start_aware.isoformat(),
+                    },
+                    requires_alert=False,
+                    created_at=now_naive_utc,
+                )
+                db.commit()
+                processed += 1
+
+            else:
+                raise ValueError(f"Unsupported scheduled task action: {action_type}")
+
+        except Exception as exc:
+            db.rollback()
+            err_detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            err_scrubbed = _scrub_text(str(err_detail) or type(exc).__name__)
+            logger.warning(
+                "ScheduledAssistantTask id=%s action=%s failed closed: %s",
+                task_id,
+                action_type,
+                type(exc).__name__,
+            )
+            failed_task = (
+                db.query(ScheduledAssistantTask)
+                .filter(ScheduledAssistantTask.id == task_id)
+                .first()
+            )
+            if failed_task is not None:
+                failed_task.status = "failed"
+                failed_task.executed_at = now_naive_utc
+                failed_task.result_summary = err_scrubbed
+            record_audit_log(
+                db,
+                booking_id=booking_id,
+                event_type="scheduled_task_failed",
+                actor="system",
+                summary=f"Scheduled {action_type} for {label} failed: {err_scrubbed}",
+                details={"taskId": task_id, "actionType": action_type, "error": err_scrubbed},
+                created_at=now_naive_utc,
+            )
+            _, event_spec = post_assistant_message(
+                db,
+                sender="assistant",
+                text_body=f"Scheduled {action_type.replace('_', ' ')} for {label} failed: {err_scrubbed}",
+                booking_id=booking_id,
+                metadata={
+                    "scheduledTaskId": task_id,
+                    "scheduledAction": action_type,
+                    "scheduledTaskStatus": "failed",
+                },
+                requires_alert=True,
+                alert_title="Scheduled Task Failed",
+                severity="warning",
+                action_required=True,
+                created_at=now_naive_utc,
+            )
+            db.commit()
+            _emit_alert_event(event_spec)
+            processed += 1
+
+    return processed
+
+
+def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int:
+    """Run one deterministic monitoring pass over due scheduled bookings and scheduled tasks.
+
+    Returns the number of tasks/bookings actively processed in this tick.
+    """
+    cfg = _dyn("load_user_app_config", load_user_app_config)()
+    now = now_utc or _now_utc()
     db_factory = _dyn("SessionLocal", SessionLocal)
     db: Session = db_factory()
     processed = 0
     try:
+        # Staff-scheduled tasks ALWAYS run when due, even if autonomous workflow is disabled.
+        processed += process_due_scheduled_assistant_tasks(db, now_utc=now)
+
+        if not cfg.get("appointmentWorkflowEnabled"):
+            return processed
+
+        now_hobart = to_hobart_naive(now.replace(tzinfo=timezone.utc))
+        grace_minutes = int(cfg.get("appointmentGraceMinutes", 5))
+        followup_interval = int(cfg.get("appointmentFollowupIntervalMinutes", 10))
+        max_followups = int(cfg.get("appointmentMaxFollowups", 2))
+        no_show_threshold = int(cfg.get("appointmentNoShowThresholdMinutes", 25))
+
         candidates = (
             db.query(CalendarEvent)
             .filter(
@@ -3567,6 +3997,27 @@ def handle_user_enquiry_message(
         1 for s in booking_snapshots if s["timingStatus"] == "upcoming"
     )
 
+    pending_tasks_q = db.query(ScheduledAssistantTask).filter(
+        ScheduledAssistantTask.status == "pending"
+    )
+    if booking_id:
+        pending_tasks_q = pending_tasks_q.filter(ScheduledAssistantTask.booking_id == booking_id)
+    pending_task_rows = (
+        pending_tasks_q.order_by(ScheduledAssistantTask.run_at_utc.asc()).limit(50).all()
+    )
+    pending_scheduled_tasks = [
+        {
+            "taskId": row.id,
+            "bookingId": row.booking_id,
+            "actionType": row.action_type,
+            "runAtLocal": format_hobart_iso(to_hobart_naive(row.run_at_utc.replace(tzinfo=timezone.utc))),
+            "onlyIfNotArrived": bool(row.only_if_not_arrived),
+            "notifyClient": bool(row.notify_client),
+            "note": _scrub_text(row.note) if row.note else None,
+        }
+        for row in pending_task_rows
+    ]
+
     enquiry_payload = {
         "currentLocalTime": format_hobart_iso(now_hobart),
         "workflowEnabled": settings["appointmentWorkflowEnabled"],
@@ -3574,15 +4025,16 @@ def handle_user_enquiry_message(
         "overdueNotCheckedInCount": overdue_not_checked_in_count,
         "upcomingCount": upcoming_count,
         "bookings": booking_snapshots,
+        "pendingScheduledTasks": pending_scheduled_tasks,
         "recentConversation": recent_conversation,
         "staffMessage": _scrub_text(message),
     }
 
     system_prompt = (
         "You are Tori's Appointment Assistant helping her check on bookings, late clients, ETAs, "
-        "arrival check-ins, messages, reschedules, and cancellations. Answer clearly and concisely "
-        "using ONLY the verified live data provided. Never invent bookings, ETAs, or phone numbers, "
-        "and never include raw phone numbers.\n\n"
+        "arrival check-ins, messages, reschedules, cancellations, and delayed scheduled tasks. "
+        "Answer clearly and concisely using ONLY the verified live data provided. Never invent "
+        "bookings, ETAs, scheduled tasks, or phone numbers, and never include raw phone numbers.\n\n"
         "MANDATORY REPORTING RULES:\n"
         "1. Whenever ANY booking has timingStatus == \"overdue_not_checked_in\", ALWAYS report it FIRST "
         "(include client name, scheduled time, exact minutesOverdue, arrivalStatus, and whether auto-follow-up "
@@ -3595,23 +4047,36 @@ def handle_user_enquiry_message(
         "`minutesSinceLastEtaRequest` minutes ago and we haven't had a reply yet.\n"
         "4. If `etaCooldownActive` is true (30 minutes or less since the last ETA request), DO NOT offer to send "
         "another ETA follow-up and DO NOT emit action `send_followup`.\n"
-        "5. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n\n"
+        "5. Use recentConversation to understand short staff confirmations (e.g. \"yes\", \"go ahead\", \"message them\").\n"
+        "6. Use `pendingScheduledTasks[]` to answer questions like \"what tasks are scheduled?\" and to find `taskId` when cancelling a scheduled task.\n\n"
         "RESPONSE FORMAT (STRICT JSON ONLY, NO MARKDOWN FENCES):\n"
         "{\"reply\": \"<concise answer>\", \"action\": null | {\n"
-        "  \"type\": \"send_followup\" | \"send_message\" | \"reschedule_booking\" | \"cancel_booking\",\n"
+        "  \"type\": \"send_followup\" | \"send_message\" | \"reschedule_booking\" | \"cancel_booking\" | \"schedule_task\" | \"cancel_scheduled_task\",\n"
         "  \"bookingId\": \"<verified bookingId from bookings[]>\",\n"
         "  \"messageIntent\": \"<optional: what Tori wants to say to the client>\",\n"
-        "  \"newStartIso\": \"<ISO-8601 Australia/Hobart datetime, required for reschedule_booking>\",\n"
+        "  \"newStartIso\": \"<ISO-8601 Australia/Hobart datetime, required for reschedule_booking or schedule_task with scheduledAction=reschedule_booking>\",\n"
         "  \"notifyClient\": true,\n"
-        "  \"note\": \"<optional context>\"\n"
+        "  \"note\": \"<optional context or message instruction>\",\n"
+        "  \"scheduledAction\": \"<for schedule_task: cancel_booking | send_message | reschedule_booking>\",\n"
+        "  \"delayMinutes\": \"<for schedule_task: integer 1..10080 (alternative to runAtIso)>\",\n"
+        "  \"runAtIso\": \"<for schedule_task: ISO-8601 Australia/Hobart datetime (alternative to delayMinutes)>\",\n"
+        "  \"onlyIfNotArrived\": false,\n"
+        "  \"taskId\": \"<for cancel_scheduled_task: verified taskId from pendingScheduledTasks[]>\"\n"
         "}}\n\n"
         "CRITICAL ACTION RULE:\n"
         "- Only emit \"action\" when Tori EXPLICITLY asks or confirms in the current staffMessage to "
-        "message/text/follow up, reschedule, or cancel a specific verified booking.\n"
+        "message/text/follow up, reschedule, cancel, schedule a delayed task, or cancel a scheduled task.\n"
+        "- You CAN schedule delayed actions (e.g. \"cancel Davo's booking in 25 minutes\", \"cancel Michael in 20 minutes if he hasn't arrived\", "
+        "\"message Chris at 7:30 PM asking if he's still on\") using `action.type = \"schedule_task\"`! "
+        "When staff asks to do an action LATER (in X minutes, at a specific time, or conditionally if they haven't arrived), "
+        "ALWAYS emit `action.type = \"schedule_task\"` (with `scheduledAction`, `delayMinutes` or `runAtIso`, `onlyIfNotArrived`, `notifyClient`, and `note`) — "
+        "NEVER execute `cancel_booking`, `send_message`, or `reschedule_booking` immediately for a delayed request.\n"
+        "- When staff asks to cancel a scheduled task (e.g. \"cancel that scheduled task\"), emit `action.type = \"cancel_scheduled_task\"` "
+        "with the matching `taskId` from `pendingScheduledTasks[]` (or `bookingId`).\n"
         "- `cancel_booking` with `\"notifyClient\": true` BOTH cancels the booking on the calendar AND automatically "
         "sends a natural Tori-voice SMS to the client using your `\"note\"`.\n"
-        "- Whenever staff asks to cancel a booking and notify/message the client, OR asks to call off an upcoming "
-        "appointment (e.g., \"notify the client that something's come up and I'll get back to them when I'm able to see them\", "
+        "- Whenever staff asks to cancel a booking immediately and notify/message the client, OR asks to call off an upcoming "
+        "appointment right now (e.g., \"notify the client that something's come up and I'll get back to them when I'm able to see them\", "
         "\"tell them I can't make it\", \"cancel and let them know\"), ALWAYS emit `action.type = \"cancel_booking\"` "
         "with `\"notifyClient\": true` and put the apology/reason in `\"note\"` — NEVER emit `send_message` alone!\n"
         "- Same for `reschedule_booking`: `\"notifyClient\": true` automatically sends the client SMS too.\n"
@@ -4014,6 +4479,229 @@ def handle_user_enquiry_message(
                     )
                     db.commit()
                     db.refresh(assistant_msg)
+
+    elif action_type == "schedule_task":
+        action_now = _now_utc().replace(tzinfo=None)
+        target_booking_id = str(raw_action.get("bookingId") or "").strip()
+        bookings_by_id = {b.id: b for b in bookings}
+        target_booking = bookings_by_id.get(target_booking_id)
+        if target_booking is None and target_booking_id:
+            target_booking = (
+                db.query(CalendarEvent)
+                .filter(CalendarEvent.id == target_booking_id)
+                .first()
+            )
+        scheduled_action = str(raw_action.get("scheduledAction") or "").strip().lower()
+
+        if target_booking is None or (target_booking.status or "").strip().lower() == "cancelled":
+            reply_text = (
+                f"{reply_text}\n\n"
+                "(Could not schedule task because the referenced booking could not be verified or is already cancelled.)"
+            )
+        elif scheduled_action not in SUPPORTED_SCHEDULED_TASK_ACTIONS:
+            reply_text = (
+                f"{reply_text}\n\n"
+                "(Could not schedule task because the requested action type is not supported.)"
+            )
+        else:
+            run_at_utc: Optional[datetime] = None
+            delay_mins_used: Optional[int] = None
+            raw_delay = raw_action.get("delayMinutes")
+            raw_run_at = raw_action.get("runAtIso")
+
+            if raw_delay is not None and not isinstance(raw_delay, bool):
+                try:
+                    delay_int = int(raw_delay)
+                except (TypeError, ValueError):
+                    delay_int = -1
+                if 1 <= delay_int <= SCHEDULED_TASK_MAX_DELAY_MINUTES:
+                    delay_mins_used = delay_int
+                    run_at_utc = action_now + timedelta(minutes=delay_int)
+            elif raw_run_at:
+                try:
+                    parsed_run_at = parse_business_datetime(str(raw_run_at))
+                    run_at_utc = parsed_run_at.astimezone(timezone.utc).replace(tzinfo=None)
+                except Exception:
+                    run_at_utc = None
+
+            lead_seconds = (run_at_utc - action_now).total_seconds() if run_at_utc is not None else -1.0
+            max_lead_seconds = SCHEDULED_TASK_MAX_LEAD_DAYS * 86400
+
+            validated_new_start_iso: Optional[str] = None
+            new_start_invalid = False
+            if scheduled_action == "reschedule_booking":
+                raw_new_start = raw_action.get("newStartIso") or raw_action.get("newStartTime")
+                if raw_new_start:
+                    try:
+                        validated_new_start_iso = parse_business_datetime(str(raw_new_start)).isoformat()
+                    except Exception:
+                        new_start_invalid = True
+                else:
+                    new_start_invalid = True
+
+            if run_at_utc is None or lead_seconds < SCHEDULED_TASK_MIN_LEAD_SECONDS or lead_seconds > max_lead_seconds:
+                reply_text = (
+                    f"{reply_text}\n\n"
+                    "(Could not schedule task because the scheduled time must be between 30 seconds and 7 days in the future.)"
+                )
+            elif new_start_invalid:
+                reply_text = (
+                    f"{reply_text}\n\n"
+                    "(Could not schedule reschedule because the new appointment date/time was missing or invalid.)"
+                )
+            else:
+                only_if_not_arrived = bool(raw_action.get("onlyIfNotArrived", False))
+                notify_client = bool(raw_action.get("notifyClient", True))
+                raw_note = raw_action.get("messageIntent") or raw_action.get("note")
+                task_note = _scrub_text(str(raw_note)) if raw_note else None
+                target_label = _scrub_text(target_booking.summary or f"Booking {target_booking.id}")
+
+                task = ScheduledAssistantTask(
+                    id=str(uuid.uuid4()),
+                    booking_id=target_booking.id,
+                    action_type=scheduled_action,
+                    run_at_utc=run_at_utc,
+                    only_if_not_arrived=only_if_not_arrived,
+                    notify_client=notify_client,
+                    new_start_iso=validated_new_start_iso,
+                    note=task_note,
+                    requested_by_role=sender_role,
+                    status="pending",
+                    result_summary=None,
+                    created_at=action_now,
+                    executed_at=None,
+                )
+                db.add(task)
+
+                run_at_hobart = to_hobart_naive(run_at_utc.replace(tzinfo=timezone.utc))
+                if run_at_hobart.date() == now_hobart.date():
+                    time_label = run_at_hobart.strftime("%I:%M %p").lstrip("0")
+                else:
+                    time_label = run_at_hobart.strftime("%a %d %b, %I:%M %p").replace(" 0", " ")
+                delay_suffix = f" (in {delay_mins_used} minutes)" if delay_mins_used is not None else ""
+                arrival_cond = " if they haven't arrived" if only_if_not_arrived else ""
+                action_phrase_map = {
+                    "cancel_booking": f"cancel {target_label}",
+                    "send_message": f"message {target_label}",
+                    "reschedule_booking": f"reschedule {target_label}",
+                }
+                confirm_text = (
+                    f"Scheduled: {action_phrase_map[scheduled_action]} at {time_label}{delay_suffix}{arrival_cond}."
+                )
+
+                record_audit_log(
+                    db,
+                    booking_id=target_booking.id,
+                    event_type="scheduled_task_created",
+                    actor=sender_role,
+                    summary=confirm_text,
+                    details={
+                        "taskId": task.id,
+                        "scheduledAction": scheduled_action,
+                        "runAtUtc": _format_utc_iso(run_at_utc),
+                        "runAtLocal": format_hobart_iso(run_at_hobart),
+                        "onlyIfNotArrived": only_if_not_arrived,
+                        "notifyClient": notify_client,
+                        "newStartIso": validated_new_start_iso,
+                        "note": task_note,
+                    },
+                    created_at=action_now,
+                )
+                combined_text = (
+                    reply_text
+                    if confirm_text.lower() in reply_text.lower()
+                    else f"{reply_text}\n\n{confirm_text}"
+                )
+                assistant_msg, _ = post_assistant_message(
+                    db,
+                    sender="assistant",
+                    text_body=combined_text,
+                    booking_id=target_booking.id,
+                    metadata={
+                        "executedAction": "schedule_task",
+                        "scheduledTaskId": task.id,
+                        "scheduledAction": scheduled_action,
+                        "actionBookingId": target_booking.id,
+                        "runAtLocal": format_hobart_iso(run_at_hobart),
+                        "onlyIfNotArrived": only_if_not_arrived,
+                    },
+                    requires_alert=False,
+                    created_at=action_now,
+                )
+                db.commit()
+                db.refresh(assistant_msg)
+
+    elif action_type == "cancel_scheduled_task":
+        action_now = _now_utc().replace(tzinfo=None)
+        target_task_id = str(raw_action.get("taskId") or "").strip()
+        target_booking_id = str(raw_action.get("bookingId") or "").strip()
+
+        matched_tasks: List[ScheduledAssistantTask] = []
+        if target_task_id:
+            row = (
+                db.query(ScheduledAssistantTask)
+                .filter(
+                    ScheduledAssistantTask.id == target_task_id,
+                    ScheduledAssistantTask.status == "pending",
+                )
+                .first()
+            )
+            if row is not None:
+                matched_tasks = [row]
+        elif target_booking_id:
+            matched_tasks = (
+                db.query(ScheduledAssistantTask)
+                .filter(
+                    ScheduledAssistantTask.booking_id == target_booking_id,
+                    ScheduledAssistantTask.status == "pending",
+                )
+                .order_by(ScheduledAssistantTask.run_at_utc.asc())
+                .all()
+            )
+
+        if not matched_tasks:
+            reply_text = (
+                f"{reply_text}\n\n"
+                "(No matching pending scheduled task was found to cancel.)"
+            )
+        else:
+            cancelled_ids: List[str] = []
+            for row in matched_tasks:
+                row.status = "cancelled"
+                row.executed_at = action_now
+                row.result_summary = "Cancelled by staff"
+                cancelled_ids.append(row.id)
+                record_audit_log(
+                    db,
+                    booking_id=row.booking_id,
+                    event_type="scheduled_task_cancelled",
+                    actor=sender_role,
+                    summary=f"Cancelled scheduled {row.action_type} task ({row.id}).",
+                    details={"taskId": row.id, "actionType": row.action_type},
+                    created_at=action_now,
+                )
+            confirm_text = (
+                f"Cancelled {len(cancelled_ids)} scheduled task{'s' if len(cancelled_ids) != 1 else ''}."
+            )
+            combined_text = (
+                reply_text
+                if confirm_text.lower() in reply_text.lower()
+                else f"{reply_text}\n\n{confirm_text}"
+            )
+            assistant_msg, _ = post_assistant_message(
+                db,
+                sender="assistant",
+                text_body=combined_text,
+                booking_id=matched_tasks[0].booking_id,
+                metadata={
+                    "executedAction": "cancel_scheduled_task",
+                    "cancelledTaskIds": cancelled_ids,
+                },
+                requires_alert=False,
+                created_at=action_now,
+            )
+            db.commit()
+            db.refresh(assistant_msg)
 
     if assistant_msg is None:
         assistant_msg, _ = post_assistant_message(
@@ -4479,6 +5167,8 @@ __all__ = [
     "serialize_active_alerts",
     "serialize_audit_log",
     "get_assistant_thread_state",
+    "SUPPORTED_SCHEDULED_TASK_ACTIONS",
+    "process_due_scheduled_assistant_tasks",
     "process_appointment_workflow_tick",
     "appointment_workflow_worker",
     "handle_client_workflow_reply",

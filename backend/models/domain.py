@@ -491,6 +491,25 @@ class AppointmentAuditLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
+class ScheduledAssistantTask(Base):
+    """Persistent delayed action scheduled by staff via the Appointment Assistant."""
+    __tablename__ = "scheduled_assistant_tasks"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    booking_id = Column(String, nullable=False, index=True)
+    action_type = Column(String, nullable=False)  # cancel_booking | send_message | reschedule_booking
+    run_at_utc = Column(DateTime, nullable=False, index=True)  # naive UTC
+    only_if_not_arrived = Column(Boolean, default=False, nullable=False)
+    notify_client = Column(Boolean, default=True, nullable=False)
+    new_start_iso = Column(String, nullable=True)  # for reschedule_booking
+    note = Column(Text, nullable=True)  # phone-scrubbed reason / message instruction
+    requested_by_role = Column(String, default="user", nullable=False)
+    status = Column(String, default="pending", nullable=False, index=True)  # pending | executing | executed | skipped | cancelled | failed
+    result_summary = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    executed_at = Column(DateTime, nullable=True)
+
+
 class BulkSmsOptOut(Base):
     """Per-account opt-out list for bulk SMS campaigns (never blocks normal 1:1 threads)."""
     __tablename__ = "bulk_sms_opt_outs"
@@ -585,6 +604,7 @@ __all__ = [
     "AppointmentWorkflowCase",
     "AppointmentAssistantMessage",
     "AppointmentAuditLog",
+    "ScheduledAssistantTask",
     "BulkSmsOptOut",
     "BulkSmsCampaign",
     "BulkSmsRecipient",
