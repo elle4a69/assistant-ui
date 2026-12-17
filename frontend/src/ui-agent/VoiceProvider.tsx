@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useAgent } from './AgentProvider';
+import { isDiagnosticModeRequest, recordRachelDiagEvent } from './diagnostics';
 import { GUIDED_TOUR_CHAPTERS, isGuidedTourRequest } from './guidedTour';
 import { startOpenAILive, type OpenAILiveConnection } from './openaiLive';
 import { startWakeListener, wakeSupported } from './wakeWord';
@@ -60,6 +61,7 @@ export interface VoiceStartOptions {
 }
 
 export interface VoiceContextValue {
+  apiBase: string;
   available: boolean;
   voice: string;
   setVoice: (voice: string) => void;
@@ -89,6 +91,11 @@ export interface VoiceContextValue {
   wakeHint: string;
   wakeSupported: boolean;
   providerLabel: string;
+  diagnosticsOpen: boolean;
+  diagnosticsAutoRun: boolean;
+  diagnosticsRunNonce: number;
+  openDiagnostics: (autoRun?: boolean) => void;
+  closeDiagnostics: () => void;
 }
 
 const VoiceCtx = createContext<VoiceContextValue | null>(null);
@@ -177,7 +184,23 @@ export function VoiceProvider({
   const [error, setError] = useState('');
   const [wakeListening, setWakeListening] = useState(false);
   const [wakeHint, setWakeHint] = useState('');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticsAutoRun, setDiagnosticsAutoRun] = useState(false);
+  const [diagnosticsRunNonce, setDiagnosticsRunNonce] = useState(0);
   const wakeExplicitToggleRef = useRef(false);
+
+  const openDiagnostics = useCallback((autoRun = true) => {
+    recordRachelDiagEvent('diag_modal_open', `autoRun=${autoRun}`);
+    setDiagnosticsAutoRun(autoRun);
+    if (autoRun) {
+      setDiagnosticsRunNonce((n) => n + 1);
+    }
+    setDiagnosticsOpen(true);
+  }, []);
+
+  const closeDiagnostics = useCallback(() => {
+    setDiagnosticsOpen(false);
+  }, []);
 
   const setWakeEnabled = useCallback(
     (enabled: boolean) => {
@@ -255,28 +278,42 @@ export function VoiceProvider({
 
   const fetchTtsAudioBlob = useCallback(
     async (text: string, selectedVoice: string, signal?: AbortSignal): Promise<string> => {
-      const res = await fetch(`${apiBase}/voice/tts`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice: selectedVoice }),
-        signal,
-      });
-      if (!res.ok) {
-        let detail = `Voice audio failed (${res.status})`;
-        try {
-          const errBody = (await res.json()) as { detail?: string };
-          if (errBody?.detail) detail = errBody.detail;
-        } catch {
-          // ignore non-JSON error body
+      const t0 = performance.now();
+      recordRachelDiagEvent('tts_fetch_start', `${text.length} chars, voice=${selectedVoice}`);
+      try {
+        const res = await fetch(`${apiBase}/voice/tts`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, voice: selectedVoice }),
+          signal,
+        });
+        if (!res.ok) {
+          let detail = `Voice audio failed (${res.status})`;
+          try {
+            const errBody = (await res.json()) as { detail?: string };
+            if (errBody?.detail) detail = errBody.detail;
+          } catch {
+            // ignore non-JSON error body
+          }
+          recordRachelDiagEvent('tts_fetch_error', detail);
+          throw new Error(detail);
         }
-        throw new Error(detail);
+        const blob = await res.blob();
+        if (!blob || blob.size === 0) {
+          recordRachelDiagEvent('tts_fetch_error', 'Empty TTS audio blob');
+          throw new Error('Voice audio returned an empty response.');
+        }
+        const ms = Math.round(performance.now() - t0);
+        recordRachelDiagEvent('tts_fetch_ok', `${blob.size} bytes in ${ms}ms`);
+        return URL.createObjectURL(blob);
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+          recordRachelDiagEvent('tts_fetch_error', msg);
+        }
+        throw err;
       }
-      const blob = await res.blob();
-      if (!blob || blob.size === 0) {
-        throw new Error('Voice audio returned an empty response.');
-      }
-      return URL.createObjectURL(blob);
     },
     [apiBase],
   );
@@ -376,18 +413,30 @@ export function VoiceProvider({
         tourNextResolverRef.current = onNext;
         signal.addEventListener('abort', onAbort, { once: true });
 
-        audio.onended = () => finish('completed');
-        audio.onerror = () => fail(new Error('Audio playback failed during Guided Tour.'));
+        audio.onended = () => {
+          recordRachelDiagEvent('audio_play_ended', 'tour');
+          finish('completed');
+        };
+        audio.onerror = () => {
+          const mediaErr = audio.error;
+          const detail = `MediaError(code=${mediaErr?.code ?? 'unknown'}): ${mediaErr?.message || 'Audio playback failed during Guided Tour.'}`;
+          recordRachelDiagEvent('audio_play_error', `tour: ${detail}`);
+          fail(new Error(detail));
+        };
 
         audio.src = url;
         audio.currentTime = 0;
+        recordRachelDiagEvent('audio_play_start', 'tour');
         const playPromise = audio.play();
         if (playPromise) {
           playPromise.catch((err: unknown) => {
             if (settled) return;
+            const formatted =
+              err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? 'Playback blocked');
+            recordRachelDiagEvent('audio_play_error', `tour: ${formatted}`);
             fail(
               err instanceof Error
-                ? new Error(`Audio playback blocked: ${err.message}`)
+                ? new Error(`Audio playback blocked: ${formatted}`)
                 : new Error('Audio playback was blocked by the browser.'),
             );
           });
@@ -430,6 +479,7 @@ export function VoiceProvider({
 
   const stopGuidedTour = useCallback(() => {
     if (tourAbortRef.current) {
+      recordRachelDiagEvent('tour_abort', 'user_stop');
       tourAbortRef.current.abort();
       tourAbortRef.current = null;
     }
@@ -490,20 +540,28 @@ export function VoiceProvider({
 
   const startGuidedTourRef = useRef<() => Promise<void>>(async () => {});
 
-  const onDelegate = useCallback(async (text: string, reply: (content: string) => void) => {
-    if (!text) {
-      reply("I didn't catch a request. Could you repeat that?");
-      return;
-    }
-    setCaption('');
-    if (isGuidedTourRequest(text)) {
-      reply('Starting the guided tour now.');
-      void startGuidedTourRef.current();
-      return;
-    }
-    const said = await sendRef.current(text, { source: 'voice' });
-    reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
-  }, []);
+  const onDelegate = useCallback(
+    async (text: string, reply: (content: string) => void) => {
+      if (!text) {
+        reply("I didn't catch a request. Could you repeat that?");
+        return;
+      }
+      setCaption('');
+      if (isDiagnosticModeRequest(text)) {
+        openDiagnostics(true);
+        reply('Opening Diagnostic Mode now and running all checks.');
+        return;
+      }
+      if (isGuidedTourRequest(text)) {
+        reply('Starting the guided tour now.');
+        void startGuidedTourRef.current();
+        return;
+      }
+      const said = await sendRef.current(text, { source: 'voice' });
+      reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
+    },
+    [openDiagnostics],
+  );
 
   const start = useCallback(
     async ({ greet = true, initialInstruction, onReady }: VoiceStartOptions = {}) => {
@@ -511,6 +569,7 @@ export function VoiceProvider({
         onReady?.();
         return;
       }
+      recordRachelDiagEvent('voice_start', `greet=${greet}, voice=${voice}`);
       if (greet) {
         unlockAudioElement(greetingAudioRef);
       }
@@ -540,16 +599,26 @@ export function VoiceProvider({
                 touch();
                 setState('speaking');
                 el.onended = () => {
+                  recordRachelDiagEvent('audio_play_ended', 'greeting');
                   if (conn.current) {
                     setState('listening');
                   }
                 };
                 el.onerror = () => {
+                  const mediaErr = el.error;
+                  recordRachelDiagEvent(
+                    'audio_play_error',
+                    `greeting: MediaError(code=${mediaErr?.code ?? 'unknown'}): ${mediaErr?.message || 'playback error'}`,
+                  );
                   if (conn.current) {
                     setState('listening');
                   }
                 };
-                void el.play().catch(() => {
+                recordRachelDiagEvent('audio_play_start', 'greeting');
+                void el.play().catch((playErr: unknown) => {
+                  const msg =
+                    playErr instanceof Error ? `${playErr.name}: ${playErr.message}` : String(playErr);
+                  recordRachelDiagEvent('audio_play_error', `greeting: ${msg}`);
                   if (conn.current) {
                     setState('listening');
                   }
@@ -599,6 +668,7 @@ export function VoiceProvider({
 
   const startGuidedTour = useCallback(async () => {
     // Synchronously unlock audio element on user click gesture
+    recordRachelDiagEvent('tour_start', `${GUIDED_TOUR_CHAPTERS.length} chapters, voice=${voice}`);
     unlockAudioElement(tourAudioRef);
     stopGreetingAudio();
 
@@ -661,6 +731,7 @@ export function VoiceProvider({
 
         let audioUrl: string | null = null;
         try {
+          recordRachelDiagEvent('tour_chapter_nav', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} ${chapter.path}`);
           const [resolvedUrl] = await Promise.all([
             audioPromise,
             navigateAndPointRef.current(chapter.path, chapter.targetSelectors, chapter.pointerLabel),
@@ -684,8 +755,10 @@ export function VoiceProvider({
           setState('speaking');
           touch();
 
+          recordRachelDiagEvent('tour_chapter_play', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} ${chapter.title}`);
           const outcome = await playTtsUrl(audioUrl, ac.signal);
           touch();
+          recordRachelDiagEvent('tour_chapter_done', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} outcome=${outcome}`);
 
           if (outcome === 'aborted') {
             break;
@@ -705,6 +778,8 @@ export function VoiceProvider({
       }
     } catch (err) {
       if (!ac.signal.aborted) {
+        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        recordRachelDiagEvent('tour_error', msg);
         setError(err instanceof Error ? err.message : 'Guided Tour audio failed.');
       }
     } finally {
@@ -755,6 +830,7 @@ export function VoiceProvider({
   startGuidedTourRef.current = startGuidedTour;
 
   const stop = useCallback(() => {
+    recordRachelDiagEvent('voice_stop');
     stopGuidedTour();
     stopGreetingAudio();
     conn.current?.stop();
@@ -776,11 +852,13 @@ export function VoiceProvider({
     const stopWake = startWakeListener(
       wakePhrase,
       () => {
+        recordRachelDiagEvent('wake_heard', wakePhrase);
         wakeExplicitToggleRef.current = false;
         setWakeHint('');
         void start({ greet: true });
       },
       (msg) => {
+        recordRachelDiagEvent('wake_error', msg);
         setWakeListening(false);
         if (wakeExplicitToggleRef.current) {
           wakeExplicitToggleRef.current = false;
@@ -828,6 +906,7 @@ export function VoiceProvider({
   }, [state, sleepAfter, busy, tourActive, touch, wakeEnabled, wakePhrase]);
 
   const value: VoiceContextValue = {
+    apiBase,
     available,
     voice,
     setVoice,
@@ -857,6 +936,11 @@ export function VoiceProvider({
     wakeHint,
     wakeSupported: wakeSupported(),
     providerLabel: 'Rachel · GPT-Live',
+    diagnosticsOpen,
+    diagnosticsAutoRun,
+    diagnosticsRunNonce,
+    openDiagnostics,
+    closeDiagnostics,
   };
 
   return <VoiceCtx.Provider value={value}>{children}</VoiceCtx.Provider>;

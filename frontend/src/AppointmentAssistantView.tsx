@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   AudioLines,
   BellRing,
@@ -38,6 +39,7 @@ import {
   type PendingInformationRequest,
 } from './api';
 import {
+  isDiagnosticModeRequest,
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
   useAgent,
@@ -210,7 +212,14 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || sending || agent.busy || isUserAiDisabled) return;
+    if (!trimmed) return;
+    if (isDiagnosticModeRequest(trimmed)) {
+      setDraft('');
+      setError(null);
+      voice.openDiagnostics(true);
+      return;
+    }
+    if (sending || agent.busy || isUserAiDisabled) return;
     if (WALKTHROUGH_INTENT_RE.test(trimmed)) {
       setDraft('');
       setError(null);
@@ -592,6 +601,16 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
               >
                 <Settings className="h-3.5 w-3.5" />
                 Rachel Settings
+              </button>
+
+              <button
+                type="button"
+                data-testid="assistant-diagnostics-btn"
+                onClick={() => voice.openDiagnostics(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 transition-colors cursor-pointer"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                Diagnostics
               </button>
             </div>
 

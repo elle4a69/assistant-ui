@@ -25,7 +25,22 @@ export {
 } from './VoiceProvider';
 export { GhostCursor } from './GhostCursor';
 export { GuidedTourBanner } from './GuidedTourBanner';
+export { RachelDiagnosticsModal } from './RachelDiagnosticsModal';
 export { UiAgentWidget } from './UiAgentWidget';
+export {
+  DIAGNOSTIC_MODE_TRIGGER_RE,
+  isDiagnosticModeRequest,
+  recordRachelDiagEvent,
+  getRachelDiagEvents,
+  clearRachelDiagEvents,
+  runRachelDiagnostics,
+  formatDiagnosticsMarkdown,
+  type DiagStatus,
+  type RachelDiagCheck,
+  type RachelDiagEvent,
+  type RachelDiagReport,
+  type RunRachelDiagnosticsOptions,
+} from './diagnostics';
 export {
   scanPage,
   findByRef,

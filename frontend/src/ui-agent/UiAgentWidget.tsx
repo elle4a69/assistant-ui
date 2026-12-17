@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  Activity,
   ArrowLeft,
   AudioLines,
   Bot,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAgent, type AgentSpeed } from './AgentProvider';
+import { isDiagnosticModeRequest } from './diagnostics';
 import { OPENAI_LIVE_VOICES, SLEEP_OPTIONS, useVoice } from './VoiceProvider';
 
 const STATUS_COLOR: Record<string, string> = {
@@ -174,19 +176,33 @@ function SettingsView({ onClose }: { onClose: () => void }) {
         </section>
 
         <section className="space-y-3 px-4 py-4">
-          <p className="agent-field-label">Session</p>
-          <button
-            type="button"
-            data-testid="settings-new-session"
-            onClick={() => {
-              reset();
-              onClose();
-            }}
-            className="inline-flex items-center gap-2 rounded-md border border-white/15 px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Start new session
-          </button>
+          <p className="agent-field-label">Session &amp; Diagnostics</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="settings-diagnostics-btn"
+              onClick={() => {
+                v.openDiagnostics(true);
+                onClose();
+              }}
+              className="inline-flex items-center gap-2 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+            >
+              <Activity className="h-3.5 w-3.5" />
+              Diagnostics
+            </button>
+            <button
+              type="button"
+              data-testid="settings-new-session"
+              onClick={() => {
+                reset();
+                onClose();
+              }}
+              className="inline-flex items-center gap-2 rounded-md border border-white/15 px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Start new session
+            </button>
+          </div>
         </section>
       </div>
     </div>
@@ -222,8 +238,15 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || busy) return;
-    void send(text);
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (isDiagnosticModeRequest(trimmed)) {
+      v.openDiagnostics(true);
+      setText('');
+      return;
+    }
+    if (busy) return;
+    void send(trimmed);
     setText('');
   };
 
@@ -298,6 +321,15 @@ export function UiAgentWidget({ isAssistantPage = false }: { isAssistantPage?: b
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="agent-diagnostics-btn"
+                    title="Rachel Diagnostics"
+                    onClick={() => v.openDiagnostics(true)}
+                    className="agent-icon-btn text-cyan-300 hover:text-cyan-200"
+                  >
+                    <Activity className="h-4 w-4" />
+                  </button>
                   <button
                     type="button"
                     data-testid="agent-reset-btn"

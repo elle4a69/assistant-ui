@@ -942,3 +942,125 @@ def test_voice_tts_synthesizes_sanitized_audio_and_fails_closed(isolated_clients
     monkeypatch.setattr(ui_agent_routes.requests, "post", raise_conn_err)
     r_net = user_client.post("/api/ui-agent/voice/tts", json={"text": "Hello"})
     assert r_net.status_code == 502
+
+
+def test_ui_agent_diagnostics_snapshot_for_admin_user_test_user_and_anon(isolated_clients, monkeypatch):
+    admin_client, user_client, anon_client = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-diag-test")
+    monkeypatch.delenv("UI_AGENT_MODEL", raising=False)
+    monkeypatch.delenv("APPOINTMENT_ASSISTANT_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_LIVE_MODEL", raising=False)
+    monkeypatch.delenv("UI_AGENT_TTS_MODEL", raising=False)
+
+    # Unauthenticated blocked with 401
+    assert anon_client.get("/api/ui-agent/diagnostics").status_code == 401
+
+    # Seed isolated memories & messages for admin, tori, and frank
+    from backend.services.rachel_memory_service import save_rachel_memory
+
+    with core_db.db_session() as db:
+        save_rachel_memory(db, "tori", "Tori prefers warm tea", category="preference")
+        save_rachel_memory(db, "frank", "Frank tests diagnostics", category="work")
+        save_rachel_memory(db, "frank", "Frank uses Android", category="work")
+        db.add(
+            AppointmentAssistantMessage(
+                id="diag-msg-live-1",
+                sender="user",
+                text="Live thread message",
+                metadata_json=json.dumps({"source": "assistant_page"}),
+            )
+        )
+        db.add(
+            AppointmentAssistantMessage(
+                id="diag-msg-frank-1",
+                sender="user",
+                text="Frank isolated message 1",
+                metadata_json=json.dumps({"source": "assistant_page", "threadScope": "test_user:frank"}),
+            )
+        )
+        db.add(
+            AppointmentAssistantMessage(
+                id="diag-msg-frank-2",
+                sender="assistant",
+                text="Frank isolated message 2",
+                metadata_json=json.dumps({"source": "assistant_page", "threadScope": "test_user:frank"}),
+            )
+        )
+        db.commit()
+
+    ui_agent_routes._append_session_entry("user", "s-tori-1", "user", "hello", username="tori")
+    ui_agent_routes._append_session_entry("user", "s-frank-1", "user", "hi", username="frank")
+    ui_agent_routes._append_session_entry("user", "s-frank-2", "user", "hi2", username="frank")
+
+    # 1. Admin diagnostics
+    res_admin = admin_client.get("/api/ui-agent/diagnostics")
+    assert res_admin.status_code == 200
+    d_admin = res_admin.json()
+    assert d_admin["timestamp"].endswith("Z")
+    assert d_admin["auth"] == {
+        "role": "admin",
+        "username": "admin",
+        "canLogout": True,
+        "isTestUser": False,
+    }
+    assert d_admin["config"] == {
+        "userAssistantAiEnabled": True,
+        "openaiKeyConfigured": True,
+        "uiAgentModel": "gpt-6-luna",
+        "appointmentAssistantModel": "gpt-6-luna",
+        "openaiLiveModel": "gpt-live-1",
+        "uiAgentTtsModel": "gpt-4o-mini-tts",
+    }
+    assert d_admin["knowledge"]["loaded"] is True
+    assert d_admin["knowledge"]["userPagesCount"] > 0
+    assert d_admin["knowledge"]["adminPagesCount"] > 0
+    assert d_admin["knowledge"]["playbooksCount"] > 0
+    assert d_admin["knowledge"]["error"] is None
+    assert d_admin["memory"] == {
+        "activeMemoriesCount": 0,
+        "threadMessagesCount": 1,
+        "threadScope": None,
+    }
+    assert d_admin["activeSessionHistoryKeys"] == 0
+
+    # 2. User (tori) diagnostics
+    res_user = user_client.get("/api/ui-agent/diagnostics")
+    assert res_user.status_code == 200
+    d_user = res_user.json()
+    assert d_user["auth"] == {
+        "role": "user",
+        "username": "tori",
+        "canLogout": False,
+        "isTestUser": False,
+    }
+    assert d_user["knowledge"]["loaded"] is True
+    assert d_user["memory"] == {
+        "activeMemoriesCount": 1,
+        "threadMessagesCount": 1,
+        "threadScope": None,
+    }
+    assert d_user["activeSessionHistoryKeys"] == 1
+
+    # 3. Isolated test_user (frank) diagnostics
+    frank_client = TestClient(main.app)
+    frank_login = frank_client.post(
+        "/api/auth/login",
+        json={"username": "frank", "password": "frank"},
+    )
+    assert frank_login.status_code == 200
+    res_frank = frank_client.get("/api/ui-agent/diagnostics")
+    assert res_frank.status_code == 200
+    d_frank = res_frank.json()
+    assert d_frank["auth"] == {
+        "role": "user",
+        "username": "frank",
+        "canLogout": True,
+        "isTestUser": True,
+    }
+    assert d_frank["knowledge"]["loaded"] is True
+    assert d_frank["memory"] == {
+        "activeMemoriesCount": 2,
+        "threadMessagesCount": 2,
+        "threadScope": "test_user:frank",
+    }
+    assert d_frank["activeSessionHistoryKeys"] == 2

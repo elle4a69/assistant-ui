@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import requests
 try:
     from backend.core.database import db_session
     from backend.core.utils import _dyn
+    from backend.models.domain import AppointmentAssistantMessage, RachelMemory
     from backend.services.appointment_workflow_service import (
         UserAssistantDisabledError,
         handle_user_enquiry_message,
@@ -30,6 +32,7 @@ try:
         forget_rachel_memory,
         format_rachel_memories_for_prompt,
         format_recent_assistant_messages_for_prompt,
+        message_matches_thread_scope,
         normalize_memory_username,
         resolve_thread_scope,
         save_rachel_memory,
@@ -39,6 +42,7 @@ try:
 except ImportError:
     from core.database import db_session
     from core.utils import _dyn
+    from models.domain import AppointmentAssistantMessage, RachelMemory
     from services.appointment_workflow_service import (
         UserAssistantDisabledError,
         handle_user_enquiry_message,
@@ -49,6 +53,7 @@ except ImportError:
         forget_rachel_memory,
         format_rachel_memories_for_prompt,
         format_recent_assistant_messages_for_prompt,
+        message_matches_thread_scope,
         normalize_memory_username,
         resolve_thread_scope,
         save_rachel_memory,
@@ -1069,6 +1074,120 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     )
 
 
+def _load_diagnostics_db_snapshot(
+    norm_username: str,
+    thread_scope: Optional[str],
+) -> Tuple[int, int]:
+    """Return (active_memories_count, thread_messages_count) scoped strictly to the caller."""
+    with db_session() as db:
+        active_memories_count = 0
+        if norm_username:
+            active_memories_count = (
+                db.query(RachelMemory)
+                .filter(
+                    RachelMemory.username == norm_username,
+                    RachelMemory.active.is_(True),
+                )
+                .count()
+            )
+        meta_rows = db.query(AppointmentAssistantMessage.metadata_json).all()
+        thread_messages_count = sum(
+            1 for (meta_json,) in meta_rows if message_matches_thread_scope(meta_json, thread_scope)
+        )
+        return active_memories_count, thread_messages_count
+
+
+def _load_knowledge_diagnostics() -> Dict[str, Any]:
+    """Inspect assistant_app_knowledge.json status for diagnostics without masking errors."""
+    try:
+        data = load_assistant_app_knowledge()
+    except Exception as exc:
+        return {
+            "loaded": False,
+            "version": None,
+            "userPagesCount": 0,
+            "adminPagesCount": 0,
+            "playbooksCount": 0,
+            "error": str(exc),
+        }
+    surfaces = data.get("surfaces") or {}
+    user_pages = (surfaces.get("user") or {}).get("pages") or []
+    admin_pages = (surfaces.get("admin") or {}).get("pages") or []
+    playbooks_map = data.get("walkthrough_playbooks") or {}
+    user_playbooks = playbooks_map.get("user") or []
+    admin_playbooks = playbooks_map.get("admin") or []
+    return {
+        "loaded": True,
+        "version": data.get("version"),
+        "userPagesCount": len(user_pages) if isinstance(user_pages, list) else 0,
+        "adminPagesCount": len(admin_pages) if isinstance(admin_pages, list) else 0,
+        "playbooksCount": (len(user_playbooks) if isinstance(user_playbooks, list) else 0)
+        + (len(admin_playbooks) if isinstance(admin_playbooks, list) else 0),
+        "error": None,
+    }
+
+
+@router.get("/diagnostics")
+async def ui_agent_diagnostics(request: Request):
+    """Return a structured client + server diagnostic snapshot for the authenticated caller."""
+    identity = resolve_request_identity(request)
+    state = getattr(request, "state", None)
+    state_role = getattr(state, "auth_role", None)
+    role = identity.role if identity is not None else state_role
+    if role not in ("user", "admin"):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    if identity is not None:
+        username = identity.username
+        can_logout = bool(identity.can_logout)
+        is_test_user = bool(identity.is_test_user)
+    else:
+        username = str(getattr(state, "auth_username", None) or role)
+        can_logout = role == "admin"
+        is_test_user = bool(getattr(state, "is_test_user", False))
+
+    norm_user = normalize_memory_username(username) or role
+    thread_scope = resolve_thread_scope(norm_user, is_test_user=is_test_user)
+
+    active_memories_count, thread_messages_count = await asyncio.to_thread(
+        _load_diagnostics_db_snapshot,
+        norm_user,
+        thread_scope,
+    )
+    knowledge_snapshot = await asyncio.to_thread(_load_knowledge_diagnostics)
+
+    active_session_keys = sum(
+        1 for (k_role, k_user, _sid) in _SESSION_HISTORIES.keys() if k_role == role and k_user == norm_user
+    )
+
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "auth": {
+            "role": role,
+            "username": username,
+            "canLogout": can_logout,
+            "isTestUser": is_test_user,
+        },
+        "config": {
+            "userAssistantAiEnabled": _is_user_assistant_ai_enabled(),
+            "openaiKeyConfigured": bool(_get_openai_api_key()),
+            "uiAgentModel": (os.getenv("UI_AGENT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna",
+            "appointmentAssistantModel": (os.getenv("APPOINTMENT_ASSISTANT_MODEL") or "gpt-6-luna").strip()
+            or "gpt-6-luna",
+            "openaiLiveModel": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1",
+            "uiAgentTtsModel": (os.getenv("UI_AGENT_TTS_MODEL") or "gpt-4o-mini-tts").strip()
+            or "gpt-4o-mini-tts",
+        },
+        "knowledge": knowledge_snapshot,
+        "memory": {
+            "activeMemoriesCount": active_memories_count,
+            "threadMessagesCount": thread_messages_count,
+            "threadScope": thread_scope,
+        },
+        "activeSessionHistoryKeys": active_session_keys,
+    }
+
+
 __all__ = [
     "router",
     "APP_KNOWLEDGE_PATH",
@@ -1091,4 +1210,5 @@ __all__ = [
     "ui_agent_openai_live_session",
     "ui_agent_voice_tts",
     "ui_agent_chat_stream",
+    "ui_agent_diagnostics",
 ]

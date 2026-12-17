@@ -2985,6 +2985,17 @@
     "response_model": null
   },
   {
+    "path": "/api/ui-agent/diagnostics",
+    "name": "ui_agent_diagnostics",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "ui_agent_diagnostics",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

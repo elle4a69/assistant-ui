@@ -1,4 +1,5 @@
 import { getUserNativeBridge } from '../useArrivalVoiceCall';
+import { recordRachelDiagEvent } from './diagnostics';
 
 export interface OpenAILiveOptions {
   apiBase: string;
@@ -60,9 +61,18 @@ export const startOpenAILive = async ({
   const audio = new Audio();
   audio.autoplay = true;
 
+  recordRachelDiagEvent('webrtc_connect_start', `voice=${voice || 'marin'}`);
+
+  pc.oniceconnectionstatechange = () => {
+    recordRachelDiagEvent('webrtc_ice_state', pc.iceConnectionState);
+  };
+
   pc.ontrack = (e) => {
     audio.srcObject = new MediaStream([e.track]);
-    audio.play().catch(() => {});
+    audio.play().catch((err: unknown) => {
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      recordRachelDiagEvent('audio_play_error', `webrtc_remote: ${msg}`);
+    });
   };
 
   getUserNativeBridge()?.enterCallAudioMode?.(true);
@@ -91,6 +101,8 @@ export const startOpenAILive = async ({
   let heard = '';
   let ended = false;
   let started = false;
+  let inputBurstLogged = false;
+  let outputBurstLogged = false;
   let lastOutputTranscriptAt = 0;
   let speakingResetTimer: number | null = null;
   const pendingInstructions: string[] = [];
@@ -123,6 +135,7 @@ export const startOpenAILive = async ({
   const cleanup = () => {
     if (ended) return;
     ended = true;
+    recordRachelDiagEvent('webrtc_closed');
     clearSpeakingResetTimer();
     speechWaiters.forEach((w) => w.onClose());
     speechWaiters.clear();
@@ -156,6 +169,7 @@ export const startOpenAILive = async ({
       };
       if (ev.type === 'session.started') {
         started = true;
+        recordRachelDiagEvent('webrtc_session_started');
         onStatus('listening');
         if (initialInstruction) {
           sendInstruction(initialInstruction, 'init_instruction');
@@ -175,6 +189,10 @@ export const startOpenAILive = async ({
       } else if (ev.type === 'session.input_transcript.delta') {
         const delta = ev.delta || '';
         heard += delta;
+        if (delta && !inputBurstLogged) {
+          inputBurstLogged = true;
+          recordRachelDiagEvent('webrtc_input_transcript', delta.trim().slice(0, 80));
+        }
         onCaption(heard);
         clearSpeakingResetTimer();
         onStatus('listening');
@@ -183,10 +201,15 @@ export const startOpenAILive = async ({
         }
       } else if (ev.type === 'session.output_transcript.delta') {
         lastOutputTranscriptAt = Date.now();
+        if (!outputBurstLogged) {
+          outputBurstLogged = true;
+          recordRachelDiagEvent('webrtc_output_transcript', (ev.delta || '').trim().slice(0, 80));
+        }
         onStatus('speaking');
         clearSpeakingResetTimer();
         speakingResetTimer = window.setTimeout(() => {
           speakingResetTimer = null;
+          outputBurstLogged = false;
           if (!ended && Date.now() - lastOutputTranscriptAt >= 1750) {
             onStatus('listening');
           }
@@ -197,6 +220,8 @@ export const startOpenAILive = async ({
         window.setTimeout(() => {
           const text = heard.trim();
           heard = '';
+          inputBurstLogged = false;
+          recordRachelDiagEvent('webrtc_delegation', text.slice(0, 140) || '(empty)');
           void onDelegate(text, (content) => {
             send({
               type: 'session.commentary.append',
@@ -209,7 +234,9 @@ export const startOpenAILive = async ({
       } else if (ev.type === 'session.closed') {
         cleanup();
       } else if (ev.type === 'error' || ev.type === 'session.error') {
-        onError(ev.error?.message || 'GPT-Live error');
+        const errMsg = ev.error?.message || 'GPT-Live error';
+        recordRachelDiagEvent('webrtc_error', errMsg);
+        onError(errMsg);
       }
     } catch {
       // ignore malformed frames
@@ -240,6 +267,8 @@ export const startOpenAILive = async ({
     }
     await pc.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp });
   } catch (err) {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    recordRachelDiagEvent('webrtc_error', msg);
     cleanup();
     throw err;
   }
