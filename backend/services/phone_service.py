@@ -300,11 +300,11 @@ def list_catch_up_candidates(db: Session) -> List[tuple[Thread, Message]]:
         if thread.state == "taken-over" and latest_control and latest_control.type == "takeover":
             continue
         candidates.append((thread, latest))
-    return sorted(candidates, key=lambda item: (item[1].at, item[1].id))
+    return sorted(candidates, key=lambda item: (item[1].at, item[1].id), reverse=True)
 
 
 def find_oldest_catch_up_candidate(db: Session):
-    """Return the oldest conversation whose latest message is still unanswered."""
+    """Return the most recent unanswered conversation (working backwards in time)."""
     candidates = list_catch_up_candidates(db)
     return candidates[0] if candidates else None
 

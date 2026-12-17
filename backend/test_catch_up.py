@@ -35,7 +35,7 @@ def add_message(db, message_id, thread_id, role, at):
     db.add(Message(id=message_id, thread_id=thread_id, role=role, text=message_id, at=at))
 
 
-def test_catch_up_selects_oldest_unanswered_and_skips_answered_or_managed():
+def test_catch_up_selects_newest_unanswered_first_and_skips_answered_or_managed():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     db = sessionmaker(bind=engine)()
@@ -64,8 +64,9 @@ def test_catch_up_selects_oldest_unanswered_and_skips_answered_or_managed():
     db.commit()
 
     thread, message = find_oldest_catch_up_candidate(db)
-    assert thread.id == "old"
-    assert message.id == "old-customer"
+    assert thread.id == "new"
+    assert message.id == "new-customer"
+    assert [t.id for t, _ in main.list_catch_up_candidates(db)] == ["new", "old"]
 
 
 def test_catch_up_recovers_old_automatically_stranded_taken_over_thread():

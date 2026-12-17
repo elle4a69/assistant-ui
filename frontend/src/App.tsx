@@ -12,7 +12,7 @@ import ArrivalCallView from './ArrivalCallView'
 import ArrivalProviderView from './ArrivalProviderView'
 import AppointmentAssistantView from './AppointmentAssistantView'
 import UserGuideModal from './UserGuideModal'
-import { GhostCursor, UiAgentProvider, UiAgentWidget, useVoice, type RouteInfo } from './ui-agent'
+import { GhostCursor, GuidedTourBanner, UiAgentProvider, UiAgentWidget, useVoice, type RouteInfo } from './ui-agent'
 import {
   acknowledgeAppointmentAssistantAlerts,
   acknowledgeArrivalSession,
@@ -2520,6 +2520,7 @@ function PortalApp({
             onRespond={handleAckUserTestNotification}
           />
         )}
+      <GuidedTourBanner />
       <UiAgentWidget isAssistantPage={view === 'assistant'} />
       <GhostCursor />
     </UiAgentProvider>

@@ -2963,6 +2963,17 @@
     "response_model": null
   },
   {
+    "path": "/api/ui-agent/voice/tts",
+    "name": "ui_agent_voice_tts",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ui_agent_voice_tts",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/ui-agent/chat/stream",
     "name": "ui_agent_chat_stream",
     "route_type": "APIRoute",

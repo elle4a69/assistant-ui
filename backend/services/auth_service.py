@@ -88,6 +88,7 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
     ("POST", re.compile(r"^/api/appointment-assistant/information-requests/[^/]+/respond$")),
     ("GET", re.compile(r"^/api/ui-agent/voice/providers$")),
     ("POST", re.compile(r"^/api/ui-agent/voice/openai/session$")),
+    ("POST", re.compile(r"^/api/ui-agent/voice/tts$")),
     ("POST", re.compile(r"^/api/ui-agent/chat/stream$")),
 )
 

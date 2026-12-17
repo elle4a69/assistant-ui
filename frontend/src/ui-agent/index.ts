@@ -18,11 +18,13 @@ export {
   useVoice,
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
+  type GuidedTourState,
   type VoiceContextValue,
   type VoiceStartOptions,
   type VoiceState,
 } from './VoiceProvider';
 export { GhostCursor } from './GhostCursor';
+export { GuidedTourBanner } from './GuidedTourBanner';
 export { UiAgentWidget } from './UiAgentWidget';
 export {
   scanPage,

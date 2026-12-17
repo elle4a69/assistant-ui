@@ -830,3 +830,115 @@ def test_admin_user_guided_tour_trigger_rbac_and_kill_switch(isolated_clients):
     blocked_res = admin_client.post("/api/admin/user-guided-tour/trigger")
     assert blocked_res.status_code == 409
     assert "User Assistant AI is currently disabled" in blocked_res.json()["detail"]
+
+
+def test_voice_tts_synthesizes_sanitized_audio_and_fails_closed(isolated_clients, monkeypatch):
+    admin_client, user_client, anon_client = isolated_clients
+
+    # 1. Unauthenticated blocked (401)
+    assert anon_client.post("/api/ui-agent/voice/tts", json={"text": "Hello Tori"}).status_code == 401
+
+    # 2. Missing OPENAI_API_KEY fails closed (503)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert user_client.post("/api/ui-agent/voice/tts", json={"text": "Hello Tori"}).status_code == 503
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-tts")
+    monkeypatch.delenv("UI_AGENT_TTS_MODEL", raising=False)
+
+    monkeypatch.setattr(
+        ui_agent_routes,
+        "load_all_line_services",
+        lambda: [{"name": "1 Hour Porn Star Experience"}],
+    )
+    monkeypatch.setattr(
+        ui_agent_routes,
+        "load_service_addons",
+        lambda: [{"name": "BBBJ Special"}],
+    )
+
+    captured: List[Dict[str, Any]] = []
+
+    class FakeTtsResponse:
+        def __init__(self, status_code: int, content: bytes = b"", text: str = ""):
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 400
+            self.content = content
+            self.text = text
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        return FakeTtsResponse(200, content=b"ID3-fake-mp3-bytes")
+
+    monkeypatch.setattr(ui_agent_routes.requests, "post", fake_post)
+
+    # 3. User TTS returns 200 audio/mpeg, scrubs explicit service names + phone numbers, maps invalid voice -> coral
+    res_user = user_client.post(
+        "/api/ui-agent/voice/tts",
+        json={
+            "text": "John booked 1 Hour Porn Star Experience with BBBJ Special and GFE. Call 0412 345 678.",
+            "voice": "quartz",
+        },
+    )
+    assert res_user.status_code == 200
+    assert res_user.headers["content-type"].startswith("audio/mpeg")
+    assert "no-store" in (res_user.headers.get("cache-control") or "")
+    assert res_user.content == b"ID3-fake-mp3-bytes"
+
+    assert len(captured) == 1
+    req_user = captured[0]
+    assert req_user["url"] == "https://api.openai.com/v1/audio/speech"
+    assert req_user["headers"]["Authorization"] == "Bearer sk-test-tts"
+    assert req_user["timeout"] == 30.0
+    assert req_user["json"]["model"] == "gpt-4o-mini-tts"
+    assert req_user["json"]["voice"] == "coral"
+    assert req_user["json"]["response_format"] == "mp3"
+    assert "Rachel" in req_user["json"]["instructions"]
+    sent_input = req_user["json"]["input"]
+    assert "Porn Star" not in sent_input
+    assert "BBBJ" not in sent_input
+    assert "GFE" not in sent_input
+    assert "0412" not in sent_input
+    assert "345 678" not in sent_input
+    assert "John" in sent_input
+
+    # 4. Valid gpt-4o-mini-tts voice is preserved for admin
+    res_admin = admin_client.post(
+        "/api/ui-agent/voice/tts",
+        json={"text": "Hi Rachel here for GFE check.", "voice": "marin"},
+    )
+    assert res_admin.status_code == 200
+    assert captured[1]["json"]["voice"] == "marin"
+    assert "GFE" not in captured[1]["json"]["input"]
+
+    # 5. Enforces userAssistantAiEnabled=False (403 for user, 200 for admin)
+    disable_res = admin_client.post(
+        "/api/settings/user-app",
+        json={"userEnabled": True, "userUsername": "tori", "userAssistantAiEnabled": False},
+    )
+    assert disable_res.status_code == 200
+    blocked_user = user_client.post("/api/ui-agent/voice/tts", json={"text": "Hello Tori"})
+    assert blocked_user.status_code == 403
+    assert admin_client.post("/api/ui-agent/voice/tts", json={"text": "Admin ok"}).status_code == 200
+
+    # Re-enable user assistant AI for upstream failure tests
+    assert admin_client.post(
+        "/api/settings/user-app",
+        json={"userEnabled": True, "userUsername": "tori", "userAssistantAiEnabled": True},
+    ).status_code == 200
+
+    # 6. Upstream HTTP error fails closed with 502
+    monkeypatch.setattr(
+        ui_agent_routes.requests,
+        "post",
+        lambda *a, **kw: FakeTtsResponse(500, text="tts upstream boom"),
+    )
+    r_err = user_client.post("/api/ui-agent/voice/tts", json={"text": "Hello"})
+    assert r_err.status_code == 502
+
+    # 7. Upstream network exception fails closed with 502
+    def raise_conn_err(*a, **kw):
+        raise requests.ConnectionError("tts network down")
+
+    monkeypatch.setattr(ui_agent_routes.requests, "post", raise_conn_err)
+    r_net = user_client.post("/api/ui-agent/voice/tts", json={"text": "Hello"})
+    assert r_net.status_code == 502

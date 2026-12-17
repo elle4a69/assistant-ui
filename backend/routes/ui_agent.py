@@ -12,7 +12,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 import requests
@@ -76,6 +76,24 @@ OPENAI_LIVE_VOICES = frozenset(
         "beacon",
         "delta",
         "cinder",
+    }
+)
+
+OPENAI_TTS_VOICES = frozenset(
+    {
+        "coral",
+        "marin",
+        "cedar",
+        "alloy",
+        "ash",
+        "ballad",
+        "echo",
+        "fable",
+        "nova",
+        "onyx",
+        "sage",
+        "shimmer",
+        "verse",
     }
 )
 
@@ -211,6 +229,12 @@ ADMIN_SYSTEM_PROMPT = (
 class UiAgentSdpIn(BaseModel):
     sdp: str = Field(..., min_length=1)
     voice: Optional[str] = "marin"
+
+
+class UiAgentTtsIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2500)
+    voice: Optional[str] = None
+    instructions: Optional[str] = None
 
 
 class UiAgentChatIn(BaseModel):
@@ -812,6 +836,75 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     return resp.json()
 
 
+@router.post("/voice/tts")
+async def ui_agent_voice_tts(payload: UiAgentTtsIn, request: Request):
+    """Synthesize Rachel's spoken audio via OpenAI gpt-4o-mini-tts with voice sanitization."""
+    identity = resolve_request_identity(request)
+    state_role = getattr(getattr(request, "state", None), "auth_role", None)
+    role = identity.role if identity is not None else state_role
+    if role not in ("user", "admin"):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    if role == "user" and not _is_user_assistant_ai_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Assistant AI is currently disabled by Admin.",
+        )
+
+    api_key = _get_openai_api_key()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="OpenAI API key is not configured.")
+
+    clean_text = sanitize_voice_text(payload.text)
+    if role == "user":
+        clean_text = _sanitize_for_user(clean_text)
+    clean_text = clean_text.strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Text must not be empty.")
+
+    requested_voice = (payload.voice or "").strip().lower()
+    selected_voice = requested_voice if requested_voice in OPENAI_TTS_VOICES else "coral"
+    instructions = (
+        (payload.instructions or "").strip()
+        or "Speak as Rachel in a warm, natural, down-to-earth, friendly peer tone — clear, relaxed, and never robotic or condescending."
+    )
+    body = {
+        "model": (os.getenv("UI_AGENT_TTS_MODEL") or "gpt-4o-mini-tts").strip() or "gpt-4o-mini-tts",
+        "voice": selected_voice,
+        "input": clean_text,
+        "response_format": "mp3",
+        "instructions": instructions,
+    }
+
+    try:
+        resp = await asyncio.to_thread(
+            requests.post,
+            "https://api.openai.com/v1/audio/speech",
+            json=body,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=30.0,
+        )
+    except Exception as exc:
+        logger.exception("OpenAI TTS request failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"TTS request failed: {redact_phone_numbers(str(exc))[:200]}",
+        ) from exc
+
+    if not resp.ok:
+        logger.error("OpenAI TTS error (%s): %s", resp.status_code, resp.text[:300])
+        raise HTTPException(
+            status_code=502,
+            detail=f"TTS failed (upstream {resp.status_code}): {redact_phone_numbers(resp.text[:250])}",
+        )
+
+    return Response(
+        content=resp.content,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.post("/chat/stream")
 async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     """Stream UI agent reasoning and structured DOM actions as Server-Sent Events."""
@@ -980,9 +1073,11 @@ __all__ = [
     "router",
     "APP_KNOWLEDGE_PATH",
     "OPENAI_LIVE_VOICES",
+    "OPENAI_TTS_VOICES",
     "MAX_SESSIONS",
     "MAX_TURNS_PER_SESSION",
     "UiAgentSdpIn",
+    "UiAgentTtsIn",
     "UiAgentChatIn",
     "load_assistant_app_knowledge",
     "render_app_knowledge_for_role",
@@ -994,5 +1089,6 @@ __all__ = [
     "parse_agent_json",
     "ui_agent_voice_providers",
     "ui_agent_openai_live_session",
+    "ui_agent_voice_tts",
     "ui_agent_chat_stream",
 ]

@@ -450,10 +450,10 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
     let sent = 0
     let informationRequests = 0
     try {
-      // Process one model request at a time and cap each run at ten
+      // Process one model request at a time and cap each run at thirty
       // conversations so Catch-up does not flood the SMS gateway. The next
       // tap continues with the remaining eligible conversations.
-      const batchLimit = 10
+      const batchLimit = 30
       let remaining = 0
       let reachedBatchLimit = false
       for (let processed = 0; processed < batchLimit; processed += 1) {

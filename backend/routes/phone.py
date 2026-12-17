@@ -310,7 +310,7 @@ def get_threads(
 
 @router.post("/api/threads/catch-up")
 def catch_up_missed_messages(db: Session = Depends(get_db)):
-    """Send one safe AI reply for the oldest unanswered recent conversation."""
+    """Send one safe AI reply for the most recent unanswered conversation."""
     auto_reply_enabled = _dyn("AUTO_REPLY_GLOBAL_ENABLED", AUTO_REPLY_GLOBAL_ENABLED)
     if not auto_reply_enabled:
         raise HTTPException(status_code=409, detail="Turn AI on before catching up missed messages.")
