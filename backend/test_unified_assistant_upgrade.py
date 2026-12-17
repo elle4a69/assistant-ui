@@ -49,6 +49,7 @@ from backend.models.domain import (
 from backend.services.appointment_workflow_service import (
     TORI_FIRST_PERSON_SMS_PERSONA,
     _build_tori_sms_system_prompt,
+    execute_user_case_action,
     handle_client_workflow_reply,
     handle_user_enquiry_message,
     has_active_appointment_workflow_case,
@@ -737,18 +738,39 @@ def test_admin_manual_takeover_pause_blocks_and_resumes_after_30_mins(upg_env, m
     assert res_in["outcome"] == "admin_takeover_paused"
     assert len(stub_sms.sent) == 0
 
-    # 7c. Tori chat send_message is blocked with clear explanation
+    # 7c. Explicit Tori chat send_message AND explicit manual case action button succeed even while admin takeover pause is active
+    chat_call_count = {"n": 0}
+    def _chat_or_sms_reply(_kw):
+        chat_call_count["n"] += 1
+        if chat_call_count["n"] == 1:
+            return json.dumps({
+                "reply": "Sure, texting Jordan now.",
+                "action": {"type": "send_message", "bookingId": bk.id, "messageIntent": "Check ETA"},
+            })
+        return "Hey Jordan, just checking in on your rough ETA?"
+
     monkeypatch.setattr(
         main,
         "openai_client",
-        _StubOpenAIClient(lambda _kw: json.dumps({
-            "reply": "Sure, texting Jordan now.",
-            "action": {"type": "send_message", "bookingId": bk.id, "messageIntent": "Check ETA"},
-        })),
+        _StubOpenAIClient(_chat_or_sms_reply),
     )
     chat_res = handle_user_enquiry_message(db, message="Text Jordan", booking_id=bk.id, sender_role="user")
-    assert len(stub_sms.sent) == 0
-    assert "admin is currently messaging" in chat_res["assistantMessage"]["text"].lower()
+    assert len(stub_sms.sent) == 1
+    assert stub_sms.sent[0]["phone"] == "+61411222333"
+    assert "admin is currently messaging" not in chat_res["assistantMessage"]["text"].lower()
+
+    # Explicit manual button click (execute_user_case_action) also executes immediately
+    case_jordan = db.query(AppointmentWorkflowCase).filter_by(booking_id=bk.id).one()
+    btn_res = execute_user_case_action(
+        db,
+        case_id=case_jordan.id,
+        action="send_followup",
+        note="Manual follow-up from button",
+        actor_role="user",
+    )
+    assert btn_res["case"]["id"] == case_jordan.id
+    assert len(stub_sms.sent) == 2
+    assert stub_sms.sent[1]["phone"] == "+61411222333"
 
     # 7d. Ripple Phase 1 skips texting Client B if Admin is messaging Client B
     bk_a, thr_a = _seed_booking(db, booking_id="bk-adm-a", start_hobart=datetime(2026, 12, 10, 14, 30, 0), duration_minutes=30, phone="+61499000111", summary="Alex - 30min")
@@ -773,10 +795,11 @@ def test_admin_manual_takeover_pause_blocks_and_resumes_after_30_mins(upg_env, m
             "reply_to_client": "All good, moved you to 3pm.",
         })),
     )
+    sent_before_rip = len(stub_sms.sent)
     res_rip = handle_client_workflow_reply(db, thread_id=thr_a.id, body="Be there 3pm", received_at_utc=now_paused)
     assert res_rip["ripple"]["triggered"] is False
     assert "admin" in res_rip["ripple"]["reason"].lower()
-    assert all(s["phone"] != "+61411222333" for s in stub_sms.sent)
+    assert all(s["phone"] != "+61411222333" for s in stub_sms.sent[sent_before_rip:])
 
     # 7e. After 31 minutes, pause expires and resumes normally
     now_resumed = now_paused + timedelta(minutes=26)  # 31 mins after manual reply

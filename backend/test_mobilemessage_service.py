@@ -303,3 +303,58 @@ def test_gateway_settings_do_not_expose_saved_passwords_or_webhook_secret(monkey
     assert result["hasAndroidGatewayPassword"] is True
     assert result["androidGatewayWebhookSecret"] == ""
     assert result["hasAndroidGatewayWebhookSecret"] is True
+
+
+def test_android_gateway_409_duplicate_id_treated_as_idempotent_success(monkeypatch):
+    configured_android_gateway(monkeypatch)
+    conflict_resp = Mock()
+    conflict_resp.status_code = 409
+    conflict_resp.text = '{"message":"message with the same ID already exists"}'
+    conflict_resp.json.return_value = {"message": "message with the same ID already exists"}
+    post = Mock(return_value=conflict_resp)
+    monkeypatch.setattr(mobilemessage_service.requests, "post", post)
+
+    result = mobilemessage_service.send_sms(
+        "0411111111",
+        "Hey Justin, still on your way?",
+        idempotency_key="appt-wf:case-123:followup:1",
+    )
+
+    assert result["status"] == "success"
+    assert result["provider"] == "android_gateway"
+    assert result["already_exists"] is True
+    assert result["idempotent_duplicate"] is True
+    assert result["gatewayMessageId"] == mobilemessage_service._normalize_gateway_message_id("appt-wf:case-123:followup:1")
+    assert mobilemessage_service.delivery_error(result) is None
+
+
+def test_android_gateway_409_non_duplicate_or_missing_idempotency_fails_closed(monkeypatch):
+    configured_android_gateway(monkeypatch)
+
+    # 1. Missing idempotency_key -> must fail closed even on 409 duplicate body
+    conflict_resp = Mock()
+    conflict_resp.status_code = 409
+    conflict_resp.text = '{"message":"message with the same ID already exists"}'
+    conflict_resp.json.return_value = {"message": "message with the same ID already exists"}
+    monkeypatch.setattr(mobilemessage_service.requests, "post", Mock(return_value=conflict_resp))
+
+    no_key_res = mobilemessage_service.send_sms("0411111111", "Hello without key")
+    assert no_key_res["status"] == "error"
+    assert no_key_res["code"] == 409
+    assert mobilemessage_service.delivery_error(no_key_res) is not None
+
+    # 2. Unrelated 409 error -> must fail closed even with idempotency_key
+    other_409 = Mock()
+    other_409.status_code = 409
+    other_409.text = '{"message":"device conflict: sim busy"}'
+    other_409.json.return_value = {"message": "device conflict: sim busy"}
+    monkeypatch.setattr(mobilemessage_service.requests, "post", Mock(return_value=other_409))
+
+    other_res = mobilemessage_service.send_sms(
+        "0411111111",
+        "Hello with key",
+        idempotency_key="appt-wf:case-123:followup:2",
+    )
+    assert other_res["status"] == "error"
+    assert other_res["code"] == 409
+    assert "HTTP 409" in (mobilemessage_service.delivery_error(other_res) or "")

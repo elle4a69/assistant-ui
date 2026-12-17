@@ -8,11 +8,10 @@ import {
   CalendarClock,
   CheckCircle2,
   Compass,
-  Ear,
   Loader2,
   MessageSquare,
   Mic,
-  MicOff,
+  MoreVertical,
   RefreshCw,
   Send,
   Settings,
@@ -88,6 +87,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const agent = useAgent();
   const voice = useVoice();
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const safeText = useCallback(
     (value: string | null | undefined): string => {
       const raw = String(value ?? '');
@@ -173,6 +174,26 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       window.removeEventListener('assistant-thread-updated', handleThreadUpdated);
     };
   }, [loadThread]);
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setToolsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [toolsMenuOpen]);
 
   useEffect(() => {
     if (messages.length > prevMessageCountRef.current) {
@@ -369,458 +390,487 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       data-testid="appointment-assistant-view"
       className="flex min-h-0 flex-1 flex-col bg-slate-950 text-slate-100"
     >
-      {/* Top Status Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 bg-slate-900/90 px-4 py-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-gradient-to-br from-amber-500/20 to-indigo-600/20 text-amber-300">
-            <Sparkles className="h-4.5 w-4.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-sm font-black tracking-wide text-white">Rachel — Voice Assistant</h1>
-              {settings && (
-                <span
-                  data-testid="assistant-workflow-status-pill"
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                    settings.appointmentWorkflowEnabled
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-slate-700 bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      settings.appointmentWorkflowEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
-                    }`}
-                  />
-                  {settings.appointmentWorkflowEnabled ? 'Autonomous Active' : 'Paused'}
-                </span>
-              )}
-              {isUserAiDisabled && (
-                <span
-                  data-testid="user-assistant-ai-off-badge"
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                  AI Off
-                </span>
-              )}
-              {activeAlerts.length > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200">
-                  <BellRing className="h-3 w-3" />
-                  {activeAlerts.length} Alert{activeAlerts.length === 1 ? '' : 's'}
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-400 truncate">
-              Wake word: &ldquo;{voice.wakePhrase}&rdquo; / &ldquo;Hey {voice.wakePhrase}&rdquo; · Monitors late arrivals, coordinates client follow-ups &amp; reschedules, and answers booking enquiries.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {/* 2-Tab Switcher: Chat | Questions */}
-          <div
-            role="tablist"
-            aria-label="Assistant sections"
-            className="inline-flex items-center rounded-xl border border-slate-700/80 bg-slate-950/90 p-0.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'chat'}
-              data-testid="assistant-tab-chat"
-              onClick={() => setActiveTab('chat')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-                activeTab === 'chat'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              Chat
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'questions'}
-              data-testid="assistant-tab-questions"
-              onClick={() => setActiveTab('questions')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-                activeTab === 'questions'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <BellRing className="h-3.5 w-3.5" />
-              Questions
-              {pendingInfoRequests.length > 0 && (
-                <span
-                  data-testid="assistant-tab-questions-badge"
-                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-black leading-tight ${
-                    activeTab === 'questions'
-                      ? 'bg-slate-950 text-amber-300'
-                      : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
-                  }`}
-                >
-                  {pendingInfoRequests.length}
-                </span>
-              )}
-            </button>
-          </div>
-
-          {activeAlerts.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleAckAllAlerts()}
-              disabled={ackingAlerts}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
-            >
-              {ackingAlerts ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              Acknowledge Alerts
-            </button>
-          )}
+      {/* Compact Single Top Bar */}
+      <div className="relative flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/90 px-3 py-2 shrink-0">
+        {/* Left: Chat | Questions pill switcher */}
+        <div
+          role="tablist"
+          aria-label="Assistant sections"
+          className="inline-flex items-center rounded-xl border border-slate-700/80 bg-slate-950/90 p-0.5 shrink-0"
+        >
           <button
             type="button"
-            onClick={() => void loadThread(false)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            role="tab"
+            aria-selected={activeTab === 'chat'}
+            data-testid="assistant-tab-chat"
+            onClick={() => setActiveTab('chat')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+              activeTab === 'chat'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
+            <MessageSquare className="h-3.5 w-3.5" />
+            Chat
           </button>
-        </div>
-      </div>
-
-      {/* Docked Live Voice & Walkthrough Bar */}
-      {!isUserAiDisabled && (
-        <div
-          data-testid="assistant-voice-walkthrough-bar"
-          className="relative border-b border-slate-800/90 bg-slate-900/75 px-4 py-2.5 shrink-0"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Voice Controls + Live Status */}
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <button
-                type="button"
-                data-testid={voice.active ? 'assistant-voice-stop-btn' : 'assistant-voice-start-btn'}
-                onClick={voice.toggle}
-                disabled={!voice.available || voice.state === 'connecting'}
-                title={voice.available ? 'Toggle GPT-Live voice' : 'Voice requires OPENAI_API_KEY on server'}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition-all disabled:opacity-45 cursor-pointer ${
-                  voice.active
-                    ? 'bg-pink-500 text-white shadow-[0_0_16px_rgba(236,72,153,0.45)] hover:bg-pink-400'
-                    : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'questions'}
+            data-testid="assistant-tab-questions"
+            onClick={() => setActiveTab('questions')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+              activeTab === 'questions'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <BellRing className="h-3.5 w-3.5" />
+            Questions
+            {pendingInfoRequests.length > 0 && (
+              <span
+                data-testid="assistant-tab-questions-badge"
+                className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-black leading-tight ${
+                  activeTab === 'questions'
+                    ? 'bg-slate-950 text-amber-300'
+                    : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
                 }`}
               >
-                {voice.state === 'connecting' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : voice.active ? (
-                  <MicOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Mic className="h-3.5 w-3.5" />
-                )}
+                {pendingInfoRequests.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Right: Diagnostic pill (only when ON), Compact Rachel Voice button, Tools menu */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {voice.diagnosticMode && (
+            <span
+              data-testid="assistant-diagnostic-mode-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <span className="hidden sm:inline">DIAGNOSTIC</span>
+              <span className="sm:hidden">DIAG</span>
+            </span>
+          )}
+
+          {!isUserAiDisabled && (
+            <button
+              type="button"
+              data-testid={voice.active ? 'assistant-voice-stop-btn' : 'assistant-voice-start-btn'}
+              onClick={voice.toggle}
+              disabled={!voice.available || voice.state === 'connecting'}
+              title={
+                !voice.available
+                  ? 'Voice requires OPENAI_API_KEY on server'
+                  : voice.active
+                    ? 'Stop Rachel voice'
+                    : 'Talk to Rachel'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition-all disabled:opacity-45 cursor-pointer ${
+                voice.active
+                  ? 'bg-pink-500 text-white shadow-[0_0_14px_rgba(236,72,153,0.45)] hover:bg-pink-400'
+                  : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+              }`}
+            >
+              {voice.state === 'connecting' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : voice.active ? (
+                <Square className="h-3 w-3 fill-current" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" />
+              )}
+              <span>
                 {voice.state === 'connecting'
                   ? 'Connecting…'
                   : voice.active
-                    ? 'Stop Rachel'
-                    : 'Talk to Rachel'}
-              </button>
+                    ? voice.state === 'speaking'
+                      ? 'Speaking'
+                      : voice.tourActive
+                        ? 'Stop'
+                        : 'Listening'
+                    : 'Rachel'}
+              </span>
+            </button>
+          )}
 
-              <button
-                type="button"
-                data-testid="assistant-start-guided-tour-btn"
-                disabled={agent.busy || voice.tourActive || sending}
-                onClick={() => void voice.startGuidedTour()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/30 disabled:opacity-45 cursor-pointer transition-colors"
-              >
-                <Compass className="h-3.5 w-3.5 text-amber-300" />
-                Start Full Guided Voice Tour with Rachel
-              </button>
-
-              {voice.active && (
-                <span
-                  data-testid="assistant-voice-state-badge"
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                    voice.state === 'speaking'
-                      ? 'border-pink-400/50 bg-pink-500/15 text-pink-200'
-                      : 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
-                  }`}
-                >
-                  <AudioLines className="h-3 w-3 animate-pulse" />
-                  {voice.state === 'speaking'
-                    ? 'Speaking'
-                    : voice.tourActive
-                      ? 'Guided Tour'
-                      : agent.busy
-                        ? 'Thinking'
-                        : 'Listening'}
-                  {voice.idleLeft !== null && voice.idleLeft <= 10 && (
-                    <span className="ml-0.5 text-amber-300">· {Math.max(voice.idleLeft, 0)}s</span>
-                  )}
-                </span>
-              )}
-
-              {voice.wakeListening && !voice.active && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                  <Ear className="h-3 w-3 animate-pulse" />
-                  “{voice.wakePhrase}”
-                </span>
-              )}
-
-              {(agent.busy || voice.tourActive) && (
-                <button
-                  type="button"
-                  data-testid="assistant-stop-walkthrough-btn"
-                  onClick={() => {
-                    voice.stopGuidedTour();
-                    agent.stop();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  Stop Walkthrough
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-testid="assistant-voice-settings-btn"
-                onClick={() => setVoiceSettingsOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-                  voiceSettingsOpen
-                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                    : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-                aria-expanded={voiceSettingsOpen}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Rachel Settings
-              </button>
-
-              {voice.diagnosticMode && (
-                <span
-                  data-testid="assistant-diagnostic-mode-badge"
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  DIAGNOSTIC MODE
-                </span>
-              )}
-
-              <button
-                type="button"
-                data-testid="assistant-diagnostics-btn"
-                onClick={() => voice.openDiagnostics(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 transition-colors cursor-pointer"
-              >
-                <Activity className="h-3.5 w-3.5" />
-                Diagnostics
-              </button>
-            </div>
-
-            {/* Quick Action & Walkthrough Chips */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="assistant-chip-next-booking"
-                disabled={sending || agent.busy}
-                onClick={() => void handleQuickChip("What's my next booking?", 'operational')}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-45 cursor-pointer"
-              >
-                <CalendarClock className="h-3 w-3 text-amber-400" />
-                What&apos;s my next booking?
-              </button>
-              <button
-                type="button"
-                data-testid="assistant-chip-today-tally"
-                disabled={sending || agent.busy}
-                onClick={() => void handleQuickChip("Today's tally", 'operational')}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-45 cursor-pointer"
-              >
-                <Sparkles className="h-3 w-3 text-emerald-400" />
-                Today&apos;s tally
-              </button>
-              <button
-                type="button"
-                data-testid="assistant-chip-tour"
-                disabled={sending || agent.busy}
-                onClick={() => void handleQuickChip('Tour my app', 'walkthrough')}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-45 cursor-pointer"
-              >
-                <Compass className="h-3 w-3 text-cyan-400" />
-                Tour my app
-              </button>
-              <button
-                type="button"
-                data-testid="assistant-chip-arrivals-walkthrough"
-                disabled={sending || agent.busy}
-                onClick={() => void handleQuickChip('Show me how to check arrivals', 'walkthrough')}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-800/90 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-45 cursor-pointer"
-              >
-                <Compass className="h-3 w-3 text-cyan-400" />
-                Show me how to check arrivals
-              </button>
-              {role === 'admin' && (
-                <button
-                  type="button"
-                  data-testid="assistant-chip-admin-sim"
-                  disabled={sending || agent.busy}
-                  onClick={() =>
-                    void handleQuickChip(
-                      'Take me to Settings and show the Full Assistant Simulation',
-                      'walkthrough',
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
-                >
-                  <Sparkles className="h-3 w-3 text-indigo-300" />
-                  Run Simulation
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Live Caption / Voice Error Strip */}
-          {(voice.caption || voice.error || (!voice.active && voice.notice)) && (
-            <div
-              data-testid="assistant-voice-caption-strip"
-              className={`mt-2 rounded-lg border px-3 py-1.5 text-[11px] ${
-                voice.error
-                  ? 'border-rose-500/40 bg-rose-950/60 text-rose-200'
-                  : 'border-cyan-500/25 bg-slate-950/80 text-slate-200'
+          {/* Compact Tools / More Menu */}
+          <div ref={toolsMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="assistant-tools-menu-btn"
+              onClick={() => setToolsMenuOpen((prev) => !prev)}
+              aria-expanded={toolsMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Assistant tools"
+              title="Assistant tools"
+              className={`relative inline-flex items-center justify-center rounded-xl border p-1.5 text-slate-300 transition-colors cursor-pointer ${
+                toolsMenuOpen || voiceSettingsOpen
+                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                  : 'border-slate-700 bg-slate-800/80 hover:bg-slate-800 hover:text-white'
               }`}
             >
+              <MoreVertical className="h-4 w-4" />
+              {activeAlerts.length > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-slate-900" />
+              )}
+            </button>
+
+            {toolsMenuOpen && (
+              <div
+                role="menu"
+                data-testid="assistant-tools-menu"
+                className="absolute right-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl backdrop-blur-md"
+              >
+                <div className="p-1.5 space-y-0.5">
+                  {!isUserAiDisabled && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="assistant-start-guided-tour-btn"
+                        disabled={agent.busy || voice.tourActive || sending}
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void voice.startGuidedTour();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-200 hover:bg-amber-500/15 disabled:opacity-45 cursor-pointer transition-colors"
+                      >
+                        <Compass className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <span>Start Guided Voice Tour</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="assistant-voice-settings-btn"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setVoiceSettingsOpen((prev) => !prev);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Settings className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span>Voice Settings</span>
+                        </span>
+                        {voiceSettingsOpen && (
+                          <span className="text-[10px] font-bold text-amber-300">Open</span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="assistant-diagnostics-btn"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          voice.openDiagnostics(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-cyan-200 hover:bg-cyan-500/15 cursor-pointer transition-colors"
+                      >
+                        <Activity className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                        <span>Diagnostics</span>
+                      </button>
+                    </>
+                  )}
+
+                  {activeAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={ackingAlerts}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        void handleAckAllAlerts();
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-200 hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        {ackingAlerts ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        )}
+                        <span>Acknowledge Alerts</span>
+                      </span>
+                      <span className="rounded-full bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-black text-amber-200">
+                        {activeAlerts.length}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={refreshing}
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      void loadThread(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 text-slate-400 ${refreshing ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+
+                  {role === 'admin' && !isUserAiDisabled && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="assistant-chip-admin-sim"
+                      disabled={sending || agent.busy}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        void handleQuickChip(
+                          'Take me to Settings and show the Full Assistant Simulation',
+                          'walkthrough',
+                        );
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-indigo-200 hover:bg-indigo-500/15 disabled:opacity-45 cursor-pointer transition-colors"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                      <span>Run Assistant Simulation</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Status readout footer */}
+                <div className="border-t border-slate-800 bg-slate-950/75 px-3 py-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {settings && (
+                      <span
+                        data-testid="assistant-workflow-status-pill"
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                          settings.appointmentWorkflowEnabled
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-slate-700 bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            settings.appointmentWorkflowEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                          }`}
+                        />
+                        {settings.appointmentWorkflowEnabled ? 'Autonomous Active' : 'Paused'}
+                      </span>
+                    )}
+                    {isUserAiDisabled && (
+                      <span
+                        data-testid="user-assistant-ai-off-badge"
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                        AI Off
+                      </span>
+                    )}
+                  </div>
+                  {voice.wakeListening && !voice.active && !isUserAiDisabled && (
+                    <p className="text-[10px] text-cyan-300/80 truncate">
+                      Wake word active: &ldquo;{voice.wakePhrase}&rdquo;
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Live-Only Thin Status / Caption Strip (hidden completely when idle) */}
+      {(voice.active || voice.tourActive || agent.busy || Boolean(voice.error)) && (
+        <div
+          data-testid="assistant-voice-caption-strip"
+          className={`flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] shrink-0 ${
+            voice.error
+              ? 'border-rose-500/40 bg-rose-950/60 text-rose-200'
+              : 'border-cyan-500/25 bg-slate-900/90 text-slate-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {voice.error ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            ) : (
+              <AudioLines
+                className={`h-3.5 w-3.5 shrink-0 animate-pulse ${
+                  voice.state === 'speaking' ? 'text-pink-400' : 'text-cyan-400'
+                }`}
+              />
+            )}
+            <span className="truncate">
               {voice.error
                 ? voice.error
                 : voice.caption
                   ? `“${voice.caption}”`
-                  : voice.notice}
-            </div>
-          )}
+                  : voice.state === 'speaking'
+                    ? 'Rachel is speaking…'
+                    : voice.tourActive
+                      ? 'Guided tour in progress…'
+                      : agent.busy
+                        ? 'Running walkthrough…'
+                        : 'Listening…'}
+            </span>
+            {voice.active && voice.idleLeft !== null && voice.idleLeft <= 10 && !voice.error && (
+              <span className="shrink-0 text-[10px] font-bold text-amber-300">
+                · {Math.max(voice.idleLeft, 0)}s
+              </span>
+            )}
+          </div>
 
-          {/* Voice Settings Popover */}
-          {voiceSettingsOpen && (
-            <div
-              data-testid="assistant-voice-settings-popover"
-              className="mt-2.5 grid gap-3 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-xl sm:grid-cols-2 lg:grid-cols-4"
+          {(agent.busy || voice.tourActive) && (
+            <button
+              type="button"
+              data-testid="assistant-stop-walkthrough-btn"
+              onClick={() => {
+                voice.stopGuidedTour();
+                agent.stop();
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
             >
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="assistant-voice-select"
-                  className="block text-[10px] font-bold uppercase tracking-wider text-slate-400"
-                >
-                  Voice (GPT-Live)
-                </label>
-                <select
-                  id="assistant-voice-select"
-                  data-testid="assistant-voice-select"
-                  value={voice.voice}
-                  disabled={voice.active || !voice.available}
-                  onChange={(e) => voice.setVoice(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs capitalize text-slate-100 disabled:opacity-50"
-                >
-                  {OPENAI_LIVE_VOICES.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                {!voice.available && (
-                  <p className="text-[10px] text-amber-300/90">
-                    Requires OPENAI_API_KEY on server.
-                  </p>
-                )}
-              </div>
+              <Square className="h-2.5 w-2.5 fill-current" />
+              Stop
+            </button>
+          )}
+        </div>
+      )}
 
-              <div className="space-y-1.5">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Wake Word
-                </span>
-                <div className="flex items-center justify-between gap-2">
-                  <input
-                    data-testid="assistant-wake-phrase-input"
-                    value={voice.wakePhrase}
-                    onChange={(e) => voice.setWakePhrase(e.target.value)}
-                    disabled={!voice.wakeSupported}
-                    aria-label="Wake phrase"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 disabled:opacity-45"
+      {/* Voice Settings Panel (opened from Tools menu) */}
+      {!isUserAiDisabled && voiceSettingsOpen && (
+        <div
+          data-testid="assistant-voice-settings-popover"
+          className="relative border-b border-slate-800 bg-slate-950/95 px-3.5 py-3 text-xs shrink-0"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
+              Rachel Voice Settings
+            </span>
+            <button
+              type="button"
+              onClick={() => setVoiceSettingsOpen(false)}
+              aria-label="Close voice settings"
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="assistant-voice-select"
+                className="block text-[10px] font-bold uppercase tracking-wider text-slate-400"
+              >
+                Voice (GPT-Live)
+              </label>
+              <select
+                id="assistant-voice-select"
+                data-testid="assistant-voice-select"
+                value={voice.voice}
+                disabled={voice.active || !voice.available}
+                onChange={(e) => voice.setVoice(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs capitalize text-slate-100 disabled:opacity-50"
+              >
+                {OPENAI_LIVE_VOICES.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              {!voice.available && (
+                <p className="text-[10px] text-amber-300/90">
+                  Requires OPENAI_API_KEY on server.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Wake Word
+              </span>
+              <div className="flex items-center justify-between gap-2">
+                <input
+                  data-testid="assistant-wake-phrase-input"
+                  value={voice.wakePhrase}
+                  onChange={(e) => voice.setWakePhrase(e.target.value)}
+                  disabled={!voice.wakeSupported}
+                  aria-label="Wake phrase"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 disabled:opacity-45"
+                />
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={voice.wakeEnabled}
+                  data-testid="assistant-wake-word-toggle"
+                  disabled={!voice.wakeSupported || !voice.available}
+                  onClick={() => voice.setWakeEnabled(!voice.wakeEnabled)}
+                  className={`relative h-5 w-10 shrink-0 rounded-full transition-colors disabled:opacity-35 cursor-pointer ${
+                    voice.wakeEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                      voice.wakeEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
                   />
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400">
+                {!voice.wakeSupported
+                  ? 'Unavailable in this WebView/browser.'
+                  : voice.wakeListening
+                    ? `Wake word: “${voice.wakePhrase}” / “Hey ${voice.wakePhrase}”`
+                    : voice.wakeHint
+                      ? voice.wakeHint
+                      : voice.wakeEnabled
+                        ? 'Paused while Rachel is active'
+                        : 'Off'}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Auto-Sleep
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {SLEEP_OPTIONS.map((sec) => (
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={voice.wakeEnabled}
-                    data-testid="assistant-wake-word-toggle"
-                    disabled={!voice.wakeSupported || !voice.available}
-                    onClick={() => voice.setWakeEnabled(!voice.wakeEnabled)}
-                    className={`relative h-5 w-10 shrink-0 rounded-full transition-colors disabled:opacity-35 cursor-pointer ${
-                      voice.wakeEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                    key={sec}
+                    onClick={() => voice.setSleepAfter(sec)}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                      voice.sleepAfter === sec
+                        ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700 text-slate-400 hover:text-slate-100'
                     }`}
                   >
-                    <span
-                      className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-                        voice.wakeEnabled ? 'translate-x-5' : 'translate-x-0.5'
-                      }`}
-                    />
+                    {sec === 0 ? 'Never' : sec < 60 ? `${sec}s` : `${sec / 60}m`}
                   </button>
-                </div>
-                <p className="text-[10px] text-slate-400">
-                  {!voice.wakeSupported
-                    ? 'Unavailable in this WebView/browser.'
-                    : voice.wakeListening
-                      ? `Wake word: “${voice.wakePhrase}” / “Hey ${voice.wakePhrase}”`
-                      : voice.wakeHint
-                        ? voice.wakeHint
-                        : voice.wakeEnabled
-                          ? `Paused while Rachel is active`
-                          : 'Off'}
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Auto-Sleep
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {SLEEP_OPTIONS.map((sec) => (
-                    <button
-                      type="button"
-                      key={sec}
-                      onClick={() => voice.setSleepAfter(sec)}
-                      className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-                        voice.sleepAfter === sec
-                          ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
-                          : 'border-slate-700 text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      {sec === 0 ? 'Never' : sec < 60 ? `${sec}s` : `${sec / 60}m`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Walkthrough Speed
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {(['slow', 'realistic', 'fast'] as AgentSpeed[]).map((spd) => (
-                    <button
-                      type="button"
-                      key={spd}
-                      onClick={() => agent.setSpeed(spd)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
-                        agent.speed === spd
-                          ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
-                          : 'border-slate-700 text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      {spd}
-                    </button>
-                  ))}
-                </div>
+                ))}
               </div>
             </div>
-          )}
+
+            <div className="space-y-1.5">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Walkthrough Speed
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {(['slow', 'realistic', 'fast'] as AgentSpeed[]).map((spd) => (
+                  <button
+                    type="button"
+                    key={spd}
+                    onClick={() => agent.setSpeed(spd)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
+                      agent.speed === spd
+                        ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700 text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    {spd}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

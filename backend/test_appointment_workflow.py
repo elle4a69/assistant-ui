@@ -1177,3 +1177,121 @@ def test_client_facing_sms_prompts_enforce_first_person_tori_persona(wf_env, mon
     # Prompt #2 (client reply classifier) must keep summary_for_staff staff-facing
     assert "summary_for_staff" in captured_system_prompts[1]
     assert "reply_to_client" in captured_system_prompts[1]
+
+
+def test_overdue_outreach_skips_duplicate_when_provider_message_id_already_exists(wf_env, monkeypatch):
+    """If a previous run already recorded provider_message_id == idempotency_key, skip gateway dispatch and advance case cleanly."""
+    TestingSession, _, stub_sms, _ = wf_env
+    start_hobart = datetime(2026, 12, 10, 14, 0, 0)
+    start_utc = hobart_naive_to_utc_naive(start_hobart)
+    now_utc = start_utc + timedelta(minutes=12)
+
+    db = TestingSession()
+    booking, thread = _seed_booking_and_thread(
+        db,
+        booking_id="bk-dup-msg",
+        start_hobart=start_hobart,
+        duration_minutes=30,
+        phone="+61412000111",
+        summary="Justin - 30min",
+    )
+    case = AppointmentWorkflowCase(
+        id="case-dup-msg",
+        booking_id=booking.id,
+        thread_id=thread.id,
+        sms_account_key="primary",
+        state="monitoring",
+        monitored_start_time=booking.start_time,
+        followup_count=0,
+    )
+    db.add(case)
+    # Simulate Message already committed right before a deploy/restart before case.followup_count was incremented
+    db.add(
+        Message(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            role="agent",
+            text="Hey Justin, still on your way for 2pm?",
+            provider_message_id="appt-wf:case-dup-msg:followup:1",
+            at=now_utc - timedelta(minutes=1),
+        )
+    )
+    db.commit()
+    db.close()
+
+    ai_calls = {"count": 0}
+    def _fail_if_called(_kw):
+        ai_calls["count"] += 1
+        raise AssertionError("OpenAI should not be called when outreach message already exists")
+
+    monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_fail_if_called))
+
+    processed = process_appointment_workflow_tick(now_utc=now_utc)
+    assert processed == 1
+    assert ai_calls["count"] == 0
+    assert len(stub_sms.sent) == 0
+
+    db = TestingSession()
+    refreshed = db.query(AppointmentWorkflowCase).filter_by(id="case-dup-msg").one()
+    assert refreshed.state == "awaiting_client_reply"
+    assert refreshed.followup_count == 1
+    assert refreshed.last_client_contact_at is not None
+    assert refreshed.requires_user_attention is False
+    db.close()
+
+
+def test_overdue_outreach_handles_android_gateway_409_duplicate_id_without_pausing(wf_env, monkeypatch):
+    """When Android SMS Gateway returns HTTP 409 duplicate ID on retry, workflow treats it as accepted and does not pause."""
+    from unittest.mock import Mock
+    import backend.mobilemessage_service as mm_svc
+
+    TestingSession, _, _, _ = wf_env
+    start_hobart = datetime(2026, 12, 10, 14, 0, 0)
+    start_utc = hobart_naive_to_utc_naive(start_hobart)
+    now_utc = start_utc + timedelta(minutes=12)
+
+    db = TestingSession()
+    booking, _thread = _seed_booking_and_thread(
+        db,
+        booking_id="bk-409-dup",
+        start_hobart=start_hobart,
+        duration_minutes=30,
+        phone="+61412000222",
+        summary="Justin - 30min",
+    )
+    booking_id = booking.id
+    db.close()
+
+    monkeypatch.setattr(
+        main,
+        "openai_client",
+        _StubOpenAIClient(lambda _kw: "Hey Justin, still on your way for 2pm?"),
+    )
+    # Route through real mobilemessage_service with mocked HTTP 409 duplicate-ID response
+    monkeypatch.setattr(main, "mobilemessage_service", mm_svc, raising=False)
+    monkeypatch.setattr(
+        mm_svc,
+        "load_config",
+        lambda: {
+            "outboundProvider": "android_gateway",
+            "androidGatewayEnabled": True,
+            "androidGatewayUrl": "https://sms-gateway-hub.fly.dev",
+            "androidGatewayUsername": "agw_user",
+            "androidGatewayPassword": "agw_pass",
+        },
+    )
+    conflict_resp = Mock()
+    conflict_resp.status_code = 409
+    conflict_resp.text = '{"message":"message with the same ID already exists"}'
+    conflict_resp.json.return_value = {"message": "message with the same ID already exists"}
+    monkeypatch.setattr(mm_svc.requests, "post", Mock(return_value=conflict_resp))
+
+    processed = process_appointment_workflow_tick(now_utc=now_utc)
+    assert processed == 1
+
+    db = TestingSession()
+    case = db.query(AppointmentWorkflowCase).filter_by(booking_id=booking_id).one()
+    assert case.state == "awaiting_client_reply"
+    assert case.followup_count == 1
+    assert case.requires_user_attention is False
+    db.close()

@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import os
 import re
 import urllib.parse
@@ -8,6 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from requests.auth import HTTPBasicAuth
+
+logger = logging.getLogger(__name__)
 
 def redact_phone_numbers(text: Optional[str]) -> str:
     """Lazy leaf delegator so mobilemessage_service never triggers circular service imports at load time."""
@@ -376,6 +379,46 @@ def apply_gateway_dispatch_metadata(msg: Any, dispatch_result: Optional[Dict[str
     msg.delivery_status = gateway_state or None
 
 
+def _parse_android_gateway_duplicate_id_conflict(
+    resp: Any,
+    msg_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Treat HTTP 409 duplicate message ID on an idempotent send as already-accepted success."""
+    if getattr(resp, "status_code", None) != 409 or not msg_id:
+        return None
+    data: Dict[str, Any] = {}
+    try:
+        parsed_json = resp.json()
+        if isinstance(parsed_json, dict):
+            data = parsed_json
+    except ValueError:
+        data = {}
+
+    detail_parts = [
+        str(data.get("message") or ""),
+        str(data.get("error") or ""),
+        str(data.get("detail") or ""),
+        str(getattr(resp, "text", "") or ""),
+    ]
+    combined = " ".join(part for part in detail_parts if part).lower()
+    if "already exists" not in combined and "same id" not in combined:
+        return None
+
+    logger.info(
+        "Android SMS Gateway returned HTTP 409 duplicate message ID (%s); treating as idempotent already-accepted send.",
+        msg_id,
+    )
+    return {
+        "status": "success",
+        "provider": "android_gateway",
+        "gatewayState": "",
+        "gatewayMessageId": msg_id,
+        "already_exists": True,
+        "idempotent_duplicate": True,
+        "data": data,
+    }
+
+
 def _send_via_android_gateway(
     cfg: Dict[str, Any],
     clean_to: str,
@@ -455,6 +498,9 @@ def _send_via_android_gateway(
                 "gatewayMessageId": gateway_msg_id,
                 "data": data,
             }
+        duplicate_result = _parse_android_gateway_duplicate_id_conflict(resp, msg_id)
+        if duplicate_result is not None:
+            return duplicate_result
         return {
             "status": "error",
             "provider": "android_gateway",
@@ -663,6 +709,9 @@ def _send_via_android_gateway_mms(
                 "gatewayMessageId": gateway_msg_id,
                 "data": data,
             }
+        duplicate_result = _parse_android_gateway_duplicate_id_conflict(resp, msg_id)
+        if duplicate_result is not None:
+            return duplicate_result
         return {
             "status": "error",
             "provider": "android_gateway",

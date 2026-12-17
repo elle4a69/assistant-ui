@@ -2682,6 +2682,39 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                         continue
 
                 # 6. Outreach / follow-up cadence
+                attempt_num = int(case.followup_count or 0) + 1
+                idempotency_key = f"appt-wf:{case.id}:followup:{attempt_num}"
+                existing_outreach = (
+                    db.query(Message)
+                    .filter(
+                        Message.thread_id == thread_id,
+                        Message.provider_message_id == idempotency_key,
+                    )
+                    .first()
+                    if thread_id
+                    else None
+                )
+                if existing_outreach is not None:
+                    contacted_at = existing_outreach.at or now
+                    case.followup_count = attempt_num
+                    case.state = "awaiting_client_reply"
+                    case.last_client_contact_at = contacted_at
+                    case.next_followup_at = (
+                        contacted_at + timedelta(minutes=followup_interval)
+                        if attempt_num < max_followups
+                        else None
+                    )
+                    case.updated_at = now
+                    logger.info(
+                        "Skipping duplicate overdue outreach dispatch for case %s attempt %s (message %s already recorded).",
+                        case.id,
+                        attempt_num,
+                        existing_outreach.id,
+                    )
+                    db.commit()
+                    processed += 1
+                    continue
+
                 should_send = False
                 if case.followup_count == 0:
                     # Respect 30-minute ETA request cooldown (e.g. recent 1-hour reminder)
@@ -2704,7 +2737,6 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                 if not should_send:
                     continue
 
-                attempt_num = int(case.followup_count or 0) + 1
                 client_name, service_name, _ = _parse_summary_parts(booking.summary or "")
                 start_label = booking.start_time.strftime("%I:%M %p").lstrip("0")
                 transcript = _load_recent_thread_transcript(db, thread_id)
@@ -2739,7 +2771,6 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
                     processed += 1
                     continue
 
-                idempotency_key = f"appt-wf:{case.id}:followup:{attempt_num}"
                 ok, err_msg = _send_workflow_sms(
                     db,
                     phone=booking.customer_phone,
@@ -4406,7 +4437,6 @@ def handle_user_enquiry_message(
             target_thread = _resolve_booking_thread(db, target_booking)
             target_thread_id = target_thread.id if target_thread else target_booking.thread_id
             target_account = target_booking.sms_account_key or (target_thread.sms_account_key if target_thread else "primary") or "primary"
-            admin_paused, manual_at = is_admin_takeover_paused(db, target_thread_id, action_now)
             notify_client = bool(raw_action.get("notifyClient", True))
             message_intent = _scrub_text(raw_action.get("messageIntent")) if raw_action.get("messageIntent") else ""
             action_note = (
@@ -4432,40 +4462,7 @@ def handle_user_enquiry_message(
                     if action_type == "send_followup"
                     else {"etaCooldownActive": False}
                 )
-                if admin_paused:
-                    mins_ago = (
-                        max(0, int(round((action_now.replace(tzinfo=None) - manual_at.replace(tzinfo=None)).total_seconds() / 60.0)))
-                        if manual_at is not None
-                        else 0
-                    )
-                    pause_note = (
-                        f"Admin is currently messaging {target_label} directly "
-                        f"(last manual reply {mins_ago} min ago), so I didn't send an SMS to avoid talking over them."
-                    )
-                    record_audit_log(
-                        db,
-                        booking_id=target_booking.id,
-                        event_type="admin_takeover_paused",
-                        actor=sender_role,
-                        summary=pause_note,
-                        details={"requestedAction": action_type, "lastManualReplyAt": _format_utc_iso(manual_at)},
-                        created_at=action_now,
-                    )
-                    assistant_msg, _ = post_assistant_message(
-                        db,
-                        sender="assistant",
-                        text_body=pause_note,
-                        booking_id=target_booking.id,
-                        metadata=_with_source({
-                            "actionBlocked": "admin_takeover_paused",
-                            "actionBookingId": target_booking.id,
-                        }),
-                        requires_alert=False,
-                        created_at=action_now,
-                    )
-                    db.commit()
-                    db.refresh(assistant_msg)
-                elif action_type == "send_followup" and eta_status_action.get("etaCooldownActive"):
+                if action_type == "send_followup" and eta_status_action.get("etaCooldownActive"):
                     mins_since = eta_status_action.get("minutesSinceLastEtaRequest")
                     cooldown_note = (
                         f"I already sent an ETA check-in to {target_label} {mins_since} minutes ago "
@@ -4617,33 +4614,27 @@ def handle_user_enquiry_message(
                     )
 
                     sms_suffix = ""
-                    if notify_client:
-                        if admin_paused:
-                            sms_suffix = (
-                                f" (Updated the calendar to {new_slot_label}, but didn't text "
-                                f"{target_label} because Admin is currently messaging them directly.)"
-                            )
-                        elif (target_booking.customer_phone or "").strip():
-                            transcript = _load_recent_thread_transcript(db, target_thread_id)
-                            sms_ok, _ = _send_post_commit_confirmation_sms(
-                                db,
-                                booking=target_booking,
-                                case=case,
-                                account_key=target_account,
-                                thread_id=target_thread_id,
-                                idempotency_key=f"appt-wf:{case.id}:chat-resched:{int(action_now.timestamp())}",
-                                now_utc=action_now,
-                                action_description=f"Rescheduled {target_label} to {new_slot_label}",
-                                task_directive=f"Let the client know casually and warmly that their booking has been moved to {new_slot_label}.",
-                                user_prompt=(
-                                    f"Booking: {target_label}\n"
-                                    f"New time: {new_slot_label}\n"
-                                    f"Extra context: {action_note}\n"
-                                    f"Recent SMS thread:\n{transcript}"
-                                ),
-                            )
-                            if not sms_ok:
-                                sms_suffix = " (Calendar updated, but confirmation SMS could not be sent.)"
+                    if notify_client and (target_booking.customer_phone or "").strip():
+                        transcript = _load_recent_thread_transcript(db, target_thread_id)
+                        sms_ok, _ = _send_post_commit_confirmation_sms(
+                            db,
+                            booking=target_booking,
+                            case=case,
+                            account_key=target_account,
+                            thread_id=target_thread_id,
+                            idempotency_key=f"appt-wf:{case.id}:chat-resched:{int(action_now.timestamp())}",
+                            now_utc=action_now,
+                            action_description=f"Rescheduled {target_label} to {new_slot_label}",
+                            task_directive=f"Let the client know casually and warmly that their booking has been moved to {new_slot_label}.",
+                            user_prompt=(
+                                f"Booking: {target_label}\n"
+                                f"New time: {new_slot_label}\n"
+                                f"Extra context: {action_note}\n"
+                                f"Recent SMS thread:\n{transcript}"
+                            ),
+                        )
+                        if not sms_ok:
+                            sms_suffix = " (Calendar updated, but confirmation SMS could not be sent.)"
 
                     final_text = f"{reply_text}{sms_suffix}"
                     assistant_msg, _ = post_assistant_message(
@@ -4682,32 +4673,26 @@ def handle_user_enquiry_message(
                     )
 
                 sms_suffix = ""
-                if notify_client:
-                    if admin_paused:
-                        sms_suffix = (
-                            f" (Cancelled {target_label} on the calendar, but didn't text the client "
-                            "because Admin is currently messaging them directly.)"
-                        )
-                    elif (target_booking.customer_phone or "").strip():
-                        transcript = _load_recent_thread_transcript(db, target_thread_id)
-                        sms_ok, _ = _send_post_commit_confirmation_sms(
-                            db,
-                            booking=target_booking,
-                            case=case,
-                            account_key=target_account,
-                            thread_id=target_thread_id,
-                            idempotency_key=f"appt-wf:{case.id}:chat-cancel:{int(action_now.timestamp())}",
-                            now_utc=action_now,
-                            action_description=f"Cancelled {target_label}",
-                            task_directive="Let the client know warmly and briefly that their appointment has been cancelled.",
-                            user_prompt=(
-                                f"Booking: {target_label}\n"
-                                f"Extra context: {action_note}\n"
-                                f"Recent SMS thread:\n{transcript}"
-                            ),
-                        )
-                        if not sms_ok:
-                            sms_suffix = " (Booking cancelled, but notification SMS could not be sent.)"
+                if notify_client and (target_booking.customer_phone or "").strip():
+                    transcript = _load_recent_thread_transcript(db, target_thread_id)
+                    sms_ok, _ = _send_post_commit_confirmation_sms(
+                        db,
+                        booking=target_booking,
+                        case=case,
+                        account_key=target_account,
+                        thread_id=target_thread_id,
+                        idempotency_key=f"appt-wf:{case.id}:chat-cancel:{int(action_now.timestamp())}",
+                        now_utc=action_now,
+                        action_description=f"Cancelled {target_label}",
+                        task_directive="Let the client know warmly and briefly that their appointment has been cancelled.",
+                        user_prompt=(
+                            f"Booking: {target_label}\n"
+                            f"Extra context: {action_note}\n"
+                            f"Recent SMS thread:\n{transcript}"
+                        ),
+                    )
+                    if not sms_ok:
+                        sms_suffix = " (Booking cancelled, but notification SMS could not be sent.)"
 
                 confirm_text = (action_result.get("assistantMessage") or {}).get("text") or ""
                 combined_text = (
@@ -5251,12 +5236,6 @@ def execute_user_case_action(
     elif normalized_action in ("send_followup", "send_message"):
         if not (booking.customer_phone or "").strip():
             raise HTTPException(status_code=400, detail="No customer phone number on file for this booking.")
-        admin_paused, _ = is_admin_takeover_paused(db, case.thread_id, now_utc)
-        if admin_paused:
-            raise HTTPException(
-                status_code=409,
-                detail="Admin is currently messaging this client directly; outbound SMS paused.",
-            )
         transcript = _load_recent_thread_transcript(db, case.thread_id)
         directive = (
             "Draft a relaxed, natural follow-up text checking in on this client for their appointment "
