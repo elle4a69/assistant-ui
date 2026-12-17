@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import json
 import logging
@@ -11,9 +12,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
+import requests
 
 try:
     from backend.services.auth_service import resolve_request_role
@@ -260,12 +261,13 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     }
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as hc:
-            resp = await hc.post(
-                "https://api.openai.com/v1/live/sessions",
-                json=body,
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
+        resp = await asyncio.to_thread(
+            requests.post,
+            "https://api.openai.com/v1/live/sessions",
+            json=body,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=20.0,
+        )
     except Exception as exc:
         logger.exception("OpenAI GPT-Live session request failed")
         raise HTTPException(
@@ -273,7 +275,7 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
             detail=f"GPT-Live session request failed: {redact_phone_numbers(str(exc))[:200]}",
         ) from exc
 
-    if resp.is_error:
+    if not resp.ok:
         logger.error("OpenAI GPT-Live session error (%s): %s", resp.status_code, resp.text[:300])
         raise HTTPException(
             status_code=502,

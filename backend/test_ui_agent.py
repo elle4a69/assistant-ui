@@ -6,8 +6,8 @@ import json
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
-import httpx
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -125,24 +125,24 @@ def test_openai_live_session_relays_gpt_live_1_and_fails_closed(isolated_clients
 
     captured: List[Dict[str, Any]] = []
 
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: Dict[str, Any] | None = None, text: str = ""):
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 400
+            self._payload = payload or {}
+            self.text = text or json.dumps(self._payload)
 
-        async def __aenter__(self):
-            return self
+        def json(self) -> Dict[str, Any]:
+            return self._payload
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        return FakeResponse(
+            200,
+            {"id": "sess_123", "transport": {"type": "webrtc", "sdp": "v=0\r\nanswer"}},
+        )
 
-        async def post(self, url, json=None, headers=None):
-            captured.append({"url": url, "json": json, "headers": headers})
-            return httpx.Response(
-                200,
-                json={"id": "sess_123", "transport": {"type": "webrtc", "sdp": "v=0\r\nanswer"}},
-            )
-
-    monkeypatch.setattr(ui_agent_routes.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(ui_agent_routes.requests, "post", fake_post)
 
     for label, client in (("user", user_client), ("admin", admin_client)):
         res = client.post(
@@ -157,11 +157,29 @@ def test_openai_live_session_relays_gpt_live_1_and_fails_closed(isolated_clients
         req = captured[idx]
         assert req["url"] == "https://api.openai.com/v1/live/sessions"
         assert req["headers"]["Authorization"] == "Bearer sk-test-live"
+        assert req["timeout"] == 20.0
         session_cfg = req["json"]["session"]
         assert session_cfg["model"] == "gpt-live-1"
         assert session_cfg["delegation"] == {"type": "client"}
         assert session_cfg["audio"] == {"output": {"voice": "marin"}}
         assert expected_marker in session_cfg["instructions"]
+
+    # Upstream HTTP error fails closed with 502
+    monkeypatch.setattr(
+        ui_agent_routes.requests,
+        "post",
+        lambda *a, **kw: FakeResponse(500, text="upstream boom"),
+    )
+    r_err = user_client.post("/api/ui-agent/voice/openai/session", json={"sdp": "v=0\r\n"})
+    assert r_err.status_code == 502
+
+    # Upstream network exception fails closed with 502
+    def raise_conn_err(*a, **kw):
+        raise requests.ConnectionError("network down")
+
+    monkeypatch.setattr(ui_agent_routes.requests, "post", raise_conn_err)
+    r_net = user_client.post("/api/ui-agent/voice/openai/session", json={"sdp": "v=0\r\n"})
+    assert r_net.status_code == 502
 
 
 def _parse_sse_events(text: str) -> List[Dict[str, Any]]:
