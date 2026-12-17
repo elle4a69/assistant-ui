@@ -6,6 +6,8 @@ export interface StreamChatResult {
   actions: AgentAction[];
   continue: boolean;
   thread_updated?: boolean;
+  diagnostic_report?: Record<string, unknown>;
+  diagnostic_mode?: boolean;
 }
 
 export const streamChat = async (

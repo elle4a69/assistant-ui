@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useAgent } from './AgentProvider';
-import { isDiagnosticModeRequest, recordRachelDiagEvent } from './diagnostics';
+import { recordRachelDiagEvent } from './diagnostics';
 import {
   DEMO_QUESTION_ANSWER_TEXT,
   GUIDED_TOUR_CHAPTERS,
@@ -67,6 +67,18 @@ export interface VoiceStartOptions {
   onReady?: () => void;
 }
 
+export interface BackendDiagnosticReport {
+  verdict: 'Working' | 'Degraded' | 'Broken' | 'Cached' | string;
+  summary: string;
+  working?: string[];
+  not_working?: string[];
+  cannot_do?: string;
+  next_step?: string;
+  throttled?: boolean;
+  terminal?: boolean;
+  details?: Record<string, unknown>;
+}
+
 export interface VoiceContextValue {
   apiBase: string;
   available: boolean;
@@ -105,6 +117,10 @@ export interface VoiceContextValue {
   diagnosticsRunNonce: number;
   openDiagnostics: (autoRun?: boolean) => void;
   closeDiagnostics: () => void;
+  diagnosticMode: boolean;
+  setDiagnosticMode: (enabled: boolean) => Promise<boolean>;
+  lastBackendDiagnosticReport: BackendDiagnosticReport | null;
+  runBackendDiagnosticReport: () => Promise<BackendDiagnosticReport | null>;
 }
 
 const VoiceCtx = createContext<VoiceContextValue | null>(null);
@@ -227,7 +243,16 @@ export function VoiceProvider({
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsAutoRun, setDiagnosticsAutoRun] = useState(false);
   const [diagnosticsRunNonce, setDiagnosticsRunNonce] = useState(0);
+  const [diagnosticMode, setDiagnosticModeState] = useState(false);
+  const [lastBackendDiagnosticReport, setLastBackendDiagnosticReport] =
+    useState<BackendDiagnosticReport | null>(null);
+  const [webrtcIceState, setWebrtcIceState] = useState<string>('new');
+  const [currentRoute, setCurrentRoute] = useState<string>(() =>
+    typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/assistant',
+  );
   const wakeExplicitToggleRef = useRef(false);
+  const snapshotTimerRef = useRef<number | null>(null);
+  const startVoiceRef = useRef<(opts?: VoiceStartOptions) => Promise<void>>(async () => {});
 
   const openDiagnostics = useCallback((autoRun = true) => {
     recordRachelDiagEvent('diag_modal_open', `autoRun=${autoRun}`);
@@ -573,6 +598,16 @@ export function VoiceProvider({
       .catch(() => {
         // leave unavailable on network error
       });
+    fetch(`${apiBase}/diagnostic-mode`, { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { diagnostic_mode?: boolean; enabled?: boolean } | null) => {
+        if (!cancelled && data) {
+          setDiagnosticModeState(Boolean(data.diagnostic_mode ?? data.enabled));
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
     return () => {
       cancelled = true;
       tourAbortRef.current?.abort();
@@ -598,6 +633,142 @@ export function VoiceProvider({
     };
   }, [apiBase]);
 
+  const getCurrentSessionId = useCallback((): string | undefined => {
+    try {
+      return localStorage.getItem('ui_agent_session') || undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const setDiagnosticMode = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      const res = await fetch(`${apiBase}/diagnostic-mode`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ diagnostic_mode: enabled, enabled }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(errBody.detail || `Failed to update diagnostic mode (HTTP ${res.status})`);
+      }
+      const data = (await res.json()) as { diagnostic_mode?: boolean; enabled?: boolean };
+      const next = Boolean(data.diagnostic_mode ?? data.enabled ?? enabled);
+      setDiagnosticModeState(next);
+      recordRachelDiagEvent('diagnostic_mode_toggled', `enabled=${next}`);
+      // Reconnect gpt-live-1 immediately if live voice is active so diagnostic voice instructions take effect
+      if (conn.current) {
+        const activeConn = conn.current;
+        conn.current = null;
+        activeConn.stop();
+        window.setTimeout(() => {
+          void startVoiceRef.current({ greet: false });
+        }, 180);
+      }
+      return next;
+    },
+    [apiBase],
+  );
+
+  const runBackendDiagnosticReport = useCallback(async (): Promise<BackendDiagnosticReport | null> => {
+    const res = await fetch(`${apiBase}/diagnostics/run`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: getCurrentSessionId(),
+        include_tool_log: true,
+        page_state: {
+          path: typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/assistant',
+        },
+      }),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { detail?: string };
+      throw new Error(errBody.detail || `Backend diagnostics failed (HTTP ${res.status})`);
+    }
+    const report = (await res.json()) as BackendDiagnosticReport;
+    setLastBackendDiagnosticReport(report);
+    window.dispatchEvent(new CustomEvent('assistant-thread-updated'));
+    return report;
+  }, [apiBase, getCurrentSessionId]);
+
+  useEffect(() => {
+    const onDiagUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        diagnostic_mode?: boolean;
+        diagnostic_report?: BackendDiagnosticReport;
+      }>).detail;
+      if (!detail) return;
+      if (typeof detail.diagnostic_mode === 'boolean') {
+        setDiagnosticModeState(detail.diagnostic_mode);
+      }
+      if (detail.diagnostic_report && typeof detail.diagnostic_report === 'object') {
+        setLastBackendDiagnosticReport(detail.diagnostic_report);
+      }
+    };
+    window.addEventListener('ui-agent-diagnostic-update', onDiagUpdate);
+    return () => window.removeEventListener('ui-agent-diagnostic-update', onDiagUpdate);
+  }, []);
+
+  // Track SPA route changes for client snapshot reporting
+  useEffect(() => {
+    const updateRoute = () => {
+      const next = `${window.location.pathname}${window.location.search}`;
+      setCurrentRoute((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('popstate', updateRoute);
+    const interval = window.setInterval(updateRoute, 1500);
+    return () => {
+      window.removeEventListener('popstate', updateRoute);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  // Debounced, non-blocking client-state snapshot sync to backend
+  useEffect(() => {
+    if (snapshotTimerRef.current !== null) {
+      window.clearTimeout(snapshotTimerRef.current);
+    }
+    snapshotTimerRef.current = window.setTimeout(() => {
+      snapshotTimerRef.current = null;
+      void fetch(`${apiBase}/client-state`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: getCurrentSessionId(),
+          route: currentRoute,
+          voice_state: state,
+          webrtc_ice_state: webrtcIceState,
+          wake_word_enabled: wakeEnabled,
+          wake_word_listening: wakeListening,
+          active_tour: tourActive,
+          last_client_error: error || null,
+        }),
+      }).catch(() => {
+        // non-blocking telemetry
+      });
+    }, 400);
+    return () => {
+      if (snapshotTimerRef.current !== null) {
+        window.clearTimeout(snapshotTimerRef.current);
+        snapshotTimerRef.current = null;
+      }
+    };
+  }, [
+    apiBase,
+    currentRoute,
+    state,
+    webrtcIceState,
+    wakeEnabled,
+    wakeListening,
+    tourActive,
+    error,
+    getCurrentSessionId,
+  ]);
+
   const startGuidedTourRef = useRef<() => Promise<void>>(async () => {});
 
   const onDelegate = useCallback(
@@ -607,11 +778,6 @@ export function VoiceProvider({
         return;
       }
       setCaption('');
-      if (isDiagnosticModeRequest(text)) {
-        openDiagnostics(true);
-        reply('Opening Diagnostic Mode now and running all checks.');
-        return;
-      }
       if (isGuidedTourRequest(text)) {
         reply('Starting the guided tour now.');
         void startGuidedTourRef.current();
@@ -620,7 +786,7 @@ export function VoiceProvider({
       const said = await sendRef.current(text, { source: 'voice' });
       reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
     },
-    [openDiagnostics],
+    [],
   );
 
   const start = useCallback(
@@ -696,9 +862,13 @@ export function VoiceProvider({
             touch();
             setState(st);
           },
+          onIceState: (ice) => {
+            setWebrtcIceState(ice);
+          },
           onEnd: () => {
             stopGreetingAudio();
             conn.current = null;
+            setWebrtcIceState('closed');
             if (!tourAbortRef.current) {
               setState('off');
             }
@@ -725,6 +895,8 @@ export function VoiceProvider({
       stopGreetingAudio,
     ],
   );
+
+  startVoiceRef.current = start;
 
   const startGuidedTour = useCallback(async () => {
     // Synchronously unlock audio element on user click gesture
@@ -1206,6 +1378,10 @@ export function VoiceProvider({
     diagnosticsRunNonce,
     openDiagnostics,
     closeDiagnostics,
+    diagnosticMode,
+    setDiagnosticMode,
+    lastBackendDiagnosticReport,
+    runBackendDiagnosticReport,
   };
 
   return <VoiceCtx.Provider value={value}>{children}</VoiceCtx.Provider>;

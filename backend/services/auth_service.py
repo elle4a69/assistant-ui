@@ -91,6 +91,10 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
     ("POST", re.compile(r"^/api/ui-agent/voice/tts$")),
     ("POST", re.compile(r"^/api/ui-agent/chat/stream$")),
     ("GET", re.compile(r"^/api/ui-agent/diagnostics$")),
+    ("GET", re.compile(r"^/api/ui-agent/diagnostic-mode$")),
+    ("PATCH", re.compile(r"^/api/ui-agent/diagnostic-mode$")),
+    ("POST", re.compile(r"^/api/ui-agent/client-state$")),
+    ("POST", re.compile(r"^/api/ui-agent/diagnostics/run$")),
 )
 
 

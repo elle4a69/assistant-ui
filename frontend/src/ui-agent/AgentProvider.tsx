@@ -246,6 +246,16 @@ export function AgentProvider({
           if (data.thread_updated) {
             window.dispatchEvent(new CustomEvent('assistant-thread-updated'));
           }
+          if (data.diagnostic_report !== undefined || typeof data.diagnostic_mode === 'boolean') {
+            window.dispatchEvent(
+              new CustomEvent('ui-agent-diagnostic-update', {
+                detail: {
+                  diagnostic_mode: data.diagnostic_mode,
+                  diagnostic_report: data.diagnostic_report,
+                },
+              }),
+            );
+          }
           if (data.say) {
             upsert(() => data.say);
             said.push(data.say);

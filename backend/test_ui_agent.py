@@ -1064,3 +1064,268 @@ def test_ui_agent_diagnostics_snapshot_for_admin_user_test_user_and_anon(isolate
         "threadScope": "test_user:frank",
     }
     assert d_frank["activeSessionHistoryKeys"] == 2
+
+
+def test_diagnostic_mode_toggle_per_user_isolation(isolated_clients):
+    """GET/PATCH /api/ui-agent/diagnostic-mode is strictly isolated across tori, frank, and admin."""
+    admin_client, user_client, anon_client = isolated_clients
+
+    assert anon_client.get("/api/ui-agent/diagnostic-mode").status_code == 401
+    assert anon_client.patch("/api/ui-agent/diagnostic-mode", json={"enabled": True}).status_code == 401
+
+    frank_client = TestClient(main.app)
+    assert frank_client.post("/api/auth/login", json={"username": "frank", "password": "frank"}).status_code == 200
+
+    # Defaults to False for all callers
+    assert admin_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+    assert user_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+    assert frank_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+
+    # Enabling for frank does not affect tori or admin
+    r_frank = frank_client.patch("/api/ui-agent/diagnostic-mode", json={"diagnostic_mode": True})
+    assert r_frank.status_code == 200
+    assert r_frank.json() == {"diagnostic_mode": True, "enabled": True}
+    assert user_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+    assert admin_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+
+    # Enabling for tori via {"enabled": True} leaves admin False
+    r_tori = user_client.patch("/api/ui-agent/diagnostic-mode", json={"enabled": True})
+    assert r_tori.status_code == 200
+    assert r_tori.json() == {"diagnostic_mode": True, "enabled": True}
+    assert admin_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": False, "enabled": False}
+
+    # Disabling for frank restores False
+    r_frank_off = frank_client.patch("/api/ui-agent/diagnostic-mode", json={"enabled": False})
+    assert r_frank_off.status_code == 200
+    assert r_frank_off.json() == {"diagnostic_mode": False, "enabled": False}
+    assert user_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": True, "enabled": True}
+
+
+def test_client_state_and_run_diagnostics_8_steps_and_thread_dedupe(isolated_clients, monkeypatch):
+    """POST /client-state + POST /diagnostics/run executes all 8 live checks, persists Markdown with 30s dedupe, and isolates frank."""
+    admin_client, user_client, anon_client = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-diag")
+
+    assert anon_client.post("/api/ui-agent/client-state", json={"route": "/assistant"}).status_code == 401
+    assert anon_client.post("/api/ui-agent/diagnostics/run", json={}).status_code == 401
+
+    frank_client = TestClient(main.app)
+    assert frank_client.post("/api/auth/login", json={"username": "frank", "password": "frank"}).status_code == 200
+
+    # Save benign client error for tori (should NOT degrade verdict)
+    cs_benign = user_client.post(
+        "/api/ui-agent/client-state",
+        json={
+            "session_id": "s-tori-diag",
+            "route": "/bookings?tab=availability",
+            "voice_state": "listening",
+            "webrtc_ice_state": "connected",
+            "wake_word_enabled": True,
+            "wake_word_listening": True,
+            "active_tour": False,
+            "visible_element_count": 18,
+            "last_client_error": "AbortError: user cancelled",
+            "error_code": "ABORT_ERR",
+        },
+    )
+    assert cs_benign.status_code == 200
+    assert cs_benign.json() == {"ok": True}
+
+    run1 = user_client.post(
+        "/api/ui-agent/diagnostics/run",
+        json={"session_id": "s-tori-diag", "include_tool_log": True},
+    )
+    assert run1.status_code == 200
+    rep1 = run1.json()
+    assert rep1["verdict"] == "Working"
+    assert rep1["cannot_do"] == "No shell, no source code, no direct git/infra access"
+    details = rep1["details"]
+    expected_steps = {
+        "step_1_session",
+        "step_2_tool_inventory",
+        "step_3_tool_log",
+        "step_4_ui_state",
+        "step_5_navigation",
+        "step_6_memory_and_thread",
+        "step_7_errors_concurrency",
+        "step_8_permissions",
+    }
+    assert set(details.keys()) == expected_steps
+    assert details["step_1_session"]["openai_key_configured"] is True
+    assert details["step_2_tool_inventory"]["missing_tools"] == []
+    assert details["step_2_tool_inventory"]["knowledge"]["loaded"] is True
+    assert details["step_4_ui_state"]["current_route"] == "/bookings?tab=availability"
+    assert details["step_4_ui_state"]["webrtc_ice_state"] == "connected"
+    assert details["step_5_navigation"]["route_allowed"] is True
+    assert details["step_7_errors_concurrency"]["recent_error_count"] == 0
+    assert details["step_8_permissions"]["role"] == "user"
+    assert details["step_8_permissions"]["username"] == "tori"
+    assert details["step_8_permissions"]["has_operational_access"] is True
+
+    # Run a second time immediately -> bypass_cooldown=True still executes, but 30s thread dedupe avoids duplicate thread message
+    run2 = user_client.post(
+        "/api/ui-agent/diagnostics/run",
+        json={"session_id": "s-tori-diag", "include_tool_log": True},
+    )
+    assert run2.status_code == 200
+    assert run2.json()["verdict"] == "Working"
+
+    # Run for frank with a non-benign client error -> Degraded verdict and strictly isolated to frank's threadScope
+    frank_client.post(
+        "/api/ui-agent/client-state",
+        json={
+            "session_id": "s-frank-diag",
+            "route": "/assistant",
+            "voice_state": "off",
+            "last_client_error": "WebRTC SDP negotiation failed with 502",
+            "error_code": "WEBRTC_502",
+        },
+    )
+    run_frank = frank_client.post(
+        "/api/ui-agent/diagnostics/run",
+        json={"session_id": "s-frank-diag", "include_tool_log": True},
+    )
+    assert run_frank.status_code == 200
+    rep_frank = run_frank.json()
+    assert rep_frank["verdict"] == "Degraded"
+    assert rep_frank["details"]["step_7_errors_concurrency"]["recent_error_count"] == 1
+    assert rep_frank["details"]["step_6_memory_and_thread"]["thread_scope"] == "test_user:frank"
+
+    with core_db.db_session() as db:
+        diag_msgs = (
+            db.query(AppointmentAssistantMessage)
+            .filter(AppointmentAssistantMessage.text.contains("### System Diagnostic Report"))
+            .all()
+        )
+        tori_msgs = [m for m in diag_msgs if "test_user:frank" not in (m.metadata_json or "")]
+        frank_msgs = [m for m in diag_msgs if "test_user:frank" in (m.metadata_json or "")]
+        assert len(tori_msgs) == 1  # 30s dedupe prevented duplicate
+        assert len(frank_msgs) == 1  # isolated to frank's threadScope
+
+
+def test_chat_stream_intercepts_diagnostic_actions_and_returns_voice_safe_summary(isolated_clients, monkeypatch):
+    """ui_agent_chat_stream intercepts set_diagnostic_mode + run_diagnostic_report, strips actions, records UiAgentToolRun, enforces 15s cooldown."""
+    _admin_client, user_client, _anon_client = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-stream-diag")
+
+    from backend.models.domain import UiAgentToolRun
+
+    stream_payload = json.dumps(
+        {
+            "say": "",
+            "actions": [
+                {"type": "set_diagnostic_mode", "enabled": True},
+                {"type": "run_diagnostic_report", "include_tool_log": True},
+            ],
+            "continue": False,
+        }
+    )
+
+    class _FakeStream:
+        def __init__(self, text: str):
+            self._chunks = [text]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            part = self._chunks.pop(0)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content=part))]
+            )
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            return _FakeStream(stream_payload)
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", _FakeAsyncOpenAI)
+
+    # First call: enables diagnostic mode, runs 8-step report, strips actions, returns voice-safe summary
+    resp = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "s-voice-diag-1",
+            "message": "Go into diagnostic mode and run a diagnostic report",
+            "page_state": {"path": "/assistant", "elements": [{"ref": "e1", "tag": "button"}]},
+            "source": "voice",
+        },
+    )
+    assert resp.status_code == 200
+    events = [
+        json.loads(line[len("data: ") :])
+        for line in resp.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    result_events = [e for e in events if e.get("type") == "result"]
+    assert len(result_events) == 1
+    res = result_events[0]
+    assert res["actions"] == []
+    assert res["diagnostic_mode"] is True
+    assert res["thread_updated"] is True
+    assert res["diagnostic_report"]["verdict"] == "Working"
+    # Voice-safe executive summary checks: zero URLs, zero slashes, zero bullets
+    assert "http" not in res["say"].lower()
+    assert "/" not in res["say"]
+    assert "- " not in res["say"]
+    assert "Working" in res["say"]
+
+    # Confirm persisted toggle and UiAgentToolRun rows
+    assert user_client.get("/api/ui-agent/diagnostic-mode").json() == {"diagnostic_mode": True, "enabled": True}
+    with core_db.db_session() as db:
+        runs = db.query(UiAgentToolRun).filter(UiAgentToolRun.username == "tori").all()
+        tool_names = [r.tool_name for r in runs]
+        assert "set_diagnostic_mode" in tool_names
+        assert "run_diagnostic_report" in tool_names
+
+    # Second immediate call on same session -> 15s cooldown returns Cached/throttled
+    resp2 = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "s-voice-diag-1",
+            "message": "Run a diagnostic report again",
+            "page_state": {"path": "/assistant", "elements": []},
+            "source": "voice",
+        },
+    )
+    assert resp2.status_code == 200
+    events2 = [
+        json.loads(line[len("data: ") :])
+        for line in resp2.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    res2 = [e for e in events2 if e.get("type") == "result"][0]
+    assert res2["diagnostic_report"]["verdict"] == "Cached"
+    assert res2["diagnostic_report"]["throttled"] is True
+    assert res2["diagnostic_report"]["terminal"] is True
+
+
+def test_build_voice_and_system_prompts_respect_diagnostic_mode(isolated_clients):
+    """build_voice_instructions switches to DIAGNOSTIC_VOICE_INSTRUCTIONS and build_system_prompt prepends DIAGNOSTIC_AGENT_INSTRUCTIONS when diagnostic_mode=True."""
+    _admin_client, user_client, _anon_client = isolated_clients
+
+    # Default (False) -> normal Rachel instructions
+    normal_voice = ui_agent_routes.build_voice_instructions("user", "tori")
+    assert normal_voice != ui_agent_routes.DIAGNOSTIC_VOICE_INSTRUCTIONS
+    assert "Rachel" in normal_voice
+
+    normal_sys = ui_agent_routes.build_system_prompt("user", "tori")
+    assert ui_agent_routes.DIAGNOSTIC_AGENT_INSTRUCTIONS not in normal_sys
+
+    # Enable diagnostic mode for tori -> switches immediately
+    assert user_client.patch("/api/ui-agent/diagnostic-mode", json={"enabled": True}).status_code == 200
+
+    diag_voice = ui_agent_routes.build_voice_instructions("user", "tori")
+    assert diag_voice == ui_agent_routes.DIAGNOSTIC_VOICE_INSTRUCTIONS
+
+    diag_sys = ui_agent_routes.build_system_prompt("user", "tori")
+    assert diag_sys.startswith(ui_agent_routes.DIAGNOSTIC_AGENT_INSTRUCTIONS)
+
+    # Admin remains in normal mode (isolated)
+    admin_voice = ui_agent_routes.build_voice_instructions("admin", "admin")
+    assert admin_voice != ui_agent_routes.DIAGNOSTIC_VOICE_INSTRUCTIONS

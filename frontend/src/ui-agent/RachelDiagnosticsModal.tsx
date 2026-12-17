@@ -14,7 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAgent } from './AgentProvider';
-import { useVoice } from './VoiceProvider';
+import { useVoice, type BackendDiagnosticReport } from './VoiceProvider';
 import {
   clearRachelDiagEvents,
   formatDiagnosticsMarkdown,
@@ -51,10 +51,70 @@ function StatusBadge({ status }: { status: DiagStatus }) {
   );
 }
 
+function VerdictBadge({ verdict }: { verdict: string }) {
+  const v = verdict.toLowerCase();
+  if (v === 'working') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+        <CheckCircle2 className="h-3 w-3" />
+        Working
+      </span>
+    );
+  }
+  if (v === 'broken') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-200">
+        <XCircle className="h-3 w-3" />
+        Broken
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200">
+      <AlertTriangle className="h-3 w-3" />
+      {verdict || 'Degraded'}
+    </span>
+  );
+}
+
+function formatBackendReportMarkdown(report: BackendDiagnosticReport): string {
+  const working = Array.isArray(report.working) && report.working.length > 0 ? report.working : ['None'];
+  const notWorking =
+    Array.isArray(report.not_working) && report.not_working.length > 0 ? report.not_working : ['None'];
+  return [
+    '### Backend 8-Step System Diagnostic Runbook',
+    `**Verdict**: ${report.verdict} — ${report.summary}`,
+    '',
+    '#### Working',
+    ...working.map((w) => `- ${w}`),
+    '',
+    '#### Not working',
+    ...notWorking.map((nw) => `- ${nw}`),
+    '',
+    '#### Next step',
+    report.next_step || 'None',
+    '',
+    '<details>',
+    '<summary>Full 8-Step Runbook Details</summary>',
+    '',
+    '```json',
+    JSON.stringify(report.details || {}, null, 2),
+    '```',
+    '</details>',
+    '',
+    '---',
+    '',
+  ].join('\n');
+}
+
 export function RachelDiagnosticsModal() {
   const { role } = useAgent();
   const voice = useVoice();
   const [running, setRunning] = useState(false);
+  const [togglingMode, setTogglingMode] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [backendDetailsOpen, setBackendDetailsOpen] = useState(false);
   const [liveChecks, setLiveChecks] = useState<RachelDiagCheck[]>([]);
   const [report, setReport] = useState<RachelDiagReport | null>(null);
   const [events, setEvents] = useState<RachelDiagEvent[]>([]);
@@ -64,14 +124,32 @@ export function RachelDiagnosticsModal() {
   const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastRunNonceRef = useRef<number>(0);
 
+  const handleToggleDiagnosticMode = async () => {
+    if (togglingMode) return;
+    setTogglingMode(true);
+    setModeError(null);
+    try {
+      await voice.setDiagnosticMode(!voice.diagnosticMode);
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : 'Failed to toggle Diagnostic Mode.');
+    } finally {
+      setTogglingMode(false);
+    }
+  };
+
   const executeDiagnostics = useCallback(async () => {
     setRunning(true);
     setLiveChecks([]);
     setReport(null);
+    setBackendError(null);
     setCopied(false);
     setFallbackMarkdown(null);
     try {
-      const result = await runRachelDiagnostics({
+      const backendPromise = voice.runBackendDiagnosticReport().catch((err: unknown) => {
+        setBackendError(err instanceof Error ? err.message : 'Backend 8-step diagnostic runbook failed.');
+        return null;
+      });
+      const clientPromise = runRachelDiagnostics({
         apiBase: voice.apiBase,
         voiceName: voice.voice,
         role,
@@ -85,6 +163,7 @@ export function RachelDiagnosticsModal() {
           setEvents(getRachelDiagEvents());
         },
       });
+      const [, result] = await Promise.all([backendPromise, clientPromise]);
       setReport(result);
       setLiveChecks(result.checks);
       setEvents(result.events);
@@ -100,6 +179,7 @@ export function RachelDiagnosticsModal() {
     voice.wakePhrase,
     voice.wakeSupported,
     voice.tourActive,
+    voice.runBackendDiagnosticReport,
   ]);
 
   useEffect(() => {
@@ -123,7 +203,8 @@ export function RachelDiagnosticsModal() {
   }
 
   const displayedChecks = report ? report.checks : liveChecks;
-  const markdownText = report
+  const backendReport = voice.lastBackendDiagnosticReport;
+  const clientMarkdown = report
     ? formatDiagnosticsMarkdown({ ...report, events })
     : formatDiagnosticsMarkdown({
         startedAt: new Date().toISOString(),
@@ -137,6 +218,9 @@ export function RachelDiagnosticsModal() {
         checks: displayedChecks,
         events,
       });
+  const markdownText = backendReport
+    ? `${formatBackendReportMarkdown(backendReport)}${clientMarkdown}`
+    : clientMarkdown;
 
   const handleCopyReport = async () => {
     setCopied(false);
@@ -238,6 +322,27 @@ export function RachelDiagnosticsModal() {
               <Trash2 className="h-3.5 w-3.5" />
               Clear Trace
             </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={voice.diagnosticMode}
+              data-testid="rachel-diag-mode-toggle"
+              disabled={togglingMode}
+              onClick={() => void handleToggleDiagnosticMode()}
+              className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                voice.diagnosticMode
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                  : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  voice.diagnosticMode ? 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]' : 'bg-slate-500'
+                }`}
+              />
+              Diagnostic Mode: {voice.diagnosticMode ? 'ON' : 'OFF'}
+            </button>
           </div>
 
           {report && (
@@ -252,7 +357,101 @@ export function RachelDiagnosticsModal() {
 
         {/* Body */}
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
-          {displayedChecks.length === 0 && !running && (
+          {modeError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
+              {modeError}
+            </div>
+          )}
+
+          {backendError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
+              Backend 8-step runbook failed: {backendError}
+            </div>
+          )}
+
+          {/* Backend 8-Step Runbook Report */}
+          {backendReport && (
+            <div
+              data-testid="rachel-backend-diagnostic-report"
+              className="rounded-xl border border-amber-500/35 bg-slate-950/85 p-3.5 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-200">
+                  Backend 8-Step Runbook Report
+                </span>
+                <VerdictBadge verdict={backendReport.verdict} />
+              </div>
+
+              <p className="text-xs text-slate-200 leading-relaxed">{backendReport.summary}</p>
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-2.5">
+                  <div className="mb-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                    Working
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-slate-200 list-disc pl-4">
+                    {(backendReport.working && backendReport.working.length > 0
+                      ? backendReport.working
+                      : ['None']
+                    ).map((item, idx) => (
+                      <li key={`w-${idx}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="rounded-lg border border-rose-500/20 bg-rose-950/20 p-2.5">
+                  <div className="mb-1 text-[10px] font-black uppercase tracking-wider text-rose-300">
+                    Not Working
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-slate-200 list-disc pl-4">
+                    {(backendReport.not_working && backendReport.not_working.length > 0
+                      ? backendReport.not_working
+                      : ['None']
+                    ).map((item, idx) => (
+                      <li key={`nw-${idx}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {backendReport.next_step && (
+                <div className="rounded-lg border border-slate-800 bg-black/35 px-2.5 py-2 text-[11px] text-slate-300">
+                  <span className="font-bold text-slate-100">Next Step: </span>
+                  {backendReport.next_step}
+                </div>
+              )}
+
+              {backendReport.details && (
+                <div className="rounded-lg border border-slate-800 bg-black/30">
+                  <button
+                    type="button"
+                    data-testid="rachel-backend-details-toggle"
+                    onClick={() => setBackendDetailsOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between px-2.5 py-2 text-left text-[11px] font-bold text-slate-200 hover:bg-slate-800/50 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {backendDetailsOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                      Full 8-Step Runbook Details (JSON)
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {backendDetailsOpen ? 'Hide' : 'Show'}
+                    </span>
+                  </button>
+                  {backendDetailsOpen && (
+                    <pre className="max-h-64 overflow-auto border-t border-slate-800 p-2.5 font-mono text-[10px] leading-relaxed text-slate-300">
+                      {JSON.stringify(backendReport.details, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {displayedChecks.length === 0 && !running && !backendReport && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
               Tap <strong className="text-cyan-300">Run Diagnostics Now</strong> to execute all 6 live client &amp; server checks.
             </div>

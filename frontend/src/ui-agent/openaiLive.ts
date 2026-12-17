@@ -8,6 +8,7 @@ export interface OpenAILiveOptions {
   voice?: string;
   onReady?: () => void;
   onStatus: (status: 'listening' | 'speaking') => void;
+  onIceState?: (iceState: string) => void;
   onCaption: (caption: string) => void;
   onDelegate: (text: string, reply: (content: string) => void) => void | Promise<void>;
   onError: (message: string) => void;
@@ -52,6 +53,7 @@ export const startOpenAILive = async ({
   voice,
   onReady,
   onStatus,
+  onIceState,
   onCaption,
   onDelegate,
   onError,
@@ -65,6 +67,7 @@ export const startOpenAILive = async ({
 
   pc.oniceconnectionstatechange = () => {
     recordRachelDiagEvent('webrtc_ice_state', pc.iceConnectionState);
+    onIceState?.(pc.iceConnectionState);
   };
 
   pc.ontrack = (e) => {

@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from time import monotonic
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,6 +29,16 @@ try:
         post_assistant_message,
     )
     from backend.services.auth_service import resolve_request_identity, resolve_request_role
+    from backend.services.diagnostic_service import (
+        format_diagnostic_report_markdown,
+        format_diagnostic_voice_summary,
+        get_diagnostic_mode,
+        persist_diagnostic_report_to_thread,
+        record_tool_run,
+        run_diagnostic_report,
+        save_client_snapshot,
+        set_diagnostic_mode,
+    )
     from backend.services.rachel_memory_service import (
         forget_rachel_memory,
         format_rachel_memories_for_prompt,
@@ -49,6 +60,16 @@ except ImportError:
         post_assistant_message,
     )
     from services.auth_service import resolve_request_identity, resolve_request_role
+    from services.diagnostic_service import (
+        format_diagnostic_report_markdown,
+        format_diagnostic_voice_summary,
+        get_diagnostic_mode,
+        persist_diagnostic_report_to_thread,
+        record_tool_run,
+        run_diagnostic_report,
+        save_client_snapshot,
+        set_diagnostic_mode,
+    )
     from services.rachel_memory_service import (
         forget_rachel_memory,
         format_rachel_memories_for_prompt,
@@ -147,6 +168,30 @@ ADMIN_VOICE_INSTRUCTIONS = (
     "time, duration, price, and status."
 )
 
+DIAGNOSTIC_VOICE_INSTRUCTIONS = (
+    "You are Rachel operating in STRICT DIAGNOSTIC MODE. "
+    "Zero filler, zero small talk, and zero speculation. "
+    "Whenever the user asks for a diagnostic report, system status, troubleshooting, or to turn diagnostic mode on or off, "
+    "IMMEDIATELY trigger client delegation (session.delegation.created) with the exact user request and say only a brief "
+    "acknowledgment such as 'Running diagnostics.' "
+    "When the backend returns the result, speak ONLY a crisp two to three sentence executive summary covering the verdict, "
+    "the top issue if any, and that the full eight-step report is saved in the Assistant chat thread. "
+    "STRICT VOICE OUTPUT RULES: Never read out URLs, file paths, slashes, JSON keys, stack traces, or bullet lists aloud."
+)
+
+DIAGNOSTIC_AGENT_INSTRUCTIONS = (
+    "=== DIAGNOSTIC MODE ACTIVE (8-STEP INTERNAL RUNBOOK) ===\n"
+    "You are operating in Diagnostic Mode. Be direct, technical, and evidence-based with zero filler.\n"
+    "When the user asks for a system check, diagnostic report, health check, or troubleshooting:\n"
+    "- Emit {\"type\":\"run_diagnostic_report\",\"include_tool_log\":true} in \"actions\" with \"say\": \"\" and \"continue\": false.\n"
+    "- The backend executes all 8 live checks (session/models, tool inventory + app knowledge, tool audit log, UI/voice state, "
+    "navigation scope, memory/thread/scheduled tasks, recent non-benign errors & concurrency, and caller permissions), persists the "
+    "full Markdown report to the Assistant chat thread, and returns the concise summary automatically.\n"
+    "When the user asks to exit or disable diagnostic mode:\n"
+    "- Emit {\"type\":\"set_diagnostic_mode\",\"enabled\":false} in \"actions\" with a short confirmation in \"say\" and \"continue\": false.\n"
+    "=== END DIAGNOSTIC MODE INSTRUCTIONS ===\n"
+)
+
 _COMMON_AGENT_CONTRACT = """Each turn you receive the CURRENT PAGE STATE as JSON: the current path, available routes, visible page text, and interactive elements. Each element has a "ref" you must use to target it, plus tag/type/label/value/checked/options.
 
 Respond ONLY with a single JSON object, no prose, no code fences:
@@ -168,6 +213,12 @@ Available actions:
 - {"type":"delegate_assistant","query":"<exact user request>"}
 - {"type":"save_memory","category":"personal|preference|routine|work|other","content":"concise fact to remember"}
 - {"type":"forget_memory","query":"keyword or topic to forget"}
+- {"type":"set_diagnostic_mode","enabled":true|false}
+- {"type":"run_diagnostic_report","include_tool_log":true}
+
+DIAGNOSTIC MODE RULES:
+- Whenever the user asks to "go into diagnostic mode", "enable diagnostic mode", or "run a diagnostic report", emit `{"type":"set_diagnostic_mode","enabled":true}` and/or `{"type":"run_diagnostic_report","include_tool_log":true}` in `"actions"` with `"say": ""` and `"continue": false`. Both actions execute server-side automatically.
+- Whenever the user asks to "exit diagnostic mode" or "turn off diagnostic mode", emit `{"type":"set_diagnostic_mode","enabled":false}` with a brief confirmation in `"say"` and `"continue": false`.
 
 LONG-TERM MEMORY RULES:
 - Whenever the user shares personal preferences, life details, recurring habits, or explicitly asks you to remember something, include a `save_memory` action with a concise self-contained fact (never include raw phone numbers).
@@ -248,6 +299,31 @@ class UiAgentChatIn(BaseModel):
     observation: Optional[Any] = None
     page_state: Optional[dict] = None
     source: Optional[str] = None
+
+
+class UiAgentDiagnosticModeIn(BaseModel):
+    diagnostic_mode: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class UiAgentClientStateIn(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    snapshot: Optional[Dict[str, Any]] = None
+    route: Optional[str] = None
+    voice_state: Optional[str] = None
+    webrtc_ice_state: Optional[str] = None
+    wake_word_enabled: Optional[bool] = None
+    wake_word_listening: Optional[bool] = None
+    active_tour: Optional[bool] = None
+    visible_element_count: Optional[int] = None
+    last_client_error: Optional[Any] = None
+    error_code: Optional[str] = None
+
+
+class UiAgentDiagnosticsRunIn(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    include_tool_log: bool = True
+    page_state: Optional[Dict[str, Any]] = None
 
 
 _ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/", "r": ""}
@@ -562,6 +638,7 @@ def _apply_memory_actions(
     *,
     username: str,
     role: str,
+    session_id: Optional[str] = None,
 ) -> Tuple[List[Any], bool]:
     """Intercept save_memory/forget_memory server-side and strip them from client DOM actions."""
     if not isinstance(actions, list):
@@ -582,28 +659,193 @@ def _apply_memory_actions(
     with db_session() as db:
         for op in memory_ops:
             op_type = str(op.get("type") or "").strip().lower()
-            if op_type == "save_memory":
-                content = str(op.get("content") or "").strip()
-                category = str(op.get("category") or "personal").strip() or "personal"
-                if content:
-                    saved = save_rachel_memory(
-                        db,
-                        username,
-                        content,
-                        category=category,
-                        redact_phones=redact_phones,
-                    )
-                    if saved is not None:
-                        mutated = True
-            elif op_type == "forget_memory":
-                query = str(op.get("query") or "").strip() or None
-                raw_id = op.get("memory_id") or op.get("id")
-                memory_id = int(raw_id) if isinstance(raw_id, int) else None
-                if query or memory_id is not None:
-                    count = forget_rachel_memory(db, username, query=query, memory_id=memory_id)
-                    if count > 0:
-                        mutated = True
+            t0 = monotonic()
+            try:
+                if op_type == "save_memory":
+                    content = str(op.get("content") or "").strip()
+                    category = str(op.get("category") or "personal").strip() or "personal"
+                    if content:
+                        saved = save_rachel_memory(
+                            db,
+                            username,
+                            content,
+                            category=category,
+                            redact_phones=redact_phones,
+                        )
+                        if saved is not None:
+                            mutated = True
+                        record_tool_run(
+                            db,
+                            role=role,
+                            username=username,
+                            session_id=session_id,
+                            tool_name="save_memory",
+                            status="ok",
+                            duration_ms=int((monotonic() - t0) * 1000),
+                        )
+                elif op_type == "forget_memory":
+                    query = str(op.get("query") or "").strip() or None
+                    raw_id = op.get("memory_id") or op.get("id")
+                    memory_id = int(raw_id) if isinstance(raw_id, int) else None
+                    if query or memory_id is not None:
+                        count = forget_rachel_memory(db, username, query=query, memory_id=memory_id)
+                        if count > 0:
+                            mutated = True
+                        record_tool_run(
+                            db,
+                            role=role,
+                            username=username,
+                            session_id=session_id,
+                            tool_name="forget_memory",
+                            status="ok",
+                            duration_ms=int((monotonic() - t0) * 1000),
+                        )
+            except Exception as exc:
+                record_tool_run(
+                    db,
+                    role=role,
+                    username=username,
+                    session_id=session_id,
+                    tool_name=op_type,
+                    status="error",
+                    duration_ms=int((monotonic() - t0) * 1000),
+                    error_code="MEMORY_ACTION_FAILED",
+                    error_message=str(exc),
+                )
+                raise
     return remaining, mutated
+
+
+def _apply_diagnostic_actions(
+    actions: Any,
+    *,
+    role: str,
+    username: str,
+    is_test_user: bool,
+    can_logout: bool,
+    session_id: Optional[str],
+    thread_scope: Optional[str],
+    page_state: Optional[Dict[str, Any]],
+    source: str,
+) -> Tuple[List[Any], Optional[bool], Optional[Dict[str, Any]], bool]:
+    """Intercept set_diagnostic_mode and run_diagnostic_report server-side and strip from DOM actions."""
+    if not isinstance(actions, list):
+        return [], None, None, False
+    remaining: List[Any] = []
+    set_mode_ops: List[Dict[str, Any]] = []
+    run_diag_ops: List[Dict[str, Any]] = []
+    for act in actions:
+        if isinstance(act, dict):
+            act_type = str(act.get("type") or "").strip().lower()
+            if act_type == "set_diagnostic_mode":
+                set_mode_ops.append(act)
+                continue
+            if act_type == "run_diagnostic_report":
+                run_diag_ops.append(act)
+                continue
+        remaining.append(act)
+
+    if not set_mode_ops and not run_diag_ops:
+        return remaining, None, None, False
+
+    diag_mode_val: Optional[bool] = None
+    report_val: Optional[Dict[str, Any]] = None
+    thread_updated = False
+    norm_user = normalize_memory_username(username) or role
+
+    with db_session() as db:
+        for op in set_mode_ops:
+            t0 = monotonic()
+            raw_enabled = op.get("enabled")
+            if raw_enabled is None:
+                raw_enabled = op.get("diagnostic_mode", True)
+            diag_mode_val = set_diagnostic_mode(db, role, norm_user, bool(raw_enabled))
+            record_tool_run(
+                db,
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name="set_diagnostic_mode",
+                status="ok",
+                duration_ms=int((monotonic() - t0) * 1000),
+            )
+
+        if run_diag_ops:
+            op = run_diag_ops[-1]
+            include_tool_log = bool(op.get("include_tool_log", True))
+            active_session_keys = sum(
+                1
+                for (k_role, k_user, _sid) in _SESSION_HISTORIES.keys()
+                if k_role == role and k_user == norm_user
+            )
+            t0 = monotonic()
+            report_val = run_diagnostic_report(
+                db,
+                role=role,
+                username=norm_user,
+                is_test_user=is_test_user,
+                can_logout=can_logout,
+                session_id=session_id,
+                include_tool_log=include_tool_log,
+                page_state=page_state,
+                active_session_keys=active_session_keys,
+                max_sessions=MAX_SESSIONS,
+                bypass_cooldown=False,
+                user_assistant_ai_enabled=_is_user_assistant_ai_enabled(),
+                openai_key_configured=bool(_get_openai_api_key()),
+                knowledge_loader=load_assistant_app_knowledge,
+            )
+            elapsed_ms = int((monotonic() - t0) * 1000)
+            record_tool_run(
+                db,
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name="run_diagnostic_report",
+                status="throttled" if report_val.get("throttled") else "ok",
+                duration_ms=elapsed_ms,
+            )
+            if not report_val.get("throttled"):
+                persisted = persist_diagnostic_report_to_thread(
+                    db,
+                    report=report_val,
+                    thread_scope=thread_scope,
+                    source=source or "voice",
+                )
+                if persisted:
+                    thread_updated = True
+            if diag_mode_val is None:
+                diag_mode_val = get_diagnostic_mode(db, role, norm_user)
+
+    return remaining, diag_mode_val, report_val, thread_updated
+
+
+def _record_tool_run_safe(
+    *,
+    role: str,
+    username: str,
+    session_id: Optional[str],
+    tool_name: str,
+    status: str,
+    duration_ms: int = 0,
+    error_code: Optional[str] = None,
+    error_message: Optional[str] = None,
+) -> None:
+    try:
+        with db_session() as db:
+            record_tool_run(
+                db,
+                role=role,
+                username=username,
+                session_id=session_id,
+                tool_name=tool_name,
+                status=status,
+                duration_ms=duration_ms,
+                error_code=error_code,
+                error_message=error_message,
+            )
+    except Exception:
+        logger.debug("Failed to persist UiAgentToolRun for %s", tool_name, exc_info=True)
 
 
 def _extract_delegate_query(actions: Any, fallback_query: str) -> Optional[str]:
@@ -740,12 +982,26 @@ def _load_memory_and_recent_context(
     return "\n\n".join(sections)
 
 
+def _load_diagnostic_mode_for_caller(role: str, username: Optional[str]) -> bool:
+    norm_user = normalize_memory_username(username) or role
+    with db_session() as db:
+        return get_diagnostic_mode(db, role, norm_user)
+
+
 def build_voice_instructions(
     role: str,
     username: Optional[str] = None,
     *,
     is_test_user: bool = False,
+    diagnostic_mode: Optional[bool] = None,
 ) -> str:
+    is_diag = (
+        bool(diagnostic_mode)
+        if diagnostic_mode is not None
+        else (_load_diagnostic_mode_for_caller(role, username) if username else False)
+    )
+    if is_diag:
+        return DIAGNOSTIC_VOICE_INSTRUCTIONS
     base = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
     parts = [base, render_app_knowledge_for_role(role, include_tour_script=False)]
     if username:
@@ -760,9 +1016,19 @@ def build_system_prompt(
     username: Optional[str] = None,
     *,
     is_test_user: bool = False,
+    diagnostic_mode: Optional[bool] = None,
 ) -> str:
+    is_diag = (
+        bool(diagnostic_mode)
+        if diagnostic_mode is not None
+        else (_load_diagnostic_mode_for_caller(role, username) if username else False)
+    )
     base = USER_SYSTEM_PROMPT if role == "user" else ADMIN_SYSTEM_PROMPT
-    parts = [base, render_app_knowledge_for_role(role, include_tour_script=True)]
+    parts: List[str] = []
+    if is_diag:
+        parts.append(DIAGNOSTIC_AGENT_INSTRUCTIONS)
+    parts.append(base)
+    parts.append(render_app_knowledge_for_role(role, include_tour_script=True))
     if username:
         mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
         if mem_ctx:
@@ -914,6 +1180,8 @@ async def ui_agent_voice_tts(payload: UiAgentTtsIn, request: Request):
 async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     """Stream UI agent reasoning and structured DOM actions as Server-Sent Events."""
     role, username, is_test_user = _resolve_caller_identity(request)
+    identity = resolve_request_identity(request)
+    can_logout = bool(identity.can_logout) if identity is not None else (role == "admin")
     thread_scope = resolve_thread_scope(username, is_test_user=is_test_user)
     if role == "user" and not _is_user_assistant_ai_enabled():
         raise HTTPException(
@@ -1000,59 +1268,133 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                 result.get("actions"),
                 username=username,
                 role=role,
+                session_id=payload.session_id,
             )
             result["actions"] = filtered_actions
 
-            delegate_query = _extract_delegate_query(result.get("actions"), raw_user_message)
-            if delegate_query is not None:
-                effective_query = raw_user_message if (role == "admin" and raw_user_message) else delegate_query
-                try:
-                    reply_text = await asyncio.to_thread(
-                        _run_delegated_assistant,
-                        effective_query,
-                        role,
-                        source_val or "voice",
-                        username=username,
-                        thread_scope=thread_scope,
-                    )
-                except UserAssistantDisabledError as exc:
-                    raise RuntimeError(str(exc)) from exc
-                except HTTPException as exc:
-                    raise RuntimeError(str(exc.detail or "Assistant request failed.")) from exc
-                if role == "user":
-                    reply_text = _sanitize_for_user(reply_text)
+            # Intercept set_diagnostic_mode / run_diagnostic_report server-side
+            filtered_actions, diag_mode_state, diag_report, diag_thread_updated = await asyncio.to_thread(
+                _apply_diagnostic_actions,
+                result.get("actions"),
+                role=role,
+                username=username,
+                is_test_user=is_test_user,
+                can_logout=can_logout,
+                session_id=payload.session_id,
+                thread_scope=thread_scope,
+                page_state=raw_page_state,
+                source=source_val or "voice",
+            )
+            result["actions"] = filtered_actions
+
+            if diag_report is not None:
                 if source_val == "voice":
-                    reply_text = sanitize_voice_text(reply_text)
+                    diag_say = format_diagnostic_voice_summary(diag_report)
+                else:
+                    diag_say = (
+                        f"Diagnostic verdict: {diag_report.get('verdict', 'Unknown')} — "
+                        f"{diag_report.get('summary', '')}"
+                    ).strip()
+                if role == "user":
+                    diag_say = _sanitize_for_user(diag_say)
+                if source_val == "voice":
+                    diag_say = sanitize_voice_text(diag_say)
                 result = {
-                    "say": reply_text,
-                    "actions": [],
+                    "say": diag_say,
+                    "actions": filtered_actions,
                     "continue": False,
-                    "thread_updated": True,
+                    "diagnostic_report": diag_report,
+                    "diagnostic_mode": bool(diag_mode_state) if diag_mode_state is not None else False,
+                    "thread_updated": True if diag_thread_updated else bool(result.get("thread_updated", False)),
                 }
-                if not sent and reply_text:
-                    yield f"data: {json.dumps({'type': 'delta', 'text': reply_text})}\n\n"
-            elif source_val in ("voice", "assistant_page"):
-                persisted = False
-                if raw_user_message:
-                    await asyncio.to_thread(
-                        _persist_walkthrough_message,
-                        sender=role,
-                        text_body=raw_user_message,
-                        source=source_val,
-                        thread_scope=thread_scope,
-                    )
-                    persisted = True
-                if not result.get("continue") and persisted_walkthrough_say:
-                    await asyncio.to_thread(
-                        _persist_walkthrough_message,
-                        sender="assistant",
-                        text_body=persisted_walkthrough_say,
-                        source=source_val,
-                        thread_scope=thread_scope,
-                    )
-                    persisted = True
-                if persisted:
-                    result["thread_updated"] = True
+                if not sent and diag_say:
+                    yield f"data: {json.dumps({'type': 'delta', 'text': diag_say})}\n\n"
+            else:
+                if diag_mode_state is not None:
+                    result["diagnostic_mode"] = bool(diag_mode_state)
+                delegate_query = _extract_delegate_query(result.get("actions"), raw_user_message)
+                if delegate_query is not None:
+                    effective_query = raw_user_message if (role == "admin" and raw_user_message) else delegate_query
+                    t0_del = monotonic()
+                    try:
+                        reply_text = await asyncio.to_thread(
+                            _run_delegated_assistant,
+                            effective_query,
+                            role,
+                            source_val or "voice",
+                            username=username,
+                            thread_scope=thread_scope,
+                        )
+                        await asyncio.to_thread(
+                            _record_tool_run_safe,
+                            role=role,
+                            username=username,
+                            session_id=payload.session_id,
+                            tool_name="delegate_assistant",
+                            status="ok",
+                            duration_ms=int((monotonic() - t0_del) * 1000),
+                        )
+                    except UserAssistantDisabledError as exc:
+                        await asyncio.to_thread(
+                            _record_tool_run_safe,
+                            role=role,
+                            username=username,
+                            session_id=payload.session_id,
+                            tool_name="delegate_assistant",
+                            status="error",
+                            duration_ms=int((monotonic() - t0_del) * 1000),
+                            error_code="USER_ASSISTANT_DISABLED",
+                            error_message=str(exc),
+                        )
+                        raise RuntimeError(str(exc)) from exc
+                    except HTTPException as exc:
+                        await asyncio.to_thread(
+                            _record_tool_run_safe,
+                            role=role,
+                            username=username,
+                            session_id=payload.session_id,
+                            tool_name="delegate_assistant",
+                            status="error",
+                            duration_ms=int((monotonic() - t0_del) * 1000),
+                            error_code=f"HTTP_{exc.status_code}",
+                            error_message=str(exc.detail or "Assistant request failed."),
+                        )
+                        raise RuntimeError(str(exc.detail or "Assistant request failed.")) from exc
+                    if role == "user":
+                        reply_text = _sanitize_for_user(reply_text)
+                    if source_val == "voice":
+                        reply_text = sanitize_voice_text(reply_text)
+                    result = {
+                        "say": reply_text,
+                        "actions": [],
+                        "continue": False,
+                        "thread_updated": True,
+                        **({"diagnostic_mode": bool(diag_mode_state)} if diag_mode_state is not None else {}),
+                    }
+                    if not sent and reply_text:
+                        yield f"data: {json.dumps({'type': 'delta', 'text': reply_text})}\n\n"
+                elif source_val in ("voice", "assistant_page"):
+                    persisted = False
+                    if raw_user_message:
+                        await asyncio.to_thread(
+                            _persist_walkthrough_message,
+                            sender=role,
+                            text_body=raw_user_message,
+                            source=source_val,
+                            thread_scope=thread_scope,
+                        )
+                        persisted = True
+                    if not result.get("continue") and persisted_walkthrough_say:
+                        await asyncio.to_thread(
+                            _persist_walkthrough_message,
+                            sender="assistant",
+                            text_body=persisted_walkthrough_say,
+                            source=source_val,
+                            thread_scope=thread_scope,
+                        )
+                        persisted = True
+                    if persisted:
+                        result["thread_updated"] = True
 
             _append_session_entry(
                 role,
@@ -1064,6 +1406,17 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             yield f"data: {json.dumps({'type': 'result', **result})}\n\n"
         except Exception as exc:
             logger.exception("UI agent chat stream failed")
+            await asyncio.to_thread(
+                _record_tool_run_safe,
+                role=role,
+                username=username,
+                session_id=payload.session_id,
+                tool_name="chat_stream",
+                status="error",
+                duration_ms=0,
+                error_code="CHAT_STREAM_ERROR",
+                error_message=str(exc),
+            )
             detail = redact_phone_numbers(f"UI agent error: {exc}")
             yield f"data: {json.dumps({'type': 'error', 'detail': detail})}\n\n"
 
@@ -1188,6 +1541,141 @@ async def ui_agent_diagnostics(request: Request):
     }
 
 
+def _require_authenticated_caller(request: Request) -> Tuple[str, str, bool, bool]:
+    """Return (role, normalized_username, is_test_user, can_logout) or raise 401."""
+    identity = resolve_request_identity(request)
+    state = getattr(request, "state", None)
+    state_role = getattr(state, "auth_role", None)
+    role = identity.role if identity is not None else state_role
+    if role not in ("user", "admin"):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    if identity is not None:
+        username = identity.username
+        can_logout = bool(identity.can_logout)
+        is_test_user = bool(identity.is_test_user)
+    else:
+        username = str(getattr(state, "auth_username", None) or role)
+        can_logout = role == "admin"
+        is_test_user = bool(getattr(state, "is_test_user", False))
+    norm_user = normalize_memory_username(username) or role
+    return role, norm_user, is_test_user, can_logout
+
+
+@router.get("/diagnostic-mode")
+async def ui_agent_get_diagnostic_mode(request: Request):
+    """Return the caller's persisted Diagnostic Mode setting."""
+    role, norm_user, _is_test_user, _can_logout = _require_authenticated_caller(request)
+
+    def _read() -> bool:
+        with db_session() as db:
+            return get_diagnostic_mode(db, role, norm_user)
+
+    enabled = await asyncio.to_thread(_read)
+    return {"diagnostic_mode": enabled, "enabled": enabled}
+
+
+@router.patch("/diagnostic-mode")
+async def ui_agent_set_diagnostic_mode(payload: UiAgentDiagnosticModeIn, request: Request):
+    """Persist the caller's Diagnostic Mode setting per (role, username)."""
+    role, norm_user, _is_test_user, _can_logout = _require_authenticated_caller(request)
+    target = payload.diagnostic_mode if payload.diagnostic_mode is not None else payload.enabled
+    if target is None:
+        raise HTTPException(status_code=400, detail="Either 'diagnostic_mode' or 'enabled' boolean is required.")
+
+    def _write() -> bool:
+        with db_session() as db:
+            return set_diagnostic_mode(db, role, norm_user, bool(target))
+
+    enabled = await asyncio.to_thread(_write)
+    return {"diagnostic_mode": enabled, "enabled": enabled}
+
+
+@router.post("/client-state")
+async def ui_agent_client_state(payload: UiAgentClientStateIn, request: Request):
+    """Persist latest client UI/voice/WebRTC snapshot and record non-benign client errors."""
+    role, norm_user, _is_test_user, _can_logout = _require_authenticated_caller(request)
+    snap: Dict[str, Any] = dict(payload.snapshot) if isinstance(payload.snapshot, dict) else {}
+    for field in (
+        "route",
+        "voice_state",
+        "webrtc_ice_state",
+        "wake_word_enabled",
+        "wake_word_listening",
+        "active_tour",
+        "visible_element_count",
+        "last_client_error",
+        "error_code",
+    ):
+        val = getattr(payload, field, None)
+        if val is not None:
+            snap[field] = val
+
+    def _save() -> None:
+        with db_session() as db:
+            save_client_snapshot(
+                db,
+                role=role,
+                username=norm_user,
+                session_id=payload.session_id,
+                snapshot=snap,
+            )
+
+    await asyncio.to_thread(_save)
+    return {"ok": True}
+
+
+@router.post("/diagnostics/run")
+async def ui_agent_run_diagnostics(
+    request: Request,
+    payload: Optional[UiAgentDiagnosticsRunIn] = None,
+):
+    """Execute the authoritative 8-step backend diagnostic runbook directly (bypass_cooldown=True)."""
+    role, norm_user, is_test_user, can_logout = _require_authenticated_caller(request)
+    req_payload = payload or UiAgentDiagnosticsRunIn()
+    thread_scope = resolve_thread_scope(norm_user, is_test_user=is_test_user)
+    active_session_keys = sum(
+        1 for (k_role, k_user, _sid) in _SESSION_HISTORIES.keys() if k_role == role and k_user == norm_user
+    )
+
+    def _run() -> Dict[str, Any]:
+        t0 = monotonic()
+        with db_session() as db:
+            report = run_diagnostic_report(
+                db,
+                role=role,
+                username=norm_user,
+                is_test_user=is_test_user,
+                can_logout=can_logout,
+                session_id=req_payload.session_id,
+                include_tool_log=req_payload.include_tool_log,
+                page_state=req_payload.page_state,
+                active_session_keys=active_session_keys,
+                max_sessions=MAX_SESSIONS,
+                bypass_cooldown=True,
+                user_assistant_ai_enabled=_is_user_assistant_ai_enabled(),
+                openai_key_configured=bool(_get_openai_api_key()),
+                knowledge_loader=load_assistant_app_knowledge,
+            )
+            record_tool_run(
+                db,
+                role=role,
+                username=norm_user,
+                session_id=req_payload.session_id,
+                tool_name="run_diagnostic_report",
+                status="ok",
+                duration_ms=int((monotonic() - t0) * 1000),
+            )
+            persist_diagnostic_report_to_thread(
+                db,
+                report=report,
+                thread_scope=thread_scope,
+                source="diagnostics_ui",
+            )
+            return report
+
+    return await asyncio.to_thread(_run)
+
+
 __all__ = [
     "router",
     "APP_KNOWLEDGE_PATH",
@@ -1195,9 +1683,14 @@ __all__ = [
     "OPENAI_TTS_VOICES",
     "MAX_SESSIONS",
     "MAX_TURNS_PER_SESSION",
+    "DIAGNOSTIC_VOICE_INSTRUCTIONS",
+    "DIAGNOSTIC_AGENT_INSTRUCTIONS",
     "UiAgentSdpIn",
     "UiAgentTtsIn",
     "UiAgentChatIn",
+    "UiAgentDiagnosticModeIn",
+    "UiAgentClientStateIn",
+    "UiAgentDiagnosticsRunIn",
     "load_assistant_app_knowledge",
     "render_app_knowledge_for_role",
     "build_voice_instructions",
@@ -1211,4 +1704,8 @@ __all__ = [
     "ui_agent_voice_tts",
     "ui_agent_chat_stream",
     "ui_agent_diagnostics",
+    "ui_agent_get_diagnostic_mode",
+    "ui_agent_set_diagnostic_mode",
+    "ui_agent_client_state",
+    "ui_agent_run_diagnostics",
 ]

@@ -2996,6 +2996,50 @@
     "response_model": null
   },
   {
+    "path": "/api/ui-agent/diagnostic-mode",
+    "name": "ui_agent_get_diagnostic_mode",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "ui_agent_get_diagnostic_mode",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/ui-agent/diagnostic-mode",
+    "name": "ui_agent_set_diagnostic_mode",
+    "route_type": "APIRoute",
+    "methods": [
+      "PATCH"
+    ],
+    "endpoint": "ui_agent_set_diagnostic_mode",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/ui-agent/client-state",
+    "name": "ui_agent_client_state",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ui_agent_client_state",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/ui-agent/diagnostics/run",
+    "name": "ui_agent_run_diagnostics",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ui_agent_run_diagnostics",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

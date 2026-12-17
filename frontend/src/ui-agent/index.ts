@@ -19,6 +19,7 @@ export {
   useVoice,
   OPENAI_LIVE_VOICES,
   SLEEP_OPTIONS,
+  type BackendDiagnosticReport,
   type GuidedTourState,
   type VoiceContextValue,
   type VoiceStartOptions,

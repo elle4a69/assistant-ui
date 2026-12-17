@@ -606,6 +606,45 @@ class RachelMemory(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class UiAgentDiagnosticSetting(Base):
+    """Per-user Diagnostic Mode toggle for Rachel / UI Agent."""
+    __tablename__ = "ui_agent_diagnostic_settings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    role = Column(String, nullable=False, index=True)
+    username = Column(String, nullable=False, index=True)
+    diagnostic_mode = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class UiAgentToolRun(Base):
+    """Audit log of UI-agent / Rachel server-side tool runs and non-benign client runtime errors."""
+    __tablename__ = "ui_agent_tool_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    role = Column(String, nullable=False, index=True)
+    username = Column(String, nullable=False, index=True)
+    session_id = Column(String, nullable=True, index=True)
+    tool_name = Column(String, nullable=False, index=True)
+    status = Column(String, nullable=False, default="ok")  # ok | error | throttled
+    duration_ms = Column(Integer, nullable=False, default=0)
+    error_code = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class UiAgentClientSnapshot(Base):
+    """Latest client UI/voice/WebRTC snapshot per (role, username, session_id)."""
+    __tablename__ = "ui_agent_client_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    role = Column(String, nullable=False, index=True)
+    username = Column(String, nullable=False, index=True)
+    session_id = Column(String, nullable=True, index=True)
+    snapshot_json = Column(Text, nullable=False, default="{}")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False, index=True)
+
+
 __all__ = [
     "Thread",
     "BlockedContact",
@@ -640,4 +679,7 @@ __all__ = [
     "BulkSmsCampaign",
     "BulkSmsRecipient",
     "RachelMemory",
+    "UiAgentDiagnosticSetting",
+    "UiAgentToolRun",
+    "UiAgentClientSnapshot",
 ]

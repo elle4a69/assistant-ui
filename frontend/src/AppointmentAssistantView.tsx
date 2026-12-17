@@ -213,14 +213,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     event.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed) return;
-    if (isDiagnosticModeRequest(trimmed)) {
-      setDraft('');
-      setError(null);
-      voice.openDiagnostics(true);
-      return;
-    }
     if (sending || agent.busy || isUserAiDisabled) return;
-    if (WALKTHROUGH_INTENT_RE.test(trimmed)) {
+    if (isDiagnosticModeRequest(trimmed) || WALKTHROUGH_INTENT_RE.test(trimmed)) {
       setDraft('');
       setError(null);
       await agent.send(trimmed, { source: 'assistant_page' });
@@ -602,6 +596,16 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 <Settings className="h-3.5 w-3.5" />
                 Rachel Settings
               </button>
+
+              {voice.diagnosticMode && (
+                <span
+                  data-testid="assistant-diagnostic-mode-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  DIAGNOSTIC MODE
+                </span>
+              )}
 
               <button
                 type="button"

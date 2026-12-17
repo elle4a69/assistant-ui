@@ -37,6 +37,9 @@ try:
         BulkSmsCampaign,
         BulkSmsRecipient,
         RachelMemory,
+        UiAgentDiagnosticSetting,
+        UiAgentToolRun,
+        UiAgentClientSnapshot,
     )
 except ImportError:
     from models.domain import (
@@ -70,6 +73,9 @@ except ImportError:
         BulkSmsCampaign,
         BulkSmsRecipient,
         RachelMemory,
+        UiAgentDiagnosticSetting,
+        UiAgentToolRun,
+        UiAgentClientSnapshot,
     )
 
 __all__ = [
@@ -103,4 +109,7 @@ __all__ = [
     "BulkSmsCampaign",
     "BulkSmsRecipient",
     "RachelMemory",
+    "UiAgentDiagnosticSetting",
+    "UiAgentToolRun",
+    "UiAgentClientSnapshot",
 ]
