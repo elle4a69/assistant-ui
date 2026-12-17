@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { scanPage, type RouteInfo } from './scanner';
-import { createExecutor, type ActionResult, type ExecutorUi } from './executor';
+import { createExecutor, realClick, type ActionResult, type ExecutorUi } from './executor';
 import { streamChat } from './stream';
 import { VoiceProvider } from './VoiceProvider';
 import './ui-agent.css';
@@ -57,11 +57,19 @@ export interface AgentSendOptions {
   onStepSay?: (say: string) => void;
 }
 
+export interface TourStepOptions {
+  path?: string;
+  clickSelectors?: string[];
+  pointSelectors?: string[];
+  pointerLabel?: string;
+}
+
 export interface AgentContextValue {
   send: (text: string, opts?: AgentSendOptions) => Promise<string | null>;
   stop: () => void;
   reset: () => void;
   navigateAndPoint: (path: string, targetSelectors: string[], label: string) => Promise<void>;
+  performTourStep: (opts: TourStepOptions) => Promise<void>;
   clearPointer: () => void;
   busy: boolean;
   status: string;
@@ -297,55 +305,55 @@ export function AgentProvider({
     setStatus('IDLE');
   }, []);
 
+  const findVisibleTarget = useCallback((targetSelectors: string[]): HTMLElement | null => {
+    const isVisible = (el: Element | null): el is HTMLElement => {
+      if (!(el instanceof HTMLElement)) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    for (const raw of targetSelectors) {
+      const sel = raw.trim();
+      if (!sel) continue;
+      if (sel.toLowerCase().startsWith('text:')) {
+        const needle = sel.slice(5).trim().toLowerCase();
+        if (!needle) continue;
+        const candidates = Array.from(
+          document.querySelectorAll('button, a, [role="tab"], [role="button"]'),
+        );
+        const match = candidates.find(
+          (el) =>
+            isVisible(el) &&
+            !el.closest('[data-agent-ignore="true"]') &&
+            (el.textContent || '').trim().toLowerCase().includes(needle),
+        );
+        if (match && isVisible(match)) return match;
+        continue;
+      }
+      try {
+        const matches = Array.from(document.querySelectorAll(sel));
+        const visible = matches.find(
+          (el) => isVisible(el) && !el.closest('[data-agent-ignore="true"]'),
+        );
+        if (visible && isVisible(visible)) return visible;
+      } catch {
+        // Ignore invalid selector syntax and continue to next fallback
+      }
+    }
+    return null;
+  }, []);
+
   const navigateAndPoint = useCallback(
     async (path: string, targetSelectors: string[], label: string) => {
       setStatus(`TOUR · ${label.toUpperCase()}`);
       onNavigateRef.current(path);
       await new Promise((r) => window.setTimeout(r, 450));
 
-      const isVisible = (el: Element | null): el is HTMLElement => {
-        if (!(el instanceof HTMLElement)) return false;
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-          return false;
-        }
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      };
-
-      const findTarget = (): HTMLElement | null => {
-        for (const raw of targetSelectors) {
-          const sel = raw.trim();
-          if (!sel) continue;
-          if (sel.toLowerCase().startsWith('text:')) {
-            const needle = sel.slice(5).trim().toLowerCase();
-            if (!needle) continue;
-            const candidates = Array.from(
-              document.querySelectorAll('button, a, [role="tab"], [role="button"]'),
-            );
-            const match = candidates.find(
-              (el) =>
-                isVisible(el) &&
-                !el.closest('[data-agent-ignore="true"]') &&
-                (el.textContent || '').trim().toLowerCase().includes(needle),
-            );
-            if (match && isVisible(match)) return match;
-            continue;
-          }
-          try {
-            const matches = Array.from(document.querySelectorAll(sel));
-            const visible = matches.find(
-              (el) => isVisible(el) && !el.closest('[data-agent-ignore="true"]'),
-            );
-            if (visible && isVisible(visible)) return visible;
-          } catch {
-            // Ignore invalid selector syntax and continue to next fallback
-          }
-        }
-        return null;
-      };
-
-      const target = findTarget();
+      const target = findVisibleTarget(targetSelectors);
       if (!target) {
         setHighlight(null);
         return;
@@ -360,7 +368,63 @@ export function AgentProvider({
       ui.point(target, label);
       ui.clickPulse();
     },
-    [ui],
+    [findVisibleTarget, ui],
+  );
+
+  const performTourStep = useCallback(
+    async ({ path, clickSelectors, pointSelectors, pointerLabel = 'Tour' }: TourStepOptions) => {
+      setStatus(`TOUR · ${pointerLabel.toUpperCase()}`);
+
+      if (path) {
+        const current =
+          typeof window !== 'undefined'
+            ? `${window.location.pathname}${window.location.search}`
+            : '';
+        if (current !== path) {
+          onNavigateRef.current(path);
+          await new Promise((r) => window.setTimeout(r, 450));
+        }
+      }
+
+      if (clickSelectors && clickSelectors.length > 0) {
+        const clickTarget = findVisibleTarget(clickSelectors);
+        if (clickTarget) {
+          try {
+            clickTarget.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          } catch {
+            // ignore
+          }
+          await new Promise((r) => window.setTimeout(r, 150));
+          ui.point(clickTarget, pointerLabel);
+          await new Promise((r) => window.setTimeout(r, 220));
+          ui.clickPulse();
+          realClick(clickTarget);
+          await new Promise((r) => window.setTimeout(r, 280));
+        }
+      }
+
+      if (pointSelectors && pointSelectors.length > 0) {
+        // Allow newly rendered demo cards or tab panels a frame to mount
+        let target = findVisibleTarget(pointSelectors);
+        if (!target) {
+          await new Promise((r) => window.setTimeout(r, 180));
+          target = findVisibleTarget(pointSelectors);
+        }
+        if (!target) {
+          setHighlight(null);
+          return;
+        }
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        } catch {
+          // ignore
+        }
+        await new Promise((r) => window.setTimeout(r, 150));
+        ui.point(target, pointerLabel);
+        ui.clickPulse();
+      }
+    },
+    [findVisibleTarget, ui],
   );
 
   const value = useMemo<AgentContextValue>(
@@ -369,6 +433,7 @@ export function AgentProvider({
       stop,
       reset,
       navigateAndPoint,
+      performTourStep,
       clearPointer,
       busy,
       status,
@@ -385,6 +450,7 @@ export function AgentProvider({
       stop,
       reset,
       navigateAndPoint,
+      performTourStep,
       clearPointer,
       busy,
       status,

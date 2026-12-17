@@ -24,7 +24,8 @@ class UserJsBridge(
     private val configStore: ConfigStore,
     private val currentWebViewUrlProvider: () -> String?,
     private val onOpenDeviceReadiness: () -> Unit,
-    private val onLogoutRequested: () -> Unit
+    private val onLogoutRequested: () -> Unit,
+    private val onSetKeepScreenOn: (Boolean) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -146,6 +147,15 @@ class UserJsBridge(
     fun onWebLogout() {
         if (!isTrustedCallerOrigin()) return
         onLogoutRequested()
+    }
+
+    @JavascriptInterface
+    fun setKeepScreenOn(enabled: Boolean) {
+        if (!isTrustedCallerOrigin()) {
+            Log.w(TAG, "Blocked setKeepScreenOn from untrusted WebView origin")
+            return
+        }
+        onSetKeepScreenOn(enabled)
     }
 
     @JavascriptInterface

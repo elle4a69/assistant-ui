@@ -9,8 +9,15 @@ import {
 } from 'react';
 import { useAgent } from './AgentProvider';
 import { isDiagnosticModeRequest, recordRachelDiagEvent } from './diagnostics';
-import { GUIDED_TOUR_CHAPTERS, isGuidedTourRequest } from './guidedTour';
+import {
+  DEMO_QUESTION_ANSWER_TEXT,
+  GUIDED_TOUR_CHAPTERS,
+  GUIDED_TOUR_TTS_INSTRUCTIONS,
+  isGuidedTourRequest,
+  type TourDemoStage,
+} from './guidedTour';
 import { startOpenAILive, type OpenAILiveConnection } from './openaiLive';
+import { createScreenWakeLockController, type ScreenWakeLockController } from './wakeLock';
 import { startWakeListener, wakeSupported } from './wakeWord';
 
 export const OPENAI_LIVE_VOICES = [
@@ -80,6 +87,8 @@ export interface VoiceContextValue {
   stopGuidedTour: () => void;
   tourActive: boolean;
   tourState: GuidedTourState;
+  tourDemoStage: TourDemoStage;
+  demoTypedAnswer: string;
   stop: () => void;
   toggle: () => void;
   active: boolean;
@@ -162,6 +171,35 @@ function usePersisted<T>(key: string, init: T): [T, (next: T) => void] {
 
 type TtsPlayOutcome = 'completed' | 'skipped' | 'aborted';
 
+function playDemoChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.075, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    gain.connect(ctx.destination);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1174.66, now + 0.13);
+    osc.connect(gain);
+    osc.start(now);
+    osc.stop(now + 0.38);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 500);
+  } catch {
+    // Ignore Web Audio errors in restricted environments
+  }
+}
+
 export function VoiceProvider({
   children,
   apiBase = '/api/ui-agent',
@@ -169,9 +207,11 @@ export function VoiceProvider({
   children: ReactNode;
   apiBase?: string;
 }) {
-  const { send, busy, role, navigateAndPoint, clearPointer } = useAgent();
+  const { send, busy, role, performTourStep, clearPointer } = useAgent();
   const [available, setAvailable] = useState(false);
   const [tourState, setTourState] = useState<GuidedTourState>(INITIAL_TOUR_STATE);
+  const [tourDemoStage, setTourDemoStage] = useState<TourDemoStage>('none');
+  const [demoTypedAnswer, setDemoTypedAnswer] = useState('');
   const tourActive = tourState.active;
   const [voice, setVoice] = usePersisted<string>('ui_agent_voice', 'marin');
   const [wakeEnabled, setWakeEnabledPersisted] = usePersisted<boolean>('ui_agent_wake_enabled', true);
@@ -220,8 +260,11 @@ export function VoiceProvider({
   }, []);
 
   const conn = useRef<OpenAILiveConnection | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
   const tourAbortRef = useRef<AbortController | null>(null);
   const tourNextResolverRef = useRef<(() => void) | null>(null);
+  const tourPausedRef = useRef(false);
+  const tourSkipChapterRef = useRef(false);
   const tourAudioRef = useRef<HTMLAudioElement | null>(null);
   const greetingAudioRef = useRef<HTMLAudioElement | null>(null);
   const greetingCacheRef = useRef<Map<string, string>>(new Map());
@@ -229,8 +272,8 @@ export function VoiceProvider({
 
   const sendRef = useRef(send);
   sendRef.current = send;
-  const navigateAndPointRef = useRef(navigateAndPoint);
-  navigateAndPointRef.current = navigateAndPoint;
+  const performTourStepRef = useRef(performTourStep);
+  performTourStepRef.current = performTourStep;
   const clearPointerRef = useRef(clearPointer);
   clearPointerRef.current = clearPointer;
 
@@ -277,7 +320,12 @@ export function VoiceProvider({
   );
 
   const fetchTtsAudioBlob = useCallback(
-    async (text: string, selectedVoice: string, signal?: AbortSignal): Promise<string> => {
+    async (
+      text: string,
+      selectedVoice: string,
+      signal?: AbortSignal,
+      instructions?: string,
+    ): Promise<string> => {
       const t0 = performance.now();
       recordRachelDiagEvent('tts_fetch_start', `${text.length} chars, voice=${selectedVoice}`);
       try {
@@ -285,7 +333,11 @@ export function VoiceProvider({
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, voice: selectedVoice }),
+          body: JSON.stringify({
+            text,
+            voice: selectedVoice,
+            ...(instructions ? { instructions } : {}),
+          }),
           signal,
         });
         if (!res.ok) {
@@ -447,6 +499,7 @@ export function VoiceProvider({
   );
 
   const pauseGuidedTour = useCallback(() => {
+    tourPausedRef.current = true;
     const audio = tourAudioRef.current;
     if (audio && !audio.paused) {
       try {
@@ -459,6 +512,7 @@ export function VoiceProvider({
   }, []);
 
   const resumeGuidedTour = useCallback(() => {
+    tourPausedRef.current = false;
     const audio = tourAudioRef.current;
     if (audio && audio.paused && audio.src) {
       void audio.play().catch((err: unknown) => {
@@ -469,6 +523,8 @@ export function VoiceProvider({
   }, []);
 
   const nextGuidedTourChapter = useCallback(() => {
+    tourPausedRef.current = false;
+    tourSkipChapterRef.current = true;
     setTourState((prev) => (prev.active ? { ...prev, paused: false } : prev));
     if (tourNextResolverRef.current) {
       const fn = tourNextResolverRef.current;
@@ -478,6 +534,8 @@ export function VoiceProvider({
   }, []);
 
   const stopGuidedTour = useCallback(() => {
+    tourPausedRef.current = false;
+    tourSkipChapterRef.current = false;
     if (tourAbortRef.current) {
       recordRachelDiagEvent('tour_abort', 'user_stop');
       tourAbortRef.current.abort();
@@ -494,6 +552,8 @@ export function VoiceProvider({
       }
     }
     setTourState(INITIAL_TOUR_STATE);
+    setTourDemoStage('none');
+    setDemoTypedAnswer('');
     clearPointerRef.current();
     if (!conn.current) {
       setState('off');
@@ -668,7 +728,13 @@ export function VoiceProvider({
 
   const startGuidedTour = useCallback(async () => {
     // Synchronously unlock audio element on user click gesture
-    recordRachelDiagEvent('tour_start', `${GUIDED_TOUR_CHAPTERS.length} chapters, voice=${voice}`);
+    const flatBeats = GUIDED_TOUR_CHAPTERS.flatMap((chapter, chapterIndex) =>
+      chapter.beats.map((beat) => ({ chapterIndex, chapter, beat })),
+    );
+    recordRachelDiagEvent(
+      'tour_start',
+      `${GUIDED_TOUR_CHAPTERS.length} chapters (${flatBeats.length} beats), voice=${voice}`,
+    );
     unlockAudioElement(tourAudioRef);
     stopGreetingAudio();
 
@@ -684,57 +750,182 @@ export function VoiceProvider({
     }
     const ac = new AbortController();
     tourAbortRef.current = ac;
+    tourPausedRef.current = false;
+    tourSkipChapterRef.current = false;
 
     setError('');
     setNotice('');
+    setTourDemoStage('none');
+    setDemoTypedAnswer('');
     touch();
 
-    const waitCancellable = (ms: number) =>
-      new Promise<void>((resolve) => {
+    const waitBreathingPause = (ms: number): Promise<'completed' | 'skipped' | 'aborted'> =>
+      new Promise((resolve) => {
         if (ac.signal.aborted) {
-          resolve();
+          resolve('aborted');
           return;
         }
-        const t = window.setTimeout(() => {
+        let remaining = Math.max(0, ms);
+        let settled = false;
+        let tickTimer: number | null = null;
+
+        const finish = (result: 'completed' | 'skipped' | 'aborted') => {
+          if (settled) return;
+          settled = true;
+          if (tickTimer !== null) {
+            window.clearInterval(tickTimer);
+            tickTimer = null;
+          }
           ac.signal.removeEventListener('abort', onAbort);
-          resolve();
-        }, ms);
-        const onAbort = () => {
-          window.clearTimeout(t);
-          resolve();
+          if (tourNextResolverRef.current === onSkip) {
+            tourNextResolverRef.current = null;
+          }
+          resolve(result);
         };
+
+        const onAbort = () => finish('aborted');
+        const onSkip = () => finish('skipped');
+
+        tourNextResolverRef.current = onSkip;
         ac.signal.addEventListener('abort', onAbort, { once: true });
+
+        tickTimer = window.setInterval(() => {
+          if (ac.signal.aborted) {
+            finish('aborted');
+            return;
+          }
+          if (tourPausedRef.current) {
+            return;
+          }
+          remaining -= 100;
+          if (remaining <= 0) {
+            finish('completed');
+          }
+        }, 100);
       });
 
+    let typingTimer: number | null = null;
+    const stopTypingAnimation = () => {
+      if (typingTimer !== null) {
+        window.clearInterval(typingTimer);
+        typingTimer = null;
+      }
+    };
+
+    const startDemoQuestionTyping = () => {
+      stopTypingAnimation();
+      setDemoTypedAnswer('');
+      let charIdx = 0;
+      typingTimer = window.setInterval(() => {
+        if (ac.signal.aborted) {
+          stopTypingAnimation();
+          return;
+        }
+        if (tourPausedRef.current) {
+          return;
+        }
+        charIdx += 1;
+        setDemoTypedAnswer(DEMO_QUESTION_ANSWER_TEXT.slice(0, charIdx));
+        if (charIdx >= DEMO_QUESTION_ANSWER_TEXT.length) {
+          stopTypingAnimation();
+        }
+      }, 52);
+    };
+
     let completedNaturally = false;
+    let prefetchedIndex = -1;
     let prefetchedPromise: Promise<string> | null = null;
 
+    const discardPrefetch = () => {
+      if (prefetchedPromise) {
+        const stale = prefetchedPromise;
+        prefetchedPromise = null;
+        prefetchedIndex = -1;
+        void stale
+          .then((unusedUrl) => {
+            URL.revokeObjectURL(unusedUrl);
+          })
+          .catch(() => {
+            // ignore
+          });
+      }
+    };
+
     try {
-      for (let i = 0; i < GUIDED_TOUR_CHAPTERS.length; i++) {
+      let idx = 0;
+      while (idx < flatBeats.length) {
         if (ac.signal.aborted) break;
-        const chapter = GUIDED_TOUR_CHAPTERS[i];
+        const { chapterIndex, chapter, beat } = flatBeats[idx];
         touch();
 
         setTourState({
           active: true,
-          chapterIndex: i,
+          chapterIndex,
           totalChapters: GUIDED_TOUR_CHAPTERS.length,
           title: chapter.title,
-          subtitle: chapter.spokenScript,
+          subtitle: beat.spokenText,
           paused: false,
           loading: true,
         });
 
+        if (beat.demoStage !== undefined) {
+          if (beat.demoStage === 'question_saved') {
+            stopTypingAnimation();
+            setDemoTypedAnswer(DEMO_QUESTION_ANSWER_TEXT);
+            // Pulse GhostCursor on the demo Save & Reply button before flipping to Saved & Sent (DEMO)
+            await performTourStepRef.current({
+              pointSelectors: ['[data-testid="tour-demo-question-save-btn"]'],
+              pointerLabel: '7/8 · Save & Reply',
+            });
+            if (!ac.signal.aborted) {
+              await new Promise((r) => window.setTimeout(r, 320));
+            }
+            if (!ac.signal.aborted) {
+              setTourDemoStage('question_saved');
+            }
+          } else {
+            setTourDemoStage(beat.demoStage);
+            if (beat.demoStage === 'question_appear') {
+              stopTypingAnimation();
+              setDemoTypedAnswer('');
+            } else if (beat.demoStage !== 'question_typing') {
+              stopTypingAnimation();
+              setDemoTypedAnswer('');
+            }
+          }
+        }
+
         const audioPromise =
-          prefetchedPromise ?? fetchTtsAudioBlob(chapter.spokenScript, voice, ac.signal);
-        prefetchedPromise = null;
+          prefetchedPromise && prefetchedIndex === idx
+            ? prefetchedPromise
+            : fetchTtsAudioBlob(
+                beat.spokenText,
+                voice,
+                ac.signal,
+                GUIDED_TOUR_TTS_INSTRUCTIONS,
+              );
+        if (prefetchedIndex === idx) {
+          prefetchedPromise = null;
+          prefetchedIndex = -1;
+        } else {
+          discardPrefetch();
+        }
 
         let audioUrl: string | null = null;
+        let beatOutcome: TtsPlayOutcome = 'completed';
         try {
-          recordRachelDiagEvent('tour_chapter_nav', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} ${chapter.path}`);
+          recordRachelDiagEvent(
+            'tour_chapter_nav',
+            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id}`,
+          );
           const [resolvedUrl] = await Promise.all([
             audioPromise,
-            navigateAndPointRef.current(chapter.path, chapter.targetSelectors, chapter.pointerLabel),
+            performTourStepRef.current({
+              path: beat.path,
+              clickSelectors: beat.clickSelectors,
+              pointSelectors: beat.pointSelectors,
+              pointerLabel: beat.pointerLabel ?? chapter.pointerLabel,
+            }),
           ]);
           audioUrl = resolvedUrl;
 
@@ -742,10 +933,16 @@ export function VoiceProvider({
             break;
           }
 
-          // Pre-fetch next chapter audio in the background while current chapter plays
-          if (i + 1 < GUIDED_TOUR_CHAPTERS.length) {
-            const nextChapter = GUIDED_TOUR_CHAPTERS[i + 1];
-            prefetchedPromise = fetchTtsAudioBlob(nextChapter.spokenScript, voice, ac.signal);
+          // Pre-fetch Beat idx + 1 audio in the background while Beat idx plays
+          if (idx + 1 < flatBeats.length) {
+            const nextBeat = flatBeats[idx + 1].beat;
+            prefetchedIndex = idx + 1;
+            prefetchedPromise = fetchTtsAudioBlob(
+              nextBeat.spokenText,
+              voice,
+              ac.signal,
+              GUIDED_TOUR_TTS_INSTRUCTIONS,
+            );
             prefetchedPromise.catch(() => {
               // Handled when awaited or ignored if aborted
             });
@@ -755,16 +952,26 @@ export function VoiceProvider({
           setState('speaking');
           touch();
 
-          recordRachelDiagEvent('tour_chapter_play', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} ${chapter.title}`);
-          const outcome = await playTtsUrl(audioUrl, ac.signal);
-          touch();
-          recordRachelDiagEvent('tour_chapter_done', `${i + 1}/${GUIDED_TOUR_CHAPTERS.length} outcome=${outcome}`);
-
-          if (outcome === 'aborted') {
-            break;
+          if (beat.playChime) {
+            playDemoChime();
           }
-          if (outcome === 'completed' && i < GUIDED_TOUR_CHAPTERS.length - 1 && !ac.signal.aborted) {
-            await waitCancellable(350);
+          if (beat.demoStage === 'question_typing') {
+            startDemoQuestionTyping();
+          }
+
+          recordRachelDiagEvent(
+            'tour_chapter_play',
+            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id}`,
+          );
+          beatOutcome = await playTtsUrl(audioUrl, ac.signal);
+          touch();
+          recordRachelDiagEvent(
+            'tour_chapter_done',
+            `${chapterIndex + 1}/${GUIDED_TOUR_CHAPTERS.length} ${beat.id} outcome=${beatOutcome}`,
+          );
+
+          if (beatOutcome === 'aborted') {
+            break;
           }
         } finally {
           if (audioUrl) {
@@ -772,9 +979,49 @@ export function VoiceProvider({
           }
         }
 
-        if (i === GUIDED_TOUR_CHAPTERS.length - 1 && !ac.signal.aborted) {
-          completedNaturally = true;
+        if (tourSkipChapterRef.current || beatOutcome === 'skipped') {
+          tourSkipChapterRef.current = false;
+          stopTypingAnimation();
+          const currentChapterIdx = chapterIndex;
+          let nextIdx = idx + 1;
+          while (nextIdx < flatBeats.length && flatBeats[nextIdx].chapterIndex === currentChapterIdx) {
+            nextIdx += 1;
+          }
+          if (nextIdx >= flatBeats.length) {
+            break;
+          }
+          idx = nextIdx;
+          continue;
         }
+
+        if (idx === flatBeats.length - 1 && !ac.signal.aborted) {
+          completedNaturally = true;
+          break;
+        }
+
+        const pauseMs = beat.pauseAfterMs ?? 1400;
+        if (pauseMs > 0 && !ac.signal.aborted) {
+          const pauseOutcome = await waitBreathingPause(pauseMs);
+          if (pauseOutcome === 'aborted') {
+            break;
+          }
+          if (pauseOutcome === 'skipped' || tourSkipChapterRef.current) {
+            tourSkipChapterRef.current = false;
+            stopTypingAnimation();
+            const currentChapterIdx = chapterIndex;
+            let nextIdx = idx + 1;
+            while (nextIdx < flatBeats.length && flatBeats[nextIdx].chapterIndex === currentChapterIdx) {
+              nextIdx += 1;
+            }
+            if (nextIdx >= flatBeats.length) {
+              break;
+            }
+            idx = nextIdx;
+            continue;
+          }
+        }
+
+        idx += 1;
       }
     } catch (err) {
       if (!ac.signal.aborted) {
@@ -783,33 +1030,29 @@ export function VoiceProvider({
         setError(err instanceof Error ? err.message : 'Guided Tour audio failed.');
       }
     } finally {
-      // Revoke any prefetched blob URL that wasn't consumed
-      if (prefetchedPromise) {
-        void prefetchedPromise
-          .then((unusedUrl) => {
-            URL.revokeObjectURL(unusedUrl);
-          })
-          .catch(() => {
-            // ignore
-          });
-      }
+      stopTypingAnimation();
+      discardPrefetch();
       if (tourAbortRef.current === ac) {
         tourAbortRef.current = null;
-      }
-      tourNextResolverRef.current = null;
-      if (tourAudioRef.current) {
-        try {
-          tourAudioRef.current.pause();
-          tourAudioRef.current.removeAttribute('src');
-          tourAudioRef.current.load();
-        } catch {
-          // ignore
+        tourNextResolverRef.current = null;
+        tourPausedRef.current = false;
+        tourSkipChapterRef.current = false;
+        if (tourAudioRef.current) {
+          try {
+            tourAudioRef.current.pause();
+            tourAudioRef.current.removeAttribute('src');
+            tourAudioRef.current.load();
+          } catch {
+            // ignore
+          }
         }
-      }
-      setTourState(INITIAL_TOUR_STATE);
-      clearPointerRef.current();
-      if (!conn.current) {
-        setState('off');
+        setTourState(INITIAL_TOUR_STATE);
+        setTourDemoStage('none');
+        setDemoTypedAnswer('');
+        clearPointerRef.current();
+        if (!conn.current) {
+          setState('off');
+        }
       }
     }
 
@@ -883,6 +1126,26 @@ export function VoiceProvider({
     if (busy || tourActive) touch();
   }, [busy, tourActive, touch]);
 
+  const keepScreenAwake = state !== 'off' || (tourState.active && !tourState.paused);
+
+  useEffect(() => {
+    if (!wakeLockRef.current) {
+      wakeLockRef.current = createScreenWakeLockController();
+    }
+    if (keepScreenAwake) {
+      wakeLockRef.current.acquire('rachel_active');
+    } else {
+      wakeLockRef.current.release();
+    }
+  }, [keepScreenAwake]);
+
+  useEffect(() => {
+    return () => {
+      wakeLockRef.current?.release();
+      wakeLockRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     if (state === 'off' || state === 'connecting' || tourActive || !sleepAfter) {
       setIdleLeft(null);
@@ -925,6 +1188,8 @@ export function VoiceProvider({
     stopGuidedTour,
     tourActive,
     tourState,
+    tourDemoStage,
+    demoTypedAnswer,
     stop,
     toggle,
     active: state !== 'off',

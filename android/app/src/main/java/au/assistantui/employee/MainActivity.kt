@@ -23,6 +23,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -265,6 +266,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         pendingWebRtcMicRequest?.deny()
         pendingWebRtcMicRequest = null
         pendingFileChooserCallback?.onReceiveValue(null)
@@ -523,6 +525,15 @@ class MainActivity : AppCompatActivity() {
                 onLogoutRequested = {
                     // Keep session and foreground service active; send app cleanly to background.
                     mainHandler.post { moveTaskToBack(true) }
+                },
+                onSetKeepScreenOn = { enabled ->
+                    runOnUiThread {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
                 }
             )
             addJavascriptInterface(jsBridge, "UserBridge")

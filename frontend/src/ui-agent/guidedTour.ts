@@ -1,3 +1,29 @@
+export type TourDemoStage =
+  | 'none'
+  | 'new_booking'
+  | 'arrival'
+  | 'overlap_arrival'
+  | 'question_appear'
+  | 'question_typing'
+  | 'question_saved';
+
+export const GUIDED_TOUR_TTS_INSTRUCTIONS =
+  'Speak as Rachel in a warm, relaxed, unhurried Australian peer tone. Pause naturally at commas and full stops so Tori has time to look at the screen and let each point sink in. Never rush.';
+
+export const DEMO_QUESTION_ANSWER_TEXT = 'Yes, free parking right behind the building';
+
+export interface GuidedTourBeat {
+  id: string;
+  spokenText: string;
+  pauseAfterMs?: number;
+  path?: string;
+  clickSelectors?: string[];
+  pointSelectors?: string[];
+  pointerLabel?: string;
+  demoStage?: TourDemoStage;
+  playChime?: boolean;
+}
+
 export interface GuidedTourChapter {
   id: string;
   title: string;
@@ -5,26 +31,99 @@ export interface GuidedTourChapter {
   targetSelectors: string[];
   pointerLabel: string;
   spokenScript: string;
+  beats: readonly GuidedTourBeat[];
 }
 
 export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
   {
     id: 'intro_and_bookings',
-    title: "Bookings & Rachel's Role",
+    title: "Intro & Bookings",
     path: '/bookings',
     targetSelectors: ['[data-testid="user-nav-bookings-tab"]', 'text:Bookings', 'main'],
-    pointerLabel: '1/5 · Bookings',
+    pointerLabel: '1/8 · Bookings',
     spokenScript:
-      "Hey Tori, I'm Rachel, your assistant! Whenever you need anything on any screen, all you have to do is say 'Hey Rachel' and I'll jump right in. Quick thing on how we split the work: the Tori SMS agents handle client enquiries and take the bookings. I sit right in the middle overseeing everything once a booking is made — I can tell you when your next booking is, check your tally, move or cancel a booking, message a client, or schedule a task for later. Right here is your Bookings screen — it shows your upcoming clients by first name, time, and price with phone numbers kept private, and statuses stop at Arrived.",
+      "Hey Tori, I'm Rachel! Whenever you need anything on any screen, just say 'Hey Rachel'. Now I'm opening your Bookings screen — Tori SMS agents take bookings while I sit in the middle overseeing everything, and your read-only list stops at Arrived.",
+    beats: [
+      {
+        id: 'intro_hello',
+        path: '/bookings',
+        pointSelectors: ['[data-testid="user-nav-bookings-tab"]', 'text:Bookings', 'main'],
+        pointerLabel: '1/8 · Hey Rachel',
+        demoStage: 'none',
+        pauseAfterMs: 1400,
+        spokenText:
+          "Hey Tori, I'm Rachel! Whenever you need anything on any screen, just say 'Hey Rachel' and I'll jump right in.",
+      },
+      {
+        id: 'intro_roles',
+        pointSelectors: ['[data-testid="user-nav-bookings-tab"]', 'text:Bookings', 'main'],
+        pointerLabel: '1/8 · Bookings & Roles',
+        demoStage: 'none',
+        pauseAfterMs: 1450,
+        spokenText:
+          "Now I'm opening your Bookings screen. Quick thing on how we split the work — the Tori SMS agents handle enquiries and take bookings, while I sit right in the middle overseeing everything once a booking is made.",
+      },
+      {
+        id: 'intro_readonly',
+        pointSelectors: ['main'],
+        pointerLabel: '1/8 · Read-Only Schedule',
+        demoStage: 'none',
+        pauseAfterMs: 1450,
+        spokenText:
+          'Your Bookings list is read-only, showing first names, times, and prices with phone numbers kept private, and statuses stop cleanly at Arrived.',
+      },
+    ],
+  },
+  {
+    id: 'demo_new_booking',
+    title: 'Live Demo · New Booking',
+    path: '/bookings',
+    targetSelectors: ['[data-testid="tour-demo-card-new-booking"]', 'main'],
+    pointerLabel: '2/8 · Demo New Booking',
+    spokenScript:
+      "Watch what happens when a new booking comes in — you'll hear a gentle chime and see the confirmed booking pop straight onto your schedule.",
+    beats: [
+      {
+        id: 'demo_new_booking_card',
+        demoStage: 'new_booking',
+        playChime: true,
+        pointSelectors: ['[data-testid="tour-demo-card-new-booking"]', 'main'],
+        pointerLabel: '2/8 · Demo New Booking',
+        pauseAfterMs: 1550,
+        spokenText:
+          "Watch what happens when a new booking comes in — you'll hear a single gentle chime, and the confirmed booking pops straight onto your schedule like this demo for Sam at 3:30 PM.",
+      },
+    ],
   },
   {
     id: 'availability_and_quiet_hours',
     title: 'Availability & Quiet Hours',
     path: '/bookings?tab=availability',
     targetSelectors: ['text:Availability', '[data-testid="user-nav-bookings-tab"]', 'main'],
-    pointerLabel: '2/5 · Availability & Quiet Hours',
+    pointerLabel: '3/8 · Availability',
     spokenScript:
-      "Next is your Availability tab right inside Bookings. This is where you switch your working days and shift hours on or off. Here is how Quiet Hours work: your phone audio alerts automatically turn on 30 minutes before your shift starts, and turn off the moment your shift finishes. Your schedule still updates silently when you're off shift, so you won't get woken up on your time off.",
+      "Now watch — I'm tapping on the Availability tab right here. Your phone audio alerts turn on 30 minutes before your shift starts, and turn off when your shift ends.",
+    beats: [
+      {
+        id: 'availability_tap',
+        demoStage: 'none',
+        clickSelectors: ['text:Availability'],
+        path: '/bookings?tab=availability',
+        pointSelectors: ['text:Availability', 'main'],
+        pointerLabel: '3/8 · Availability Tab',
+        pauseAfterMs: 1400,
+        spokenText:
+          "Now watch — I'm tapping on the Availability tab right here. This is where you switch your working days and shift hours on or off.",
+      },
+      {
+        id: 'availability_quiet_hours',
+        pointSelectors: ['main'],
+        pointerLabel: '3/8 · Quiet Hours',
+        pauseAfterMs: 1500,
+        spokenText:
+          "Here is how Quiet Hours work: your phone sounds automatically turn on 30 minutes before your shift starts, and turn off the moment your shift ends. Your schedule still updates silently off shift so you won't get woken up.",
+      },
+    ],
   },
   {
     id: 'daily_tally_and_arrival_validation',
@@ -37,13 +136,43 @@ export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
       'text:Daily Tally',
       '[data-testid="daily-tally-view"]',
     ],
-    pointerLabel: '3/5 · Daily Tally',
+    pointerLabel: '4/8 · Daily Tally',
     spokenScript:
-      "Now we're on your Daily Tally page. Every booking that actually turns up shows here with the arrival time, Net, Extras, Gross, and your 40 percent Net share on the right, with your running totals locked at the bottom. One super important rule: a client only turns green Arrived and counts on your Daily Tally once they tap 'I've arrived' AND send at least one message within their check-in window — which is 30 minutes before to 30 minutes after their booking time. Just tapping the button with no message doesn't count as turning up.",
+      "Next, I'm opening your Daily Tally page. A client turns green Arrived and counts on your Tally only after tapping 'I've arrived' AND sending at least one message within 30 minutes before to 30 minutes after.",
+    beats: [
+      {
+        id: 'tally_overview',
+        demoStage: 'none',
+        path: '/tally',
+        pointSelectors: [
+          '[data-testid="daily-tally-footer"]',
+          '[data-testid="user-nav-tally-tab"]',
+          '[data-testid="nav-tally-tab"]',
+          'text:Daily Tally',
+          '[data-testid="daily-tally-view"]',
+        ],
+        pointerLabel: '4/8 · Daily Tally',
+        pauseAfterMs: 1450,
+        spokenText:
+          "Next, I'm opening your Daily Tally page. Every booking that turns up shows the Arrived time, Net, Extras, Gross, and your 40 percent Net share, with running totals locked at the bottom.",
+      },
+      {
+        id: 'tally_validation',
+        pointSelectors: [
+          '[data-testid="daily-tally-footer"]',
+          '[data-testid="daily-tally-view"]',
+          'main',
+        ],
+        pointerLabel: '4/8 · Arrival Validation',
+        pauseAfterMs: 1500,
+        spokenText:
+          "One super important rule: a client only turns green Arrived and counts on your Tally after they tap 'I've arrived' AND send at least one message within 30 minutes before to 30 minutes after their booking time.",
+      },
+    ],
   },
   {
-    id: 'arrivals_notifications_and_overlap',
-    title: 'Arrivals, Alarms & Overlapping Clients',
+    id: 'arrivals_and_overlap_demo',
+    title: 'Arrivals & Overlapping Clients',
     path: '/arrivals',
     targetSelectors: [
       '[data-testid="user-nav-arrivals-tab"]',
@@ -51,23 +180,155 @@ export const GUIDED_TOUR_CHAPTERS: readonly GuidedTourChapter[] = [
       'text:Arrivals',
       'main',
     ],
-    pointerLabel: '4/5 · Arrivals & Alerts',
+    pointerLabel: '5/8 · Arrivals',
     spokenScript:
-      "Here is your Arrivals screen, where you chat with clients at the door using your 6 quick-reply buttons or anonymized voice call. Quick rundown on your sounds: New Bookings give a short chime, Client Arrivals play the loud siren, End of Booking gives a 5 minute warning alarm, Questions give 2 gentle beeps, and Admin can send an urgent attention alarm. While you're in a booking with a client, In-Booking Mute silences other alerts — except the 5 minute End of Booking warning and Urgent Admin Alarm. And if your next client arrives while you're still with someone, they show as Waiting In Room Deferred, automatically get a polite wait text after about 60 to 90 seconds, and the system stops auto-replying the second you message them yourself.",
+      "Now I'm opening your Arrivals screen. Watch what happens when a client arrives at the door, and how overlapping arrivals plus In-Booking Mute protect your time with a client.",
+    beats: [
+      {
+        id: 'arrivals_open',
+        demoStage: 'none',
+        path: '/arrivals',
+        pointSelectors: [
+          '[data-testid="user-nav-arrivals-tab"]',
+          '[data-testid="nav-arrivals-tab"]',
+          'text:Arrivals',
+          'main',
+        ],
+        pointerLabel: '5/8 · Arrivals Screen',
+        pauseAfterMs: 1400,
+        spokenText:
+          "Now I'm opening your Arrivals screen, where you chat with clients at the door using your 6 quick-reply buttons or an anonymized voice call.",
+      },
+      {
+        id: 'arrivals_demo_arrive',
+        demoStage: 'arrival',
+        pointSelectors: ['[data-testid="tour-demo-card-arrival"]', 'main'],
+        pointerLabel: '5/8 · Demo Client Arrived',
+        pauseAfterMs: 1550,
+        spokenText:
+          "Watch — here is what happens when a client arrives at the door. You'll hear the loud arrival siren, and they flip to a green Arrived badge like this demo for Sam.",
+      },
+      {
+        id: 'arrivals_demo_overlap',
+        demoStage: 'overlap_arrival',
+        pointSelectors: ['[data-testid="tour-demo-card-overlap"]', 'main'],
+        pointerLabel: '5/8 · Overlapping Arrival',
+        pauseAfterMs: 1550,
+        spokenText:
+          "Now, what if another client arrives while you're already in a room with someone? They show as Waiting In Room Deferred, and automatically get a polite wait text after 60 to 90 seconds.",
+      },
+      {
+        id: 'arrivals_in_booking_mute',
+        demoStage: 'overlap_arrival',
+        pointSelectors: ['[data-testid="tour-demo-card-overlap"]', 'main'],
+        pointerLabel: '5/8 · In-Booking Mute',
+        pauseAfterMs: 1500,
+        spokenText:
+          "While you're with a client, In-Booking Mute silences other alerts — except the 5 minute End of Booking warning and the Urgent Admin Alarm.",
+      },
+    ],
   },
   {
-    id: 'assistant_bird_in_hand_smart_ripple_questions',
-    title: 'Assistant, Bird in the Hand & Questions',
+    id: 'assistant_bird_in_hand_smart_ripple',
+    title: 'Assistant, Bird in the Hand & Smart Ripple',
     path: '/assistant',
-    targetSelectors: [
-      '[data-testid="assistant-tab-questions"]',
-      '[data-testid="nav-assistant-tab"]',
-      '[data-testid="appointment-assistant-view"]',
-      'text:Assistant',
-    ],
-    pointerLabel: '5/5 · Assistant & Rules',
+    targetSelectors: ['[data-testid="assistant-tab-chat"]', '[data-testid="appointment-assistant-view"]'],
+    pointerLabel: '6/8 · Assistant',
     spokenScript:
-      "Last stop is your Assistant page, where everything we talk about — voice or text — is saved in one place, plus your Questions tab for anything the SMS agents need your answer on. When you answer a Question here, it's saved permanently so the system remembers it next time. And here is how I look after late clients for you: bird in the hand is worth two in the bush — a client who's actually on their way is real money now, while the next one might not even show. So if a client runs 15 or 25 minutes late, I automatically move their booking using buffer time without bothering you. If that physically overlaps the next booking by 15 minutes or more, I text the next client 'What's your ETA?' first, and only ask to nudge them back slightly if they're actually on time. If we haven't heard a word from a client 25 minutes after their start time, I auto-cancel them, and I never nag a client for an ETA more than once every 30 minutes. That's the whole tour Tori — whenever you need me, just say 'Hey Rachel'!",
+      "Now I'm opening your Assistant page, where Bird in the Hand moves late clients using buffer time, Smart Ripple checks the next client's ETA before nudging, and silent no-shows auto-cancel at 25 minutes.",
+    beats: [
+      {
+        id: 'assistant_open',
+        demoStage: 'none',
+        path: '/assistant',
+        clickSelectors: ['[data-testid="assistant-tab-chat"]'],
+        pointSelectors: ['[data-testid="assistant-tab-chat"]', '[data-testid="appointment-assistant-view"]'],
+        pointerLabel: '6/8 · Assistant Chat',
+        pauseAfterMs: 1450,
+        spokenText:
+          "Now I'm opening your Assistant page, where everything we talk about by voice or text is saved together in one place.",
+      },
+      {
+        id: 'assistant_bird_in_hand',
+        pointSelectors: ['[data-testid="appointment-assistant-view"]', 'main'],
+        pointerLabel: '6/8 · Bird in the Hand',
+        pauseAfterMs: 1500,
+        spokenText:
+          "Here is how I look after late clients for you: bird in the hand is worth two in the bush — if a client runs late, I automatically move their booking using buffer time without bothering you.",
+      },
+      {
+        id: 'assistant_smart_ripple',
+        pointSelectors: ['[data-testid="appointment-assistant-view"]', 'main'],
+        pointerLabel: '6/8 · Smart Ripple',
+        pauseAfterMs: 1500,
+        spokenText:
+          "If that physically overlaps the next booking by 15 minutes or more, Smart Ripple texts the next client 'What's your ETA?' first, before asking to nudge them back. Silent no-shows auto-cancel at 25 minutes, with a 30 minute ETA cooldown.",
+      },
+    ],
+  },
+  {
+    id: 'demo_questions_tab',
+    title: 'Live Demo · Questions & Learned Knowledge',
+    path: '/assistant',
+    targetSelectors: ['[data-testid="assistant-tab-questions"]', '[data-testid="tour-demo-question-card"]'],
+    pointerLabel: '7/8 · Questions Tab',
+    spokenScript:
+      "Now watch — I'm tapping on the Questions tab. When a Question comes in, you hear 2 gentle beeps, type your answer, and tap Save and Reply so the agents remember it next time.",
+    beats: [
+      {
+        id: 'questions_tap_and_appear',
+        path: '/assistant',
+        clickSelectors: ['[data-testid="assistant-tab-questions"]'],
+        demoStage: 'question_appear',
+        pointSelectors: ['[data-testid="tour-demo-question-card"]', '[data-testid="assistant-tab-questions"]'],
+        pointerLabel: '7/8 · Questions Tab',
+        pauseAfterMs: 1450,
+        spokenText:
+          "Now watch — I'm tapping on the Questions tab right up at the top here. When a Question comes in, you hear 2 gentle beeps and it appears right at the top like this demo.",
+      },
+      {
+        id: 'questions_type_answer',
+        demoStage: 'question_typing',
+        pointSelectors: ['[data-testid="tour-demo-question-input"]', '[data-testid="tour-demo-question-card"]'],
+        pointerLabel: '7/8 · Typing Answer',
+        pauseAfterMs: 1450,
+        spokenText:
+          'Watch how I type an answer straight into the box for you.',
+      },
+      {
+        id: 'questions_save_and_reply',
+        demoStage: 'question_saved',
+        pointSelectors: [
+          '[data-testid="tour-demo-question-saved-banner"]',
+          '[data-testid="tour-demo-question-card"]',
+        ],
+        pointerLabel: '7/8 · Save & Reply',
+        pauseAfterMs: 1550,
+        spokenText:
+          'Then tap Save and Reply. That answers the client straight away AND saves it permanently so the agents remember it next time!',
+      },
+    ],
+  },
+  {
+    id: 'wrap_up_handoff',
+    title: 'Wrap-Up & Live Voice Handoff',
+    path: '/assistant',
+    targetSelectors: ['[data-testid="assistant-voice-start-btn"]', '[data-testid="assistant-tab-chat"]', 'main'],
+    pointerLabel: '8/8 · Ready to Chat',
+    spokenScript:
+      "That's the whole walkthrough Tori! Anytime you need me on any screen, just say 'Hey Rachel'. Ask me anything now if you want!",
+    beats: [
+      {
+        id: 'wrap_up_final',
+        demoStage: 'none',
+        clickSelectors: ['[data-testid="assistant-tab-chat"]'],
+        pointSelectors: ['[data-testid="assistant-voice-start-btn"]', '[data-testid="assistant-tab-chat"]', 'main'],
+        pointerLabel: '8/8 · Ready to Chat',
+        pauseAfterMs: 500,
+        spokenText:
+          "That's the whole walkthrough Tori! Anytime you need me on any screen, just say 'Hey Rachel'. Ask me anything now if you want!",
+      },
+    ],
   },
 ];
 

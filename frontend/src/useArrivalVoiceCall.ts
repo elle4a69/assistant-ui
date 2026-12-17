@@ -35,6 +35,7 @@ export interface UserHardwareBridge {
   onWebLogout?: () => void;
   getNativeStatusJson?: () => string;
   refreshVoiceTrigger?: (voiceGuardUntilIso?: string | null) => void;
+  setKeepScreenOn?: (enabled: boolean) => void;
 }
 
 declare global {

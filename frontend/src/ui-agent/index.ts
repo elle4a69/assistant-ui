@@ -10,6 +10,7 @@ export {
   type AgentSpeed,
   type CursorState,
   type HighlightState,
+  type TourStepOptions,
   type UiAgentProviderProps,
   type UiAgentRole,
 } from './AgentProvider';
@@ -66,8 +67,17 @@ export {
   type SpeakAndWaitResult,
 } from './openaiLive';
 export {
+  DEMO_QUESTION_ANSWER_TEXT,
   GUIDED_TOUR_CHAPTERS,
   GUIDED_TOUR_TRIGGER_RE,
+  GUIDED_TOUR_TTS_INSTRUCTIONS,
   isGuidedTourRequest,
+  type GuidedTourBeat,
   type GuidedTourChapter,
+  type TourDemoStage,
 } from './guidedTour';
+export {
+  isScreenWakeLockSupported,
+  createScreenWakeLockController,
+  type ScreenWakeLockController,
+} from './wakeLock';

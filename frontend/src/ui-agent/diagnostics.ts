@@ -1,5 +1,6 @@
 import { getUserNativeBridge } from '../useArrivalVoiceCall';
 import { streamChat } from './stream';
+import { isScreenWakeLockSupported } from './wakeLock';
 
 export const DIAGNOSTIC_MODE_TRIGGER_RE =
   /\b(diagnostic\s*mode|run\s+diagnostics?|diagnostics?\s+sheet|check\s+diagnostics?)\b/i;
@@ -99,6 +100,7 @@ export async function runRachelDiagnostics(
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
     const secure = typeof window !== 'undefined' ? Boolean(window.isSecureContext) : false;
     const nativeBridgeDetected = Boolean(getUserNativeBridge());
+    const screenWakeLockSupported = isScreenWakeLockSupported();
     const hasGetUserMedia = Boolean(
       typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia,
     );
@@ -118,7 +120,7 @@ export async function runRachelDiagnostics(
     const detailLines = [
       `User-Agent: ${ua}`,
       `isSecureContext: ${secure ? 'yes' : 'no'} | Android UserNativeBridge: ${nativeBridgeDetected ? 'yes' : 'no'}`,
-      `getUserMedia: ${hasGetUserMedia ? 'yes' : 'no'} | SpeechRecognition (wake): ${opts.wakeSupported ? 'yes' : 'no'}`,
+      `getUserMedia: ${hasGetUserMedia ? 'yes' : 'no'} | SpeechRecognition (wake): ${opts.wakeSupported ? 'yes' : 'no'} | screenWakeLockSupported: ${screenWakeLockSupported ? 'yes' : 'no'}`,
       `URL: ${href}`,
       `Route: ${route} | Role: ${opts.role}`,
       `Voice State: ${opts.voiceState} | Voice: ${opts.voiceName} | Tour Active: ${opts.tourActive ? 'yes' : 'no'}`,
