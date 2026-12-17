@@ -262,6 +262,126 @@ def test_user_can_list_scrubbed_information_requests_and_respond(isolated_env, m
     assert learned_file.exists()
 
 
+def test_admin_can_delete_forwarded_information_request_and_clears_needs_review(isolated_env):
+    TestingSession, _ = isolated_env
+    db = TestingSession()
+    now = datetime.utcnow()
+
+    thread = Thread(
+        id="thread-rfi-del-admin-1",
+        customer_phone="+61488777666",
+        sms_account_key="primary",
+        state="needs-review",
+        priority="medium",
+        sla_due_at=now + timedelta(hours=1),
+        unread_count=1,
+        created_at=now,
+        updated_at=now,
+    )
+    cust_msg = Message(
+        id="cust-rfi-del-admin-1",
+        thread_id=thread.id,
+        role="customer",
+        text="Do you have parking on site?",
+        at=now,
+    )
+    req_event = ThreadEvent(
+        id="req-event-del-admin-1",
+        thread_id=thread.id,
+        type="information-request",
+        meta=json.dumps({
+            "reason": "Needs parking details.",
+            "status": "pending",
+            "customer_message_id": cust_msg.id,
+        }),
+        at=now,
+    )
+    thread_id = thread.id
+    req_event_id = req_event.id
+    db.add_all([thread, cust_msg, req_event])
+    db.commit()
+    db.close()
+
+    admin_client = TestClient(main.app)
+    _login_admin(admin_client)
+
+    before = admin_client.get("/api/appointment-assistant/information-requests")
+    assert before.status_code == 200
+    assert [item["requestEventId"] for item in before.json()["items"]] == [req_event_id]
+
+    del_res = admin_client.delete(f"/api/appointment-assistant/information-requests/{req_event_id}")
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json() == {"ok": True, "requestEventId": req_event_id}
+
+    after = admin_client.get("/api/appointment-assistant/information-requests")
+    assert after.status_code == 200
+    assert after.json()["items"] == []
+
+    check_db = TestingSession()
+    updated_thread = check_db.query(Thread).filter(Thread.id == thread_id).first()
+    assert updated_thread is not None
+    assert updated_thread.state == "auto-reply"
+    check_db.close()
+
+
+def test_user_cannot_delete_forwarded_information_request(isolated_env):
+    TestingSession, _ = isolated_env
+    db = TestingSession()
+    now = datetime.utcnow()
+
+    thread = Thread(
+        id="thread-rfi-del-user-1",
+        customer_phone="+61477666555",
+        sms_account_key="primary",
+        state="needs-review",
+        priority="medium",
+        sla_due_at=now + timedelta(hours=1),
+        unread_count=1,
+        created_at=now,
+        updated_at=now,
+    )
+    cust_msg = Message(
+        id="cust-rfi-del-user-1",
+        thread_id=thread.id,
+        role="customer",
+        text="Can I pay with card?",
+        at=now,
+    )
+    req_event = ThreadEvent(
+        id="req-event-del-user-1",
+        thread_id=thread.id,
+        type="information-request",
+        meta=json.dumps({
+            "reason": "Needs payment info.",
+            "status": "pending",
+            "customer_message_id": cust_msg.id,
+        }),
+        at=now,
+    )
+    thread_id = thread.id
+    req_event_id = req_event.id
+    db.add_all([thread, cust_msg, req_event])
+    db.commit()
+    db.close()
+
+    admin_client = TestClient(main.app)
+    _login_admin(admin_client)
+    user_client = _login_user(admin_client)
+
+    del_res = user_client.delete(f"/api/appointment-assistant/information-requests/{req_event_id}")
+    assert del_res.status_code == 403, del_res.text
+
+    still_there = user_client.get("/api/appointment-assistant/information-requests")
+    assert still_there.status_code == 200
+    assert [item["requestEventId"] for item in still_there.json()["items"]] == [req_event_id]
+
+    check_db = TestingSession()
+    unchanged_thread = check_db.query(Thread).filter(Thread.id == thread_id).first()
+    assert unchanged_thread is not None
+    assert unchanged_thread.state == "needs-review"
+    check_db.close()
+
+
 def test_arrival_cancel_sends_confirmation_sms_and_mirrors_into_thread_when_thread_id_is_null(
     isolated_env, monkeypatch
 ):

@@ -2865,6 +2865,19 @@
     "response_model": null
   },
   {
+    "path": "/api/appointment-assistant/information-requests/{request_event_id}",
+    "name": "delete_forwarded_information_request",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_forwarded_information_request",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

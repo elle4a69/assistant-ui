@@ -3382,7 +3382,14 @@ def handle_user_enquiry_message(
         "CRITICAL ACTION RULE:\n"
         "- Only emit \"action\" when Tori EXPLICITLY asks or confirms in the current staffMessage to "
         "message/text/follow up, reschedule, or cancel a specific verified booking.\n"
-        "- Use type=\"send_followup\" for overdue ETA check-ins and type=\"send_message\" for general messages.\n"
+        "- `cancel_booking` with `\"notifyClient\": true` BOTH cancels the booking on the calendar AND automatically "
+        "sends a natural Tori-voice SMS to the client using your `\"note\"`.\n"
+        "- Whenever staff asks to cancel a booking and notify/message the client, OR asks to call off an upcoming "
+        "appointment (e.g., \"notify the client that something's come up and I'll get back to them when I'm able to see them\", "
+        "\"tell them I can't make it\", \"cancel and let them know\"), ALWAYS emit `action.type = \"cancel_booking\"` "
+        "with `\"notifyClient\": true` and put the apology/reason in `\"note\"` — NEVER emit `send_message` alone!\n"
+        "- Same for `reschedule_booking`: `\"notifyClient\": true` automatically sends the client SMS too.\n"
+        "- Use type=\"send_followup\" for overdue ETA check-ins and type=\"send_message\" for general messages that do NOT cancel or reschedule a booking.\n"
         "- NEVER emit \"action\" on a read-only question or status check — set \"action\": null."
     )
 
@@ -4058,14 +4065,19 @@ def execute_user_case_action(
             cs = _dyn("calendar_service", calendar_service)
             if getattr(cs, "service", None):
                 try:
-                    calendar_id = os.getenv("CALENDAR_ID", "primary")
-                    cs.service.events().delete(calendarId=calendar_id, eventId=booking.id).execute()
+                    if hasattr(cs, "delete_booking_event"):
+                        cs.delete_booking_event(booking.id)
+                    else:
+                        calendar_id = os.getenv("CALENDAR_ID", "primary")
+                        cs.service.events().delete(calendarId=calendar_id, eventId=booking.id).execute()
                 except Exception as exc:
-                    db.rollback()
-                    raise HTTPException(
-                        status_code=502,
-                        detail="Calendar provider could not cancel this booking.",
-                    ) from exc
+                    resp_status = getattr(getattr(exc, "resp", None), "status", None)
+                    if resp_status not in {404, 410}:
+                        db.rollback()
+                        raise HTTPException(
+                            status_code=502,
+                            detail="Calendar provider could not cancel this booking.",
+                        ) from exc
                 finally:
                     if hasattr(cs, "invalidate_bookings_cache"):
                         cs.invalidate_bookings_cache()
@@ -4077,6 +4089,22 @@ def execute_user_case_action(
                 cs._cache.clear()
 
             booking.status = "cancelled"
+            open_sessions = (
+                db.query(ArrivalSession)
+                .filter(
+                    ArrivalSession.booking_id == booking.id,
+                    ArrivalSession.status != "closed",
+                )
+                .all()
+            )
+            for sess in open_sessions:
+                sess.status = "closed"
+                sess.closed_at = now_utc
+                sess.next_alert_at = None
+                sess.followup_alert_active = False
+                sess.booking_end_alarm_active = False
+                sess.last_activity_at = now_utc
+
             case.state = "resolved_cancelled"
             case.requires_user_attention = False
             case.next_followup_at = None

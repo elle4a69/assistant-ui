@@ -1005,3 +1005,124 @@ def test_one_hour_reminder_eta_awareness_and_30min_cooldown(upg_env, monkeypatch
     assert len(stub_sms.sent) == 1
     assert stub_sms.sent[0]["phone"] == "+61455000888"
     db.close()
+
+
+# ---------------------------------------------------------------------------
+# 11. Assistant cancel_booking: delete_booking_event, GCal 404 tolerance,
+#     ArrivalSession cleanup, prompt guidance, and cancellation SMS
+# ---------------------------------------------------------------------------
+def test_cancel_booking_uses_delete_booking_event_tolerates_404_closes_arrival_session_and_notifies(
+    upg_env, monkeypatch
+):
+    TestingSession, _, stub_sms, _ = upg_env
+    now_hobart = datetime(2026, 12, 10, 14, 0, 0, tzinfo=TZ_HOBART)
+    now_utc = now_hobart.astimezone(timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    bk, thr = _seed_booking(
+        db,
+        booking_id="bk-cancel-gcal-404",
+        start_hobart=datetime(2026, 12, 10, 15, 0, 0),
+        duration_minutes=60,
+        phone="+61466111222",
+        summary="Liam - 1hr",
+    )
+    arr_session = ArrivalSession(
+        id="sess-cancel-gcal-404",
+        booking_id=bk.id,
+        thread_id=thr.id,
+        sms_account_key="primary",
+        invite_token_hash="hash-cancel-gcal-404",
+        status="active",
+        expires_at=now_utc + timedelta(hours=6),
+        activated_at=now_utc - timedelta(minutes=5),
+        next_alert_at=now_utc + timedelta(minutes=2),
+        followup_alert_active=True,
+        booking_end_alarm_active=True,
+        created_at=now_utc - timedelta(minutes=10),
+        last_activity_at=now_utc - timedelta(minutes=5),
+    )
+    db.add(arr_session)
+    db.commit()
+
+    delete_calls = []
+    cache_invalidated = []
+    published_events = []
+
+    class _FakeGCal404(Exception):
+        resp = SimpleNamespace(status=404)
+
+    class _StubCalendarService:
+        service = object()
+
+        def delete_booking_event(self, event_id: str):
+            delete_calls.append(event_id)
+            raise _FakeGCal404("Already deleted in Google Calendar")
+
+        def invalidate_bookings_cache(self):
+            cache_invalidated.append(True)
+
+    monkeypatch.setattr(main, "calendar_service", _StubCalendarService())
+    monkeypatch.setattr(
+        main,
+        "publish_user_event",
+        lambda event_type, payload=None: published_events.append((event_type, payload)),
+    )
+
+    captured_system_prompts = []
+    call_idx = {"n": 0}
+
+    def _ai_cancel_flow(kw):
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            captured_system_prompts.append(kw["input"][0]["content"])
+            return json.dumps({
+                "reply": "I've cancelled Liam's 3pm booking and let him know.",
+                "action": {
+                    "type": "cancel_booking",
+                    "bookingId": bk.id,
+                    "notifyClient": True,
+                    "note": "Something's come up and I'll get back to him when I'm able to see him.",
+                },
+            })
+        return "Hey Liam, so sorry — something's come up so I have to cancel our 3pm. I'll get back to you when I'm free to see you!"
+
+    monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_ai_cancel_flow))
+
+    res = handle_user_enquiry_message(
+        db,
+        message="Cancel Liam and notify him that something's come up and I'll get back to him when I'm able to see him",
+        sender_role="user",
+    )
+
+    # Prompt explicitly guides cancel_booking + notifyClient=true when calling off an appointment
+    assert len(captured_system_prompts) == 1
+    sys_prompt = captured_system_prompts[0]
+    assert 'cancel_booking' in sys_prompt
+    assert '"notifyClient": true' in sys_prompt
+    assert "something's come up" in sys_prompt
+    assert "cancel and let them know" in sys_prompt
+    assert "NEVER emit `send_message` alone" in sys_prompt
+
+    # delete_booking_event was called, 404 tolerated, cache invalidated, calendar_refresh published
+    assert delete_calls == [bk.id]
+    assert cache_invalidated == [True]
+    assert any(ev == "calendar_refresh" and (p or {}).get("bookingId") == bk.id for ev, p in published_events)
+
+    # Booking marked cancelled and ArrivalSession cleanly closed
+    db.refresh(bk)
+    db.refresh(arr_session)
+    assert bk.status == "cancelled"
+    assert arr_session.status == "closed"
+    assert arr_session.closed_at == now_utc
+    assert arr_session.next_alert_at is None
+    assert arr_session.followup_alert_active is False
+    assert arr_session.booking_end_alarm_active is False
+
+    # Cancellation SMS sent
+    assert res["assistantMessage"]["metadata"]["executedAction"] == "cancel_booking"
+    assert len(stub_sms.sent) == 1
+    assert stub_sms.sent[0]["phone"] == "+61466111222"
+    assert "cancel" in stub_sms.sent[0]["text"].lower() or "something's come up" in stub_sms.sent[0]["text"].lower()
+    db.close()

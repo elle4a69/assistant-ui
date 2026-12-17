@@ -11,10 +11,12 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   acknowledgeAppointmentAssistantAlerts,
+  deleteForwardedInformationRequest,
   getAppointmentAssistantThread,
   getPendingInformationRequests,
   redactPhoneText,
@@ -79,6 +81,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [pendingInfoRequests, setPendingInfoRequests] = useState<PendingInformationRequest[]>([]);
   const [infoAnswers, setInfoAnswers] = useState<Record<string, string>>({});
   const [submittingInfoId, setSubmittingInfoId] = useState<string | null>(null);
+  const [deletingInfoId, setDeletingInfoId] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const isUserAiDisabled = role === 'user' && settings?.userAssistantAiEnabled === false;
 
@@ -252,6 +255,27 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       setError(err instanceof Error ? err.message : 'Could not save your answer.');
     } finally {
       setSubmittingInfoId(null);
+    }
+  };
+
+  const handleDeleteInfoRequest = async (requestEventId: string) => {
+    if (role !== 'admin' || deletingInfoId || submittingInfoId) return;
+    setDeletingInfoId(requestEventId);
+    setError(null);
+    setInfoNotice(null);
+    try {
+      await deleteForwardedInformationRequest(requestEventId);
+      setPendingInfoRequests((prev) => prev.filter((item) => item.requestEventId !== requestEventId));
+      setInfoAnswers((prev) => {
+        const next = { ...prev };
+        delete next[requestEventId];
+        return next;
+      });
+      setInfoNotice('Question deleted.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete question.');
+    } finally {
+      setDeletingInfoId(null);
     }
   };
 
@@ -501,6 +525,8 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 {pendingInfoRequests.map((req) => {
                   const answerValue = infoAnswers[req.requestEventId] ?? '';
                   const busy = submittingInfoId === req.requestEventId;
+                  const deleting = deletingInfoId === req.requestEventId;
+                  const rowBusy = Boolean(submittingInfoId || deletingInfoId);
                   return (
                     <div
                       key={req.requestEventId}
@@ -518,11 +544,29 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                             {safeText(req.reason)}
                           </span>
                         </div>
-                        {req.createdAt && (
-                          <span className="text-[10px] text-slate-500 shrink-0">
-                            {formatHobartDateTime(req.createdAt)}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {req.createdAt && (
+                            <span className="text-[10px] text-slate-500 shrink-0">
+                              {formatHobartDateTime(req.createdAt)}
+                            </span>
+                          )}
+                          {role === 'admin' && (
+                            <button
+                              type="button"
+                              data-testid="info-request-delete-button"
+                              disabled={rowBusy}
+                              onClick={() => void handleDeleteInfoRequest(req.requestEventId)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer transition-colors"
+                            >
+                              {deleting ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3 w-3" />
+                              )}
+                              {deleting ? 'Deleting...' : 'Delete'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {req.question && (
                         <p className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-xs text-slate-200 whitespace-pre-wrap">
@@ -546,12 +590,12 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                             }
                           }}
                           placeholder="Type your answer so Tori can learn it and reply…"
-                          disabled={Boolean(submittingInfoId)}
+                          disabled={rowBusy}
                           className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
                         />
                         <button
                           type="button"
-                          disabled={!answerValue.trim() || Boolean(submittingInfoId)}
+                          disabled={!answerValue.trim() || rowBusy}
                           onClick={() => void handleSubmitInfoRequest(req.requestEventId)}
                           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer shrink-0"
                         >

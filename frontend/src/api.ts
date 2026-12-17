@@ -5510,6 +5510,23 @@ export async function respondToForwardedInformationRequest(
   return response.json();
 }
 
+export async function deleteForwardedInformationRequest(
+  requestEventId: string,
+): Promise<{ ok: boolean; requestEventId: string }> {
+  const response = await apiFetch(
+    `${API_BASE}/api/appointment-assistant/information-requests/${encodeURIComponent(requestEventId)}`,
+    {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    },
+  );
+  if (!response.ok) {
+    const errorPayload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(errorPayload, `Failed to delete question: ${response.statusText}`));
+  }
+  return response.json();
+}
+
 export async function getAppointmentAuditTrail(
   bookingId: string,
 ): Promise<{ bookingId: string; logs: AppointmentAuditLogEntry[] }> {

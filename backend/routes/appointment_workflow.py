@@ -20,7 +20,10 @@ try:
         AppointmentInformationRequestRespondInput,
         InformationRequestResponseInput,
     )
-    from backend.routes.phone import respond_to_information_request
+    from backend.routes.phone import (
+        dismiss_information_request,
+        respond_to_information_request,
+    )
     from backend.services.appointment_workflow_service import (
         acknowledge_assistant_alerts,
         execute_user_case_action,
@@ -41,7 +44,10 @@ except ImportError:
         AppointmentInformationRequestRespondInput,
         InformationRequestResponseInput,
     )
-    from routes.phone import respond_to_information_request
+    from routes.phone import (
+        dismiss_information_request,
+        respond_to_information_request,
+    )
     from services.appointment_workflow_service import (
         acknowledge_assistant_alerts,
         execute_user_case_action,
@@ -267,6 +273,33 @@ def respond_to_forwarded_information_request(
     return sanitize_user_payload(result)
 
 
+@router.delete("/api/appointment-assistant/information-requests/{request_event_id}")
+def delete_forwarded_information_request(
+    request_event_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Admin-only: dismiss/delete a pending forwarded Information Request."""
+    if _viewer_role(request) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    request_event = (
+        db.query(ThreadEvent)
+        .filter(
+            ThreadEvent.id == request_event_id,
+            ThreadEvent.type.in_(["information-request", "catch-up-handoff"]),
+        )
+        .first()
+    )
+    if not request_event:
+        raise HTTPException(status_code=404, detail="Information request not found.")
+    dismiss_information_request(
+        thread_id=request_event.thread_id,
+        request_event_id=request_event.id,
+        db=db,
+    )
+    return {"ok": True, "requestEventId": request_event_id}
+
+
 __all__ = [
     "router",
     "list_appointment_assistant_messages",
@@ -276,4 +309,5 @@ __all__ = [
     "get_appointment_booking_audit",
     "list_pending_information_requests_for_assistant",
     "respond_to_forwarded_information_request",
+    "delete_forwarded_information_request",
 ]
