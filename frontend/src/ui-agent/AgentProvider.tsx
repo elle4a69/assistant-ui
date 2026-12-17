@@ -1,0 +1,282 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { scanPage, type RouteInfo } from './scanner';
+import { createExecutor, type ActionResult, type ExecutorUi } from './executor';
+import { streamChat } from './stream';
+import { VoiceProvider } from './VoiceProvider';
+import './ui-agent.css';
+
+export type AgentSpeed = 'slow' | 'realistic' | 'fast';
+export type UiAgentRole = 'user' | 'admin';
+
+export const SPEEDS: Record<AgentSpeed, number> = {
+  slow: 1.8,
+  realistic: 1,
+  fast: 0.4,
+};
+
+export interface CursorState {
+  x: number;
+  y: number;
+  visible: boolean;
+  pulse: boolean;
+}
+
+export interface HighlightState {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+}
+
+export interface AgentMessageItem {
+  id?: string;
+  role: 'user' | 'agent' | 'error';
+  text: string;
+  source?: 'text' | 'voice';
+}
+
+export interface AgentLogItem {
+  t: string;
+  text: string;
+  ok: boolean;
+}
+
+export interface AgentContextValue {
+  send: (text: string, opts?: { source?: 'text' | 'voice' }) => Promise<string | null>;
+  stop: () => void;
+  reset: () => void;
+  busy: boolean;
+  status: string;
+  messages: AgentMessageItem[];
+  logs: AgentLogItem[];
+  speed: AgentSpeed;
+  setSpeed: (s: AgentSpeed) => void;
+  role: UiAgentRole;
+  cursor: CursorState;
+  highlight: HighlightState | null;
+}
+
+const MAX_STEPS = 12;
+
+const AgentCtx = createContext<AgentContextValue | null>(null);
+
+export const useAgent = (): AgentContextValue => {
+  const ctx = useContext(AgentCtx);
+  if (!ctx) throw new Error('useAgent must be used inside UiAgentProvider');
+  return ctx;
+};
+
+const createSessionId = (): string => {
+  const id = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    localStorage.setItem('ui_agent_session', id);
+  } catch {
+    // ignore
+  }
+  return id;
+};
+
+const loadSessionId = (): string => {
+  try {
+    return localStorage.getItem('ui_agent_session') || createSessionId();
+  } catch {
+    return createSessionId();
+  }
+};
+
+export interface UiAgentProviderProps {
+  children: ReactNode;
+  apiBase?: string;
+  routes?: RouteInfo[];
+  onNavigate: (path: string) => void;
+  role?: UiAgentRole;
+  contentSelector?: string;
+}
+
+export function AgentProvider({
+  children,
+  apiBase = '/api/ui-agent',
+  routes = [],
+  onNavigate,
+  role = 'admin',
+  contentSelector = 'main',
+}: UiAgentProviderProps) {
+  const [cursor, setCursor] = useState<CursorState>({
+    x: typeof window !== 'undefined' ? window.innerWidth / 2 : 200,
+    y: 120,
+    visible: false,
+    pulse: false,
+  });
+  const [highlight, setHighlight] = useState<HighlightState | null>(null);
+  const [status, setStatus] = useState('IDLE');
+  const [messages, setMessages] = useState<AgentMessageItem[]>([]);
+  const [logs, setLogs] = useState<AgentLogItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [speed, setSpeed] = useState<AgentSpeed>('realistic');
+
+  const sessionRef = useRef<string>(loadSessionId());
+  const abortRef = useRef(false);
+  const busyRef = useRef(false);
+  const speedRef = useRef(1);
+  speedRef.current = SPEEDS[speed];
+  const t0 = useRef(Date.now());
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
+
+  const log = useCallback((text: string, ok = true) => {
+    setLogs((prev) => [
+      ...prev.slice(-80),
+      { t: ((Date.now() - t0.current) / 1000).toFixed(1), text, ok },
+    ]);
+  }, []);
+
+  const ui = useMemo<ExecutorUi>(
+    () => ({
+      point: (el, label) => {
+        const r = el.getBoundingClientRect();
+        setCursor((c) => ({
+          ...c,
+          visible: true,
+          x: r.left + Math.min(r.width / 2, 60),
+          y: r.top + r.height / 2,
+        }));
+        setHighlight({ x: r.left, y: r.top, w: r.width, h: r.height, label });
+      },
+      clickPulse: () => {
+        setCursor((c) => ({ ...c, pulse: true }));
+        window.setTimeout(() => setCursor((c) => ({ ...c, pulse: false })), 450);
+      },
+      hide: () => setHighlight(null),
+      status: setStatus,
+      speed: () => speedRef.current,
+      aborted: () => abortRef.current,
+    }),
+    [],
+  );
+
+  const navigateCb = useCallback((path: string) => {
+    onNavigateRef.current(path);
+  }, []);
+
+  const execute = useMemo(() => createExecutor({ ui, navigate: navigateCb }), [ui, navigateCb]);
+  const snapshot = useCallback(
+    () => scanPage({ routes, contentSelector }),
+    [routes, contentSelector],
+  );
+
+  const send = useCallback(
+    async (text: string, { source = 'text' }: { source?: 'text' | 'voice' } = {}) => {
+      if (busyRef.current || !text.trim()) return null;
+      busyRef.current = true;
+      abortRef.current = false;
+      t0.current = Date.now();
+      setBusy(true);
+      setMessages((m) => [...m, { role: 'user', text, source }]);
+
+      let body: Record<string, unknown> = {
+        session_id: sessionRef.current,
+        message: text,
+        page_state: snapshot(),
+      };
+      const said: string[] = [];
+
+      try {
+        for (let step = 0; step < MAX_STEPS && !abortRef.current; step++) {
+          setStatus('THINKING');
+          const id = `${Date.now()}-${step}`;
+          const upsert = (fn: (cur: string) => string) =>
+            setMessages((m) =>
+              m.some((x) => x.id === id)
+                ? m.map((x) => (x.id === id ? { ...x, text: fn(x.text) } : x))
+                : [...m, { id, role: 'agent', text: fn('') }],
+            );
+
+          const data = await streamChat(`${apiBase}/chat/stream`, body, (chunk) =>
+            upsert((cur) => cur + chunk),
+          );
+          if (data.say) {
+            upsert(() => data.say);
+            said.push(data.say);
+          }
+
+          const results: ActionResult[] = [];
+          for (const action of data.actions || []) {
+            if (abortRef.current) break;
+            const res = await execute(action);
+            log(res.ok ? res.result || 'OK' : `${action.type} failed: ${res.error}`, res.ok);
+            results.push(res);
+          }
+
+          if (!data.continue && results.every((r) => r.ok)) {
+            break;
+          }
+
+          await new Promise((r) => window.setTimeout(r, 300));
+          body = {
+            session_id: sessionRef.current,
+            observation: results,
+            page_state: snapshot(),
+          };
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Something went wrong';
+        setMessages((m) => [...m, { role: 'error', text: msg }]);
+        said.push(`Sorry, something went wrong: ${msg}`);
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+        setStatus(abortRef.current ? 'STOPPED' : 'IDLE');
+        setHighlight(null);
+        setCursor((c) => ({ ...c, visible: false }));
+      }
+      return said.slice(-2).join(' ');
+    },
+    [apiBase, execute, log, snapshot],
+  );
+
+  const stop = useCallback(() => {
+    abortRef.current = true;
+    log('Execution stopped by user', false);
+  }, [log]);
+
+  const reset = useCallback(() => {
+    sessionRef.current = createSessionId();
+    setMessages([]);
+    setLogs([]);
+  }, []);
+
+  const value = useMemo<AgentContextValue>(
+    () => ({
+      send,
+      stop,
+      reset,
+      busy,
+      status,
+      messages,
+      logs,
+      speed,
+      setSpeed,
+      role,
+      cursor,
+      highlight,
+    }),
+    [send, stop, reset, busy, status, messages, logs, speed, role, cursor, highlight],
+  );
+
+  return (
+    <AgentCtx.Provider value={value}>
+      <VoiceProvider apiBase={apiBase}>{children}</VoiceProvider>
+    </AgentCtx.Provider>
+  );
+}
+
+export const UiAgentProvider = AgentProvider;

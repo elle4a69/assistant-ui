@@ -132,6 +132,7 @@ from backend.routes.operations import router as operations_router
 from backend.routes.bootcamp import router as bootcamp_router
 from backend.routes.user import router as user_router
 from backend.routes.appointment_workflow import router as appointment_workflow_router
+from backend.routes.ui_agent import router as ui_agent_router
 from backend.routes.misc import router as misc_router
 from backend.routes import *
 from backend.services import *
@@ -202,6 +203,7 @@ app.include_router(operations_router)
 app.include_router(bootcamp_router)
 app.include_router(user_router)
 app.include_router(appointment_workflow_router)
+app.include_router(ui_agent_router)
 
 # Mount static frontend assets and SPA fallback router
 frontend_dist = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "dist"))

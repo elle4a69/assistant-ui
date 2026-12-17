@@ -2928,6 +2928,39 @@
     "response_model": null
   },
   {
+    "path": "/api/ui-agent/voice/providers",
+    "name": "ui_agent_voice_providers",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "ui_agent_voice_providers",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/ui-agent/voice/openai/session",
+    "name": "ui_agent_openai_live_session",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ui_agent_openai_live_session",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/ui-agent/chat/stream",
+    "name": "ui_agent_chat_stream",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "ui_agent_chat_stream",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

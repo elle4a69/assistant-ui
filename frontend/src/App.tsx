@@ -12,6 +12,7 @@ import ArrivalCallView from './ArrivalCallView'
 import ArrivalProviderView from './ArrivalProviderView'
 import AppointmentAssistantView from './AppointmentAssistantView'
 import UserGuideModal from './UserGuideModal'
+import { GhostCursor, UiAgentProvider, UiAgentWidget, type RouteInfo } from './ui-agent'
 import {
   acknowledgeAppointmentAssistantAlerts,
   acknowledgeArrivalSession,
@@ -876,6 +877,84 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
   // Only the public booking widget page is strictly standalone (no portal headers/navigation)
   const isStandalone = isStandaloneBooking || isStandaloneArrival;
 
+  const uiAgentRoutes: RouteInfo[] = isUser
+    ? [
+        { path: '/bookings', label: 'Bookings', description: 'Upcoming bookings and Availability tab' },
+        { path: '/tally', label: 'Daily Tally', description: 'Daily earnings and completed bookings' },
+        { path: '/arrivals', label: 'Arrivals', description: 'Active client check-ins, arrival chat, and voice calls' },
+        { path: '/assistant', label: 'Assistant', description: 'Appointment Assistant chat and Questions tab' },
+      ]
+    : [
+        { path: '/inbox', label: 'Inbox / Messages', description: 'SMS Messages inbox and conversations' },
+        { path: '/bookings', label: 'Bookings', description: 'Manage bookings and availability' },
+        { path: '/tally', label: 'Daily Tally', description: 'Daily earnings and completed bookings' },
+        { path: '/arrivals', label: 'Arrivals', description: 'Live arrival sessions and quick replies' },
+        { path: '/assistant', label: 'Assistant', description: 'Appointment Assistant chat and Questions tab' },
+        { path: '/settings', label: 'Settings', description: 'Portal settings, Guided Phone Notification Test, and Full Assistant Simulation' },
+      ];
+
+  const handleUiAgentNavigate = (rawPath: string) => {
+    const cleanPath = (rawPath || '/').trim();
+    const basePath = cleanPath.split('?')[0];
+    if (isUser) {
+      if (basePath === '/tally') {
+        navigateTo('tally', '/tally');
+        return;
+      }
+      if (basePath === '/arrivals') {
+        navigateTo('arrivals', '/arrivals');
+        return;
+      }
+      if (basePath === '/assistant') {
+        navigateTo('assistant', '/assistant');
+        return;
+      }
+      if (basePath === '/availability' || cleanPath.includes('tab=availability')) {
+        openUserBookingsTab('availability');
+        return;
+      }
+      openUserBookingsTab('bookings');
+      return;
+    }
+    if (basePath === '/inbox' || basePath === '/chat') {
+      navigateTo('chat', '/chat');
+      return;
+    }
+    if (basePath === '/bookings' || basePath === '/availability') {
+      navigateTo('bookings', basePath);
+      return;
+    }
+    if (basePath === '/tally') {
+      navigateTo('tally', '/tally');
+      return;
+    }
+    if (basePath === '/arrivals') {
+      navigateTo('arrivals', '/arrivals');
+      return;
+    }
+    if (basePath === '/assistant') {
+      navigateTo('assistant', '/assistant');
+      return;
+    }
+    if (basePath === '/settings') {
+      navigateTo('settings', '/settings');
+      return;
+    }
+    if (basePath === '/sim') {
+      navigateTo('customer', '/sim');
+      return;
+    }
+    if (basePath === '/bootcamp') {
+      navigateTo('bootcamp', '/bootcamp');
+      return;
+    }
+    if (basePath === '/agent-console') {
+      navigateTo('runner', '/agent-console');
+      return;
+    }
+    navigateTo('agent', '/');
+  };
+
   const handleAckUserTestNotification = async (
     run: UserNotificationTestRunItem,
     ackMode: TestNotificationAckMode,
@@ -1171,7 +1250,7 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
     );
   };
 
-  return (
+  const portalShell = (
     <div className={`flex w-full flex-col bg-slate-900 ${isEmbeddedBooking ? 'min-h-0 overflow-visible' : 'h-[100dvh] overflow-hidden'}`}>
 
       {/* Top Portal Header (Desktop) */}
@@ -2378,7 +2457,24 @@ function PortalApp({ authRole, onLogout }: { authRole: AuthRole; onLogout: () =>
       )}
 
     </div>
-  )
+  );
+
+  if (isStandalone || (authRole !== 'user' && authRole !== 'admin')) {
+    return portalShell;
+  }
+
+  return (
+    <UiAgentProvider
+      apiBase="/api/ui-agent"
+      role={isUser ? 'user' : 'admin'}
+      routes={uiAgentRoutes}
+      onNavigate={handleUiAgentNavigate}
+    >
+      {portalShell}
+      <UiAgentWidget />
+      <GhostCursor />
+    </UiAgentProvider>
+  );
 }
 
 function AdminLogin({ onAuthenticated }: { onAuthenticated: (role: AuthRole) => void }) {
