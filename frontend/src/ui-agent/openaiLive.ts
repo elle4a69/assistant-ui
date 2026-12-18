@@ -6,6 +6,7 @@ export interface OpenAILiveOptions {
   greet?: boolean;
   initialInstruction?: string;
   voice?: string;
+  audioElement?: HTMLAudioElement | null;
   onReady?: () => void;
   onStatus: (status: 'listening' | 'speaking') => void;
   onIceState?: (iceState: string) => void;
@@ -51,6 +52,7 @@ export const startOpenAILive = async ({
   greet,
   initialInstruction,
   voice,
+  audioElement,
   onReady,
   onStatus,
   onIceState,
@@ -60,8 +62,81 @@ export const startOpenAILive = async ({
   onEnd,
 }: OpenAILiveOptions): Promise<OpenAILiveConnection> => {
   const pc = new RTCPeerConnection();
-  const audio = new Audio();
+  const ownsAudioElement = !audioElement;
+  const audio = audioElement ?? document.createElement('audio');
   audio.autoplay = true;
+  (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+  audio.setAttribute('playsinline', 'true');
+  audio.setAttribute('webkit-playsinline', 'true');
+  audio.muted = false;
+  audio.volume = 1;
+  if (ownsAudioElement) {
+    audio.hidden = true;
+    audio.setAttribute('data-rachel-live-audio', 'true');
+    if (typeof document !== 'undefined' && document.body && !audio.isConnected) {
+      document.body.appendChild(audio);
+    }
+  }
+
+  let ended = false;
+  let speakerRouteTimer: number | null = null;
+  let gestureRetryCleanup: (() => void) | null = null;
+
+  const applySpeakerRoute = () => {
+    try {
+      getUserNativeBridge()?.enterCallAudioMode?.(true);
+    } catch {
+      // ignore native bridge errors
+    }
+  };
+
+  const clearSpeakerRouteTimer = () => {
+    if (speakerRouteTimer !== null) {
+      window.clearTimeout(speakerRouteTimer);
+      speakerRouteTimer = null;
+    }
+  };
+
+  const clearGestureRetry = () => {
+    if (gestureRetryCleanup) {
+      gestureRetryCleanup();
+      gestureRetryCleanup = null;
+    }
+  };
+
+  const attachGestureRetry = () => {
+    clearGestureRetry();
+    if (ended || typeof window === 'undefined') return;
+    const retryPlay = () => {
+      clearGestureRetry();
+      if (ended) return;
+      audio.muted = false;
+      audio.volume = 1;
+      applySpeakerRoute();
+      void audio
+        .play()
+        .then(() => {
+          if (ended) return;
+          recordRachelDiagEvent('audio_play_resumed', 'webrtc_remote: user_gesture');
+          onError('');
+        })
+        .catch((retryErr: unknown) => {
+          const retryMsg =
+            retryErr instanceof Error ? `${retryErr.name}: ${retryErr.message}` : String(retryErr);
+          recordRachelDiagEvent('audio_play_error', `webrtc_remote_retry: ${retryMsg}`);
+          onError('Audio blocked by browser — tap anywhere to hear Rachel');
+          if (!ended) {
+            attachGestureRetry();
+          }
+        });
+    };
+    window.addEventListener('pointerdown', retryPlay, { once: true });
+    window.addEventListener('click', retryPlay, { once: true });
+    gestureRetryCleanup = () => {
+      window.removeEventListener('pointerdown', retryPlay);
+      window.removeEventListener('click', retryPlay);
+    };
+  };
 
   recordRachelDiagEvent('webrtc_connect_start', `voice=${voice || 'marin'}`);
 
@@ -71,20 +146,51 @@ export const startOpenAILive = async ({
   };
 
   pc.ontrack = (e) => {
-    audio.srcObject = new MediaStream([e.track]);
-    audio.play().catch((err: unknown) => {
-      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      recordRachelDiagEvent('audio_play_error', `webrtc_remote: ${msg}`);
-    });
+    if (audio.hasAttribute('src')) {
+      audio.removeAttribute('src');
+    }
+    audio.srcObject = e.streams[0] ?? new MediaStream([e.track]);
+    audio.muted = false;
+    audio.volume = 1;
+    applySpeakerRoute();
+    clearSpeakerRouteTimer();
+    speakerRouteTimer = window.setTimeout(() => {
+      speakerRouteTimer = null;
+      if (!ended) {
+        applySpeakerRoute();
+      }
+    }, 350);
+    audio
+      .play()
+      .then(() => {
+        if (ended) return;
+        clearGestureRetry();
+        recordRachelDiagEvent('audio_play_start', 'webrtc_remote');
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        recordRachelDiagEvent('audio_play_error', `webrtc_remote: ${msg}`);
+        onError('Audio blocked by browser — tap anywhere to hear Rachel');
+        attachGestureRetry();
+      });
   };
 
-  getUserNativeBridge()?.enterCallAudioMode?.(true);
+  applySpeakerRoute();
   let mic: MediaStream;
   try {
     mic = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true },
     });
   } catch (err) {
+    if (ownsAudioElement) {
+      try {
+        audio.pause();
+        audio.srcObject = null;
+        audio.remove();
+      } catch {
+        // ignore
+      }
+    }
     try {
       getUserNativeBridge()?.exitCallAudioMode?.();
     } catch {
@@ -92,6 +198,7 @@ export const startOpenAILive = async ({
     }
     throw err;
   }
+  applySpeakerRoute();
   mic.getAudioTracks().forEach((t) => pc.addTrack(t, mic));
 
   const dc = pc.createDataChannel('oai-events');
@@ -102,7 +209,6 @@ export const startOpenAILive = async ({
   };
 
   let heard = '';
-  let ended = false;
   let started = false;
   let inputBurstLogged = false;
   let outputBurstLogged = false;
@@ -140,6 +246,8 @@ export const startOpenAILive = async ({
     ended = true;
     recordRachelDiagEvent('webrtc_closed');
     clearSpeakingResetTimer();
+    clearSpeakerRouteTimer();
+    clearGestureRetry();
     speechWaiters.forEach((w) => w.onClose());
     speechWaiters.clear();
     mic.getTracks().forEach((t) => t.stop());
@@ -153,7 +261,19 @@ export const startOpenAILive = async ({
     } catch {
       // ignore
     }
+    try {
+      audio.pause();
+    } catch {
+      // ignore
+    }
     audio.srcObject = null;
+    if (ownsAudioElement) {
+      try {
+        audio.remove();
+      } catch {
+        // ignore
+      }
+    }
     try {
       getUserNativeBridge()?.exitCallAudioMode?.();
     } catch {
@@ -226,12 +346,18 @@ export const startOpenAILive = async ({
           inputBurstLogged = false;
           recordRachelDiagEvent('webrtc_delegation', text.slice(0, 140) || '(empty)');
           void onDelegate(text, (content) => {
-            send({
+            const sent = send({
               type: 'session.commentary.append',
               event_id: `res_${Date.now()}`,
               delegation_id: id,
               content: content.slice(0, 1800),
             });
+            if (!sent) {
+              recordRachelDiagEvent(
+                'webrtc_dc_send_dropped',
+                `delegation=${id}, readyState=${dc.readyState}`,
+              );
+            }
           });
         }, 600);
       } else if (ev.type === 'session.closed') {

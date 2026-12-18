@@ -186,7 +186,7 @@ export function VoiceProvider({
   children: ReactNode;
   apiBase?: string;
 }) {
-  const { send, busy, role } = useAgent();
+  const { send, busy } = useAgent();
   const [available, setAvailable] = useState(false);
   const tourState: GuidedTourState = INITIAL_TOUR_STATE;
   const tourDemoStage: TourDemoStage = 'none';
@@ -249,143 +249,57 @@ export function VoiceProvider({
 
   const conn = useRef<OpenAILiveConnection | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
-  const greetingAudioRef = useRef<HTMLAudioElement | null>(null);
-  const greetingCacheRef = useRef<Map<string, string>>(new Map());
-  const greetingInFlightRef = useRef<Map<string, Promise<string>>>(new Map());
+  const liveAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const sendRef = useRef(send);
   sendRef.current = send;
 
-  const ensureAudioElement = useCallback((ref: { current: HTMLAudioElement | null }): HTMLAudioElement => {
-    if (!ref.current) {
-      const el = new Audio();
-      el.preload = 'auto';
-      ref.current = el;
+  const ensureLiveAudioElement = useCallback((): HTMLAudioElement => {
+    let el = liveAudioRef.current;
+    if (!el) {
+      el = document.createElement('audio');
+      el.autoplay = true;
+      (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
+      el.hidden = true;
+      el.muted = false;
+      el.volume = 1;
+      el.setAttribute('data-rachel-live-audio', 'true');
+      liveAudioRef.current = el;
     }
-    return ref.current;
+    if (typeof document !== 'undefined' && document.body && !el.isConnected) {
+      document.body.appendChild(el);
+    }
+    return el;
   }, []);
 
-  const unlockAudioElement = useCallback(
-    (ref: { current: HTMLAudioElement | null }) => {
-      try {
-        const audio = ensureAudioElement(ref);
-        audio.muted = false;
-        audio.volume = 1;
-        if (!audio.src || audio.paused) {
-          const prevSrc = audio.src;
-          if (!prevSrc) {
-            audio.src = SILENT_WAV_DATA_URI;
-            const playPromise = audio.play();
-            if (playPromise) {
-              playPromise
-                .then(() => {
-                  if (audio.src === SILENT_WAV_DATA_URI) {
-                    audio.pause();
-                    audio.removeAttribute('src');
-                    audio.load();
-                  }
-                })
-                .catch(() => {
-                  // Browser may still allow playback on the real TTS URL shortly after
-                });
-            }
-          }
-        }
-      } catch {
-        // Ignore audio unlock errors in restricted environments
-      }
-    },
-    [ensureAudioElement],
-  );
-
-  const fetchTtsAudioBlob = useCallback(
-    async (
-      text: string,
-      selectedVoice: string,
-      signal?: AbortSignal,
-      instructions?: string,
-    ): Promise<string> => {
-      const t0 = performance.now();
-      recordRachelDiagEvent('tts_fetch_start', `${text.length} chars, voice=${selectedVoice}`);
-      try {
-        const res = await fetch(`${apiBase}/voice/tts`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            voice: selectedVoice,
-            ...(instructions ? { instructions } : {}),
-          }),
-          signal,
-        });
-        if (!res.ok) {
-          let detail = `Voice audio failed (${res.status})`;
-          try {
-            const errBody = (await res.json()) as { detail?: string };
-            if (errBody?.detail) detail = errBody.detail;
-          } catch {
-            // ignore non-JSON error body
-          }
-          recordRachelDiagEvent('tts_fetch_error', detail);
-          throw new Error(detail);
-        }
-        const blob = await res.blob();
-        if (!blob || blob.size === 0) {
-          recordRachelDiagEvent('tts_fetch_error', 'Empty TTS audio blob');
-          throw new Error('Voice audio returned an empty response.');
-        }
-        const ms = Math.round(performance.now() - t0);
-        recordRachelDiagEvent('tts_fetch_ok', `${blob.size} bytes in ${ms}ms`);
-        return URL.createObjectURL(blob);
-      } catch (err) {
-        if (!(err instanceof Error && err.name === 'AbortError')) {
-          const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-          recordRachelDiagEvent('tts_fetch_error', msg);
-        }
-        throw err;
-      }
-    },
-    [apiBase],
-  );
-
-  const getOrFetchGreetingUrl = useCallback(
-    (targetRole: 'user' | 'admin', selectedVoice: string): Promise<string> => {
-      const cacheKey = `${targetRole}:${selectedVoice}`;
-      const cached = greetingCacheRef.current.get(cacheKey);
-      if (cached) {
-        return Promise.resolve(cached);
-      }
-      const inFlight = greetingInFlightRef.current.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
-      const greetingText =
-        targetRole === 'user'
-          ? "Hey Tori, it's Rachel — what do you need?"
-          : 'Hi, Rachel here — how can I help?';
-      const p = fetchTtsAudioBlob(greetingText, selectedVoice)
-        .then((url) => {
-          greetingCacheRef.current.set(cacheKey, url);
-          return url;
-        })
-        .finally(() => {
-          greetingInFlightRef.current.delete(cacheKey);
-        });
-      greetingInFlightRef.current.set(cacheKey, p);
-      return p;
-    },
-    [fetchTtsAudioBlob],
-  );
-
-  const stopGreetingAudio = useCallback(() => {
-    const el = greetingAudioRef.current;
-    if (!el) return;
+  const unlockAudioElement = useCallback((audio: HTMLAudioElement) => {
     try {
-      el.pause();
-      el.currentTime = 0;
+      audio.muted = false;
+      audio.volume = 1;
+      if (!audio.src || audio.paused) {
+        const prevSrc = audio.src;
+        if (!prevSrc) {
+          audio.src = SILENT_WAV_DATA_URI;
+          const playPromise = audio.play();
+          if (playPromise) {
+            playPromise
+              .then(() => {
+                if (!audio.srcObject && audio.src === SILENT_WAV_DATA_URI) {
+                  audio.pause();
+                  audio.removeAttribute('src');
+                  audio.load();
+                }
+              })
+              .catch(() => {
+                // Browser may still allow playback on the live WebRTC stream shortly after
+              });
+          }
+        }
+      }
     } catch {
-      // ignore
+      // Ignore audio unlock errors in restricted environments
     }
   }, []);
 
@@ -396,7 +310,6 @@ export function VoiceProvider({
 
   useEffect(() => {
     let cancelled = false;
-    const greetingCache = greetingCacheRef.current;
     fetch(`${apiBase}/voice/providers`, { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { openai?: boolean } | null) => {
@@ -419,15 +332,6 @@ export function VoiceProvider({
       });
     return () => {
       cancelled = true;
-      if (greetingAudioRef.current) {
-        try {
-          greetingAudioRef.current.pause();
-        } catch {
-          // ignore
-        }
-      }
-      greetingCache.forEach((url) => URL.revokeObjectURL(url));
-      greetingCache.clear();
       conn.current?.stop();
     };
   }, [apiBase]);
@@ -588,62 +492,21 @@ export function VoiceProvider({
         return;
       }
       recordRachelDiagEvent('voice_start', `greet=${greet}, voice=${voice}`);
-      if (greet) {
-        unlockAudioElement(greetingAudioRef);
-      }
+      const liveAudio = ensureLiveAudioElement();
+      unlockAudioElement(liveAudio);
       setError('');
       setNotice('');
       setState('connecting');
       touch();
 
-      const greetingPromise = greet
-        ? getOrFetchGreetingUrl(role, voice).catch(() => null)
-        : Promise.resolve(null);
-
       try {
         conn.current = await startOpenAILive({
           apiBase,
-          greet: false,
+          greet,
           initialInstruction,
           voice,
-          onReady: () => {
-            onReady?.();
-            if (greet) {
-              void greetingPromise.then((url) => {
-                if (!url || !conn.current) return;
-                const el = ensureAudioElement(greetingAudioRef);
-                el.src = url;
-                el.currentTime = 0;
-                touch();
-                setState('speaking');
-                el.onended = () => {
-                  recordRachelDiagEvent('audio_play_ended', 'greeting');
-                  if (conn.current) {
-                    setState('listening');
-                  }
-                };
-                el.onerror = () => {
-                  const mediaErr = el.error;
-                  recordRachelDiagEvent(
-                    'audio_play_error',
-                    `greeting: MediaError(code=${mediaErr?.code ?? 'unknown'}): ${mediaErr?.message || 'playback error'}`,
-                  );
-                  if (conn.current) {
-                    setState('listening');
-                  }
-                };
-                recordRachelDiagEvent('audio_play_start', 'greeting');
-                void el.play().catch((playErr: unknown) => {
-                  const msg =
-                    playErr instanceof Error ? `${playErr.name}: ${playErr.message}` : String(playErr);
-                  recordRachelDiagEvent('audio_play_error', `greeting: ${msg}`);
-                  if (conn.current) {
-                    setState('listening');
-                  }
-                });
-              });
-            }
-          },
+          audioElement: liveAudio,
+          onReady,
           onDelegate,
           onError: setError,
           onCaption: (c) => {
@@ -658,7 +521,6 @@ export function VoiceProvider({
             setWebrtcIceState(ice);
           },
           onEnd: () => {
-            stopGreetingAudio();
             conn.current = null;
             setWebrtcIceState('closed');
             setState('off');
@@ -666,7 +528,6 @@ export function VoiceProvider({
           },
         });
       } catch (e) {
-        stopGreetingAudio();
         conn.current = null;
         setError(e instanceof Error ? e.message : 'Unable to start voice session');
         setState('off');
@@ -676,13 +537,10 @@ export function VoiceProvider({
     [
       apiBase,
       voice,
-      role,
       onDelegate,
       touch,
+      ensureLiveAudioElement,
       unlockAudioElement,
-      getOrFetchGreetingUrl,
-      ensureAudioElement,
-      stopGreetingAudio,
     ],
   );
 
@@ -692,9 +550,8 @@ export function VoiceProvider({
 
   const stop = useCallback(() => {
     recordRachelDiagEvent('voice_stop');
-    stopGreetingAudio();
     conn.current?.stop();
-  }, [stopGreetingAudio]);
+  }, []);
 
   const toggle = useCallback(() => {
     if (conn.current) {
@@ -760,6 +617,16 @@ export function VoiceProvider({
     return () => {
       wakeLockRef.current?.release();
       wakeLockRef.current = null;
+      if (liveAudioRef.current) {
+        try {
+          liveAudioRef.current.pause();
+          liveAudioRef.current.srcObject = null;
+          liveAudioRef.current.remove();
+        } catch {
+          // ignore
+        }
+        liveAudioRef.current = null;
+      }
     };
   }, []);
 
