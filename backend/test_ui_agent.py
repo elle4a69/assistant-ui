@@ -765,7 +765,7 @@ def test_rachel_persona_and_full_tori_onboarding_tour():
         "Tori",
         "Hey Rachel",
         "/bookings",
-        "/bookings?tab=availability",
+        "/availability",
         "/tally",
         "/arrivals",
         "/assistant",

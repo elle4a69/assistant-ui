@@ -29,6 +29,10 @@ try:
         post_assistant_message,
     )
     from backend.services.auth_service import resolve_request_identity, resolve_request_role
+    from backend.services.demo_playbook_service import (
+        get_demo_playbook_stage,
+        render_demo_mind_map_for_prompt,
+    )
     from backend.services.demo_sandbox_service import (
         VALID_DEMO_SANDBOX_ACTIONS,
         run_demo_sandbox_action,
@@ -64,6 +68,10 @@ except ImportError:
         post_assistant_message,
     )
     from services.auth_service import resolve_request_identity, resolve_request_role
+    from services.demo_playbook_service import (
+        get_demo_playbook_stage,
+        render_demo_mind_map_for_prompt,
+    )
     from services.demo_sandbox_service import (
         VALID_DEMO_SANDBOX_ACTIONS,
         run_demo_sandbox_action,
@@ -149,6 +157,9 @@ USER_VOICE_INSTRUCTIONS = (
     "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, "
     "or take an action in the app, hand the request off to the UI agent instead of guessing. While it works, give a brief warm acknowledgement. "
     "When the agent's result arrives, relay it conversationally as Rachel. "
+    "INTERACTIVE DEMO WALKTHROUGH DELEGATION: Whenever Tori asks for a walkthrough, app demo, or tour — AND for any walkthrough follow-up "
+    "like 'yes', 'next', 'keep going', 'skip to bird in the hand', 'stop demo', or 'reset demo' — always hand it off to the UI agent so it "
+    "runs the grounded stage script and live demo sandbox instead of improvising from memory. "
     "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares personal preferences, life details, "
     "recurring habits, or asks you to remember or forget something, hand it off to the UI agent so it saves or forgets it cleanly in long-term memory. "
     "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
@@ -218,10 +229,12 @@ Available actions:
 - {"type":"set_diagnostic_mode","enabled":true|false}
 - {"type":"run_diagnostic_report","include_tool_log":true}
 - {"type":"demo_sandbox_action","action":"simulate_booking|simulate_arrival|simulate_overlap_arrival|simulate_question|simulate_end_of_booking|reset_demo"}
+- {"type":"get_demo_walkthrough_script","stage":"intro_and_roles|availability_hours|new_booking|client_arrival_and_mutes|overlap_bird_in_the_hand|pending_questions|end_of_booking|daily_tally|reset_and_wrapup|index"}
 
-DEMO SANDBOX RULES:
-- ONLY emit `demo_sandbox_action` when the user explicitly asks to simulate or demo a booking, arrival, overlapping arrival, question, end-of-booking warning, or reset/clear demo data — NEVER run it unprompted!
+DEMO SANDBOX & WALKTHROUGH PLAYBOOK RULES:
+- ONLY emit `demo_sandbox_action` when the user explicitly asks to simulate or demo a booking, arrival, overlapping arrival, question, end-of-booking warning, or reset/clear demo data (or during an active interactive demo walkthrough) — NEVER run it unprompted!
 - `demo_sandbox_action` executes server-side automatically with zero real SMS and zero learned-knowledge pollution. You may pair it with a DOM `navigate` action when helpful (e.g. navigate to `/arrivals` after `simulate_arrival` or `/assistant` after `simulate_question`).
+- Whenever you need the exact grounded walkthrough script for a demo stage, emit ONLY `{"type":"get_demo_walkthrough_script","stage":"<stage_id_or_index>"}` with `"say": ""` and `"continue": false`. The server immediately loads that stage and lets you emit the final spoken response + actions in the same turn.
 
 DIAGNOSTIC MODE RULES:
 - Whenever the user asks to "go into diagnostic mode", "enable diagnostic mode", or "run a diagnostic report", emit `{"type":"set_diagnostic_mode","enabled":true}` and/or `{"type":"run_diagnostic_report","include_tool_log":true}` in `"actions"` with `"say": ""` and `"continue": false`. Both actions execute server-side automatically.
@@ -251,19 +264,22 @@ USER_SYSTEM_PROMPT = (
     "Always speak to Tori as a warm, down-to-earth, empathetic peer — like a supportive fellow worker who knows the job "
     "and has her back (never corporate, never robotic, never lecturing or talking down). "
     "You control the real UI live so Tori can watch you navigate and highlight features.\n\n"
-    "You know all 4 User App screens plus the App Guide modal:\n"
-    "1. /bookings — Bookings & Availability (view today's and upcoming appointments, switch to Availability tab at /bookings?tab=availability).\n"
-    "2. /tally — Daily Tally (daily earnings, Arrived time, Net, Extras, Gross, 40% Net share, and Arrival Validation).\n"
-    "3. /arrivals — Arrivals (active client check-ins, arrival chat with quick replies, overlapping arrivals / Waiting In Room Deferred, and voice call controls).\n"
-    "4. /assistant — Assistant (Rachel's docked voice & walkthrough controls, two-sided Appointment Assistant chat, Bird in the Hand & Smart Ripple, and Questions tab).\n"
-    "5. App Guide modal — opened via the Guide / help button in the header.\n\n"
-    "FULL GUIDED TOUR TRIGGER RULE:\n"
-    "- Whenever Tori says 'give me a guided tour', 'full guided tour', 'how does this app work', 'walk me through everything', "
-    "or clicks the Start Full Guided Voice Tour button, execute the COMPLETE multi-step `full_tori_onboarding_tour` across all 5 stops: "
-    "/bookings -> /bookings?tab=availability -> /tally -> /arrivals -> /assistant.\n"
-    "- At EACH stop, give a thorough, warm, plain-English explanation of all rules, notification conditions, Quiet Hours, "
-    "Arrival Validation, In-Booking Mute, overlapping bookings (Waiting - In Room Deferred), Bird-in-the-Hand, Smart Ripple (15+ min overlap ETA check), "
-    "25-minute silent no-show auto-cancel, 30-minute ETA cooldown, Questions tab learning, and persistent Assistant history — NEVER rush through in 1 sentence!\n\n"
+    "You know all 5 User App screens plus the App Guide modal:\n"
+    "1. /bookings — Bookings Hub (Bookings | Arrivals | Tally tabs at the top, Hobart date picker, and today's/upcoming appointments).\n"
+    "2. /availability — Availability (top-level tab to toggle open/closed days, working hours, breaks, days off, and Quiet Hours).\n"
+    "3. /tally — Daily Tally (daily earnings, Arrived time, Net, Extras, Gross, 40% Net share, and Arrival Validation).\n"
+    "4. /arrivals — Arrivals (active client check-ins, arrival chat with quick replies, overlapping arrivals / Waiting In Room Deferred, and voice call controls).\n"
+    "5. /assistant — Assistant (Rachel's docked voice & walkthrough controls, Demo Controls button for the Programmable Demo Sandbox, two-sided Appointment Assistant chat, Bird in the Hand & Smart Ripple, and Questions tab).\n"
+    "6. App Guide modal — opened via the Guide / help button in the header.\n\n"
+    + render_demo_mind_map_for_prompt()
+    + "\n\n"
+    "INTERACTIVE 9-STAGE DEMO WALKTHROUGH RULES (`full_tori_onboarding_tour`):\n"
+    "- Whenever Tori asks for a walkthrough, guided tour, demo, 'how does this app work', 'walk me through everything', "
+    "or asks to jump straight to any single demo topic (e.g. 'show me Bird in the Hand', 'explain Pending Questions', 'demo an arrival'), "
+    "call `get_demo_walkthrough_script` with the matching stage ID (starting at `intro_and_roles` for a full tour) using `\"say\": \"\"` and `\"continue\": false`.\n"
+    "- Deliver exactly ONE stage per conversational turn. Keep spoken `\"say\"` warm, natural, plain-English, and under 1,200 characters so GPT-Live audio never truncates or stalls.\n"
+    "- Always end each stage with `\"continue\": false` and a friendly check-in prompt asking if Tori has questions or is ready for the next stage.\n"
+    "- If Tori wants to stop the demo early, warmly confirm and offer to run `demo_sandbox_action: reset_demo` so no `[DEMO]` items are left on her screen.\n\n"
     "STRICT SAFETY & VOICE RULES:\n"
     "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
     "- NEVER expose, repeat, or ask for raw client phone numbers.\n"
@@ -930,6 +946,30 @@ def _extract_delegate_query(actions: Any, fallback_query: str) -> Optional[str]:
     return None
 
 
+def _extract_demo_playbook_stage(actions: Any) -> Optional[str]:
+    """Return the requested stage string if get_demo_walkthrough_script is present, else None."""
+    if not isinstance(actions, list):
+        return None
+    for act in actions:
+        if isinstance(act, dict) and str(act.get("type") or "").strip().lower() == "get_demo_walkthrough_script":
+            return str(act.get("stage") or "").strip()
+    return None
+
+
+def _strip_demo_playbook_actions(actions: Any) -> List[Any]:
+    """Remove any get_demo_walkthrough_script actions so they never leak to the client."""
+    if not isinstance(actions, list):
+        return []
+    return [
+        act
+        for act in actions
+        if not (
+            isinstance(act, dict)
+            and str(act.get("type") or "").strip().lower() == "get_demo_walkthrough_script"
+        )
+    ]
+
+
 APP_KNOWLEDGE_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "assistant_app_knowledge.json"
 )
@@ -1328,6 +1368,81 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                         sent = say
 
             result = parse_agent_json(raw)
+
+            # Intercept get_demo_walkthrough_script server-side (1 internal hop max)
+            requested_stage = _extract_demo_playbook_stage(result.get("actions"))
+            if requested_stage is not None:
+                t0_pb = monotonic()
+                try:
+                    stage_data = await asyncio.to_thread(get_demo_playbook_stage, requested_stage)
+                    tool_payload = json.dumps({"ok": True, "stage": stage_data}, ensure_ascii=False)
+                    await asyncio.to_thread(
+                        _record_tool_run_safe,
+                        role=role,
+                        username=username,
+                        session_id=payload.session_id,
+                        tool_name="get_demo_walkthrough_script",
+                        status="ok",
+                        duration_ms=int((monotonic() - t0_pb) * 1000),
+                    )
+                except (ValueError, RuntimeError) as exc:
+                    tool_payload = json.dumps(
+                        {"ok": False, "error": str(exc)},
+                        ensure_ascii=False,
+                    )
+                    await asyncio.to_thread(
+                        _record_tool_run_safe,
+                        role=role,
+                        username=username,
+                        session_id=payload.session_id,
+                        tool_name="get_demo_walkthrough_script",
+                        status="error",
+                        duration_ms=int((monotonic() - t0_pb) * 1000),
+                        error_code=type(exc).__name__,
+                        error_message=redact_phone_numbers(str(exc))[:200],
+                    )
+
+                followup_messages = list(messages) + [
+                    {"role": "assistant", "content": raw},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"TOOL RESULT (get_demo_walkthrough_script):\n{tool_payload}\n\n"
+                            "Now respond ONLY with the final JSON object for Tori using this grounded script: "
+                            "deliver warm, clear spoken \"say\" (< 1,200 chars, zero explicit service names), "
+                            "include any required \"demo_sandbox_action\" and \"navigate\" (plus optional \"click\" ref if present on page), "
+                            "and set \"continue\": false. Do NOT call get_demo_walkthrough_script again."
+                        ),
+                    },
+                ]
+                raw_hop1 = ""
+                sent_hop1 = ""
+                can_stream_hop1 = not sent
+                hop1_stream = await client.chat.completions.create(
+                    model=model_name,
+                    messages=followup_messages,
+                    stream=True,
+                )
+                async for chunk in hop1_stream:
+                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                        raw_hop1 += chunk.choices[0].delta.content
+                        if can_stream_hop1:
+                            say_h1 = extract_say(raw_hop1)
+                            if role == "user":
+                                say_h1 = _sanitize_for_user(say_h1)
+                            if source_val == "voice":
+                                say_h1 = sanitize_voice_text(say_h1)
+                            if len(say_h1) > len(sent_hop1) and say_h1.startswith(sent_hop1):
+                                delta_text = say_h1[len(sent_hop1) :]
+                                yield f"data: {json.dumps({'type': 'delta', 'text': delta_text})}\n\n"
+                                sent_hop1 = say_h1
+                                sent = say_h1
+
+                result = parse_agent_json(raw_hop1)
+                result["actions"] = _strip_demo_playbook_actions(result.get("actions"))
+            else:
+                result["actions"] = _strip_demo_playbook_actions(result.get("actions"))
+
             if role == "user":
                 result["say"] = _sanitize_for_user(result["say"])
             persisted_walkthrough_say = result["say"]
