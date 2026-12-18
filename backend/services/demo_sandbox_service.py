@@ -286,6 +286,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 "category": "new_booking",
                 "behavior": "burst",
                 "burstCount": int(emp_cfg.get("newBookingChimeCount", 2)),
+                "maxDurationMs": 1800,
                 "forceMaxAlarmVolume": True,
                 "title": "[DEMO] New Booking Confirmed",
                 "bodyLines": [
@@ -353,6 +354,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 "category": "customer_arrival",
                 "behavior": "continuous_until_ack",
                 "burstCount": 0,
+                "maxDurationMs": 1800,
                 "forceMaxAlarmVolume": True,
                 "title": "[DEMO] Customer Has Arrived",
                 "bodyLines": [
@@ -663,7 +665,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 "category": "booking_end_warning",
                 "behavior": "continuous_until_ack",
                 "burstCount": 0,
-                "maxDurationMs": 30000,
+                "maxDurationMs": 1800,
                 "forceMaxAlarmVolume": True,
                 "title": "[DEMO] Booking Ending Soon (5m)",
                 "bodyLines": [

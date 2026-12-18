@@ -740,7 +740,8 @@ function PortalApp({
               (left, right) => new Date(right.startTime).getTime() - new Date(left.startTime).getTime(),
             )[0];
             setNewBookingAlert(newestBooking);
-            void playBookingAlarm().catch((error) => {
+            const bookingDurationMs = newBookings.every((b) => b.id.startsWith('demo-sandbox-')) ? 1800 : undefined;
+            void playBookingAlarm(bookingDurationMs).catch((error) => {
               console.warn('New booking sound was blocked by the browser:', error);
             });
           }
@@ -785,7 +786,8 @@ function PortalApp({
             (left, right) => new Date(right.startTime).getTime() - new Date(left.startTime).getTime(),
           )[0];
           setNewBookingAlert(newestBooking);
-          void playBookingAlarm().catch((error) => {
+          const bookingDurationMs = newBookings.every((b) => b.id.startsWith('demo-sandbox-')) ? 1800 : undefined;
+          void playBookingAlarm(bookingDurationMs).catch((error) => {
             console.warn('New booking sound was blocked by the browser:', error);
           });
         }
@@ -1089,8 +1091,9 @@ function PortalApp({
 
   useEffect(() => {
     const hasArrivalAlert = customerArrivalAlerts.length > 0;
-    const hasFollowupAlert = customerArrivalAlerts.some(item => Boolean(item.followupAlertActive));
-    if (hasFollowupAlert) {
+    const activeFollowups = customerArrivalAlerts.filter(item => Boolean(item.followupAlertActive));
+    const hasNonDemoFollowup = activeFollowups.some(item => !item.id.startsWith('demo-sandbox-'));
+    if (hasNonDemoFollowup && !getUserNativeBridge()) {
       hadFollowupAlertRef.current = true;
       startContinuousArrivalSiren();
     } else if (hadFollowupAlertRef.current) {
@@ -1118,7 +1121,10 @@ function PortalApp({
     const hasNewCycle = cycleKeys.some(key => !triggeredBookingEndCyclesRef.current.has(key));
     if (hasNewCycle) {
       cycleKeys.forEach(key => triggeredBookingEndCyclesRef.current.add(key));
-      startBookingEndRingtone(30_000);
+      if (!getUserNativeBridge()) {
+        const allDemo = bookingEndWarnings.every(session => session.id.startsWith('demo-sandbox-'));
+        startBookingEndRingtone(allDemo ? 1800 : 30_000);
+      }
     }
   }, [bookingEndWarnings, isStandalone]);
 

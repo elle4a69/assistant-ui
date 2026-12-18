@@ -55,6 +55,7 @@ export interface AgentLogItem {
 export interface AgentSendOptions {
   source?: AgentSendSource | 'text';
   onStepSay?: (say: string) => void;
+  onMeta?: (meta: { nextDemoStage?: string | null }) => void;
 }
 
 export interface TourStepOptions {
@@ -212,7 +213,7 @@ export function AgentProvider({
   );
 
   const send = useCallback(
-    async (text: string, { source = 'widget', onStepSay }: AgentSendOptions = {}) => {
+    async (text: string, { source = 'widget', onStepSay, onMeta }: AgentSendOptions = {}) => {
       if (busyRef.current || !text.trim()) return null;
       const apiSource: AgentSendSource = source === 'text' ? 'widget' : source;
       busyRef.current = true;
@@ -243,6 +244,9 @@ export function AgentProvider({
           const data = await streamChat(`${apiBase}/chat/stream`, body, (chunk) =>
             upsert((cur) => cur + chunk),
           );
+          if (data.next_demo_stage !== undefined) {
+            onMeta?.({ nextDemoStage: data.next_demo_stage });
+          }
           if (data.thread_updated) {
             window.dispatchEvent(new CustomEvent('assistant-thread-updated'));
           }

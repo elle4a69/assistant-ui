@@ -424,8 +424,11 @@ def test_rachel_chat_stream_intercepts_demo_sandbox_action(sandbox_env, monkeypa
                 result_payload = frame
 
     assert result_payload is not None
-    # demo_sandbox_action stripped from SSE actions, navigate preserved
-    assert result_payload["actions"] == [{"type": "navigate", "path": "/arrivals"}]
+    # demo_sandbox_action stripped from SSE actions, navigate preserved, and 2000ms siren wait appended
+    assert result_payload["actions"] == [
+        {"type": "navigate", "path": "/arrivals"},
+        {"type": "wait", "ms": 2000},
+    ]
 
     # Verify demo arrival actually ran in DB and tool run was recorded
     db = TestingSession()
@@ -443,3 +446,34 @@ def test_rachel_chat_stream_intercepts_demo_sandbox_action(sandbox_env, monkeypa
         assert tool_run.status == "ok"
     finally:
         db.close()
+
+
+def test_demo_siren_actions_cap_max_duration_to_1800ms(sandbox_env, monkeypatch):
+    import backend.services.demo_sandbox_service as demo_svc
+
+    _admin, user_client, _anon, _Session, _tmp = sandbox_env
+
+    published: List[dict] = []
+    orig_publish = demo_svc.publish_user_event
+
+    def _capture_publish(*args, **kwargs):
+        published.append({"args": args, "kwargs": kwargs})
+        return orig_publish(*args, **kwargs)
+
+    monkeypatch.setattr(demo_svc, "publish_user_event", _capture_publish)
+
+    for action, expected_event in (
+        ("simulate_booking", "new_booking"),
+        ("simulate_arrival", "customer_arrival"),
+        ("simulate_end_of_booking", "booking_end_warning"),
+    ):
+        published.clear()
+        resp = user_client.post("/api/demo-sandbox/run", json={"action": action})
+        assert resp.status_code == 200
+        matching = [
+            call["kwargs"]["payload"]
+            for call in published
+            if call["kwargs"].get("event_type") == expected_event
+        ]
+        assert len(matching) == 1, f"Expected 1 {expected_event} event for {action}"
+        assert matching[0].get("maxDurationMs") == 1800

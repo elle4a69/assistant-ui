@@ -251,6 +251,36 @@ export function VoiceProvider({
   const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
 
+  const pendingNextStageRef = useRef<string | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const awaitingSpeechForStageRef = useRef(false);
+  const stageSpokeRef = useRef(false);
+  const autoAdvanceNonceRef = useRef(0);
+
+  const cancelAutoAdvance = useCallback(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+    pendingNextStageRef.current = null;
+    awaitingSpeechForStageRef.current = false;
+    stageSpokeRef.current = false;
+    autoAdvanceNonceRef.current += 1;
+  }, []);
+
+  const handleStageMeta = useCallback((meta: { nextDemoStage?: string | null }) => {
+    const nextStage = meta.nextDemoStage;
+    if (typeof nextStage === 'string' && nextStage.trim()) {
+      pendingNextStageRef.current = nextStage.trim();
+      awaitingSpeechForStageRef.current = true;
+      stageSpokeRef.current = false;
+    } else if (nextStage === null) {
+      pendingNextStageRef.current = null;
+      awaitingSpeechForStageRef.current = false;
+      stageSpokeRef.current = false;
+    }
+  }, []);
+
   const sendRef = useRef(send);
   sendRef.current = send;
 
@@ -474,15 +504,19 @@ export function VoiceProvider({
 
   const onDelegate = useCallback(
     async (text: string, reply: (content: string) => void) => {
+      cancelAutoAdvance();
       if (!text) {
         reply("I didn't catch a request. Could you repeat that?");
         return;
       }
       setCaption('');
-      const said = await sendRef.current(text, { source: 'voice' });
+      const said = await sendRef.current(text, {
+        source: 'voice',
+        onMeta: handleStageMeta,
+      });
       reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
     },
-    [],
+    [cancelAutoAdvance, handleStageMeta],
   );
 
   const start = useCallback(
@@ -512,15 +546,58 @@ export function VoiceProvider({
           onCaption: (c) => {
             touch();
             setCaption(c);
+            if (c.trim()) {
+              cancelAutoAdvance();
+            }
           },
           onStatus: (st) => {
             touch();
             setState(st);
+            if (st === 'speaking' && awaitingSpeechForStageRef.current) {
+              stageSpokeRef.current = true;
+            } else if (
+              st === 'listening' &&
+              stageSpokeRef.current &&
+              pendingNextStageRef.current
+            ) {
+              awaitingSpeechForStageRef.current = false;
+              stageSpokeRef.current = false;
+              if (autoAdvanceTimerRef.current !== null) {
+                window.clearTimeout(autoAdvanceTimerRef.current);
+                autoAdvanceTimerRef.current = null;
+              }
+              const nonce = autoAdvanceNonceRef.current;
+              autoAdvanceTimerRef.current = window.setTimeout(() => {
+                autoAdvanceTimerRef.current = null;
+                if (!conn.current || nonce !== autoAdvanceNonceRef.current) return;
+                const nextStage = pendingNextStageRef.current;
+                if (!nextStage) return;
+                pendingNextStageRef.current = null;
+                void (async () => {
+                  const said = await sendRef.current(
+                    `Continue the demo walkthrough to stage ${nextStage}.`,
+                    {
+                      source: 'voice',
+                      onMeta: (meta) => {
+                        if (nonce === autoAdvanceNonceRef.current) {
+                          handleStageMeta(meta);
+                        }
+                      },
+                    },
+                  );
+                  if (!conn.current || nonce !== autoAdvanceNonceRef.current) return;
+                  if (said && said.trim()) {
+                    conn.current.speak(said);
+                  }
+                })();
+              }, 2500);
+            }
           },
           onIceState: (ice) => {
             setWebrtcIceState(ice);
           },
           onEnd: () => {
+            cancelAutoAdvance();
             conn.current = null;
             setWebrtcIceState('closed');
             setState('off');
@@ -541,6 +618,8 @@ export function VoiceProvider({
       touch,
       ensureLiveAudioElement,
       unlockAudioElement,
+      cancelAutoAdvance,
+      handleStageMeta,
     ],
   );
 
@@ -549,9 +628,10 @@ export function VoiceProvider({
   const startGuidedTour = useCallback(async () => {}, []);
 
   const stop = useCallback(() => {
+    cancelAutoAdvance();
     recordRachelDiagEvent('voice_stop');
     conn.current?.stop();
-  }, []);
+  }, [cancelAutoAdvance]);
 
   const toggle = useCallback(() => {
     if (conn.current) {
@@ -615,6 +695,7 @@ export function VoiceProvider({
 
   useEffect(() => {
     return () => {
+      cancelAutoAdvance();
       wakeLockRef.current?.release();
       wakeLockRef.current = null;
       if (liveAudioRef.current) {
@@ -628,7 +709,7 @@ export function VoiceProvider({
         liveAudioRef.current = null;
       }
     };
-  }, []);
+  }, [cancelAutoAdvance]);
 
   useEffect(() => {
     if (state === 'off' || state === 'connecting' || tourActive || !sleepAfter) {

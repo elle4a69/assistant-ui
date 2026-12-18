@@ -158,6 +158,23 @@ def test_playbook_structure_order_routes_and_sandbox_action_coverage():
     # All 6 Programmable Demo Sandbox actions are covered end-to-end
     assert covered_sandbox_actions == set(VALID_DEMO_SANDBOX_ACTIONS)
 
+    # Stages 1-8 end with a brief "Any questions..." check-in and never ask to move to the next section
+    forbidden_prompts = (
+        "do you want me to do the next section",
+        "ready for the next part",
+        "ready to ",
+        "want to see",
+        "want me to ",
+    )
+    for stage in stages[:8]:
+        script_lower = stage["spoken_script"].strip().lower()
+        checkin_lower = stage["check_in_prompt"].strip().lower()
+        assert "any questions" in script_lower, f"Stage {stage['id']} missing 'Any questions' check-in"
+        assert "any questions" in checkin_lower, f"Stage {stage['id']} check_in_prompt missing 'Any questions'"
+        for phrase in forbidden_prompts:
+            assert phrase not in script_lower, f"Stage {stage['id']} contains forbidden prompt '{phrase}'"
+            assert phrase not in checkin_lower, f"Stage {stage['id']} check_in_prompt contains forbidden prompt '{phrase}'"
+
 
 def test_playbook_contains_zero_explicit_service_names():
     raw_text = DEMO_PLAYBOOK_PATH.read_text(encoding="utf-8")
@@ -314,8 +331,13 @@ def test_chat_stream_intercepts_get_demo_walkthrough_script_single_hop(playbook_
     assert "$300" in res["say"]
     assert deltas == res["say"]
     assert res["continue"] is False
-    # Both get_demo_walkthrough_script (including stray hop-1 one) and demo_sandbox_action are stripped
-    assert res["actions"] == [{"type": "navigate", "path": "/bookings"}]
+    assert res["next_demo_stage"] == "client_arrival_and_mutes"
+    # Both get_demo_walkthrough_script (including stray hop-1 one) and demo_sandbox_action are stripped;
+    # simulate_booking appends a 2000ms wait so the 1.8s chime finishes before Rachel speaks.
+    assert res["actions"] == [
+        {"type": "navigate", "path": "/bookings"},
+        {"type": "wait", "ms": 2000},
+    ]
 
     # Verify simulate_booking actually executed in DB and both tool runs were logged
     db = TestingSession()
@@ -411,3 +433,74 @@ def test_chat_stream_invalid_playbook_stage_returns_error_payload_and_logs_error
         assert err_run.error_code == "ValueError"
     finally:
         db.close()
+
+
+def test_chat_stream_final_stage_returns_null_next_demo_stage_and_no_siren_wait(
+    playbook_env, monkeypatch
+):
+    user_client, _TestingSession = playbook_env
+    monkeypatch.setattr(ui_agent_routes, "_get_openai_api_key", lambda: "sk-test-playbook-final")
+
+    captured_calls: List[Dict[str, Any]] = []
+    responses = [
+        json.dumps(
+            {
+                "say": "",
+                "actions": [{"type": "get_demo_walkthrough_script", "stage": "reset_and_wrapup"}],
+                "continue": False,
+            }
+        ),
+        json.dumps(
+            {
+                "say": "All clean! I just wiped every demo item right back to zero.",
+                "actions": [
+                    {"type": "demo_sandbox_action", "action": "reset_demo"},
+                    {"type": "navigate", "path": "/bookings"},
+                ],
+                "continue": False,
+            }
+        ),
+    ]
+
+    class _FakeStream:
+        def __init__(self, text: str):
+            self._chunks = [
+                SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+            ]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            captured_calls.append(kwargs)
+            return _FakeStream(responses[len(captured_calls) - 1])
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", _FakeAsyncOpenAI)
+
+    resp = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "demo-playbook-final-1",
+            "message": "Continue the demo walkthrough to stage reset_and_wrapup.",
+            "source": "voice",
+            "page_state": {"path": "/tally", "elements": []},
+        },
+    )
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    results = [ev for ev in events if ev.get("type") == "result"]
+    assert len(results) == 1
+    res = results[0]
+    assert "next_demo_stage" in res
+    assert res["next_demo_stage"] is None
+    assert res["actions"] == [{"type": "navigate", "path": "/bookings"}]

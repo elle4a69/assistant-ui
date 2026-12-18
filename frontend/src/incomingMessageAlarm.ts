@@ -1,4 +1,5 @@
 import type { ArrivalSession, CalendarBooking, ThreadListItem } from './api';
+import { getUserNativeBridge } from './useArrivalVoiceCall';
 
 const ENABLED_KEY = 'assistant-ui-incoming-alarm-enabled';
 const VOLUME_KEY = 'assistant-ui-incoming-alarm-volume';
@@ -841,12 +842,14 @@ export function processArrivalSessionSnapshot(
   const deferredDue = allDue.filter((session) => isSessionDeferredNow(session, nowMs));
   const loudDue = allDue.filter((session) => !isSessionDeferredNow(session, nowMs));
 
-  if (getArrivalSoundEnabled()) {
+  if (getArrivalSoundEnabled() && !getUserNativeBridge()) {
     if (loudDue.length > 0) {
-      if (loudDue.some((session) => Boolean(session.followupAlertActive))) {
+      const allDemo = loudDue.every((session) => session.id.startsWith('demo-sandbox-'));
+      if (!allDemo && loudDue.some((session) => Boolean(session.followupAlertActive))) {
         startContinuousArrivalSiren();
       } else {
-        void playAirRaidSiren().catch((error) => {
+        const durationMs = allDemo ? 1800 : undefined;
+        void playAirRaidSiren(undefined, durationMs).catch((error) => {
           console.warn('Arrival notification sound was blocked by the browser:', error);
         });
       }

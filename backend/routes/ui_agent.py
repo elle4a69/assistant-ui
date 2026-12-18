@@ -278,7 +278,7 @@ USER_SYSTEM_PROMPT = (
     "or asks to jump straight to any single demo topic (e.g. 'show me Bird in the Hand', 'explain Pending Questions', 'demo an arrival'), "
     "call `get_demo_walkthrough_script` with the matching stage ID (starting at `intro_and_roles` for a full tour) using `\"say\": \"\"` and `\"continue\": false`.\n"
     "- Deliver exactly ONE stage per conversational turn. Keep spoken `\"say\"` warm, natural, plain-English, and under 1,200 characters so GPT-Live audio never truncates or stalls.\n"
-    "- Always end each stage with `\"continue\": false` and a friendly check-in prompt asking if Tori has questions or is ready for the next stage.\n"
+    "- Always end each non-final stage with `\"continue\": false` and a brief, natural 'Any questions so far?' (or 'Any questions on that bit?') check-in — NEVER ask 'Do you want me to do the next section?' or 'Ready for the next part?' because the app automatically moves on after a short pause.\n"
     "- If Tori wants to stop the demo early, warmly confirm and offer to run `demo_sandbox_action: reset_demo` so no `[DEMO]` items are left on her screen.\n\n"
     "STRICT SAFETY & VOICE RULES:\n"
     "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
@@ -1370,11 +1370,21 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             result = parse_agent_json(raw)
 
             # Intercept get_demo_walkthrough_script server-side (1 internal hop max)
+            loaded_demo_stage = False
+            next_demo_stage: Optional[str] = None
             requested_stage = _extract_demo_playbook_stage(result.get("actions"))
             if requested_stage is not None:
                 t0_pb = monotonic()
                 try:
                     stage_data = await asyncio.to_thread(get_demo_playbook_stage, requested_stage)
+                    if isinstance(stage_data, dict) and "next_stage_id" in stage_data:
+                        loaded_demo_stage = True
+                        raw_next = stage_data.get("next_stage_id")
+                        next_demo_stage = (
+                            str(raw_next).strip()
+                            if isinstance(raw_next, str) and raw_next.strip()
+                            else None
+                        )
                     tool_payload = json.dumps({"ok": True, "stage": stage_data}, ensure_ascii=False)
                     await asyncio.to_thread(
                         _record_tool_run_safe,
@@ -1410,6 +1420,7 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                             f"TOOL RESULT (get_demo_walkthrough_script):\n{tool_payload}\n\n"
                             "Now respond ONLY with the final JSON object for Tori using this grounded script: "
                             "deliver warm, clear spoken \"say\" (< 1,200 chars, zero explicit service names), "
+                            "end non-final stages with a brief 'Any questions so far?' (never ask if Tori wants to move to the next section), "
                             "include any required \"demo_sandbox_action\" and \"navigate\" (plus optional \"click\" ref if present on page), "
                             "and set \"continue\": false. Do NOT call get_demo_walkthrough_script again."
                         ),
@@ -1475,7 +1486,7 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             result["actions"] = filtered_actions
 
             # Intercept demo_sandbox_action server-side (zero real SMS, zero learned-knowledge writes)
-            filtered_actions, _demo_results = await asyncio.to_thread(
+            filtered_actions, demo_results = await asyncio.to_thread(
                 _apply_demo_sandbox_actions,
                 result.get("actions"),
                 role=role,
@@ -1483,6 +1494,26 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                 session_id=payload.session_id,
             )
             result["actions"] = filtered_actions
+
+            siren_demo_actions = {"simulate_booking", "simulate_arrival", "simulate_end_of_booking"}
+            if any(
+                isinstance(item, dict) and item.get("action") in siren_demo_actions
+                for item in demo_results
+            ):
+                has_siren_wait = False
+                for act in result["actions"]:
+                    if isinstance(act, dict) and str(act.get("type") or "").strip().lower() == "wait":
+                        try:
+                            if int(act.get("ms") or 0) >= 1800:
+                                has_siren_wait = True
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                if not has_siren_wait:
+                    result["actions"].append({"type": "wait", "ms": 2000})
+
+            if loaded_demo_stage:
+                result["next_demo_stage"] = next_demo_stage
 
             if diag_report is not None:
                 if source_val == "voice":
