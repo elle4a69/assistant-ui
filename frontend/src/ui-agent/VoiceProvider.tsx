@@ -186,7 +186,9 @@ export function VoiceProvider({
   children: ReactNode;
   apiBase?: string;
 }) {
-  const { send, busy } = useAgent();
+  const { send, busy, getVisibleElementCount } = useAgent();
+  const getVisibleElementCountRef = useRef(getVisibleElementCount);
+  getVisibleElementCountRef.current = getVisibleElementCount;
   const [available, setAvailable] = useState(false);
   const tourState: GuidedTourState = INITIAL_TOUR_STATE;
   const tourDemoStage: TourDemoStage = 'none';
@@ -470,6 +472,7 @@ export function VoiceProvider({
           wake_word_enabled: wakeEnabled,
           wake_word_listening: wakeListening,
           active_tour: tourActive,
+          visible_element_count: getVisibleElementCountRef.current(),
           last_client_error: error || null,
         }),
       }).catch(() => {

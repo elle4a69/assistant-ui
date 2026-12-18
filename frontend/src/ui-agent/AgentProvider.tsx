@@ -73,6 +73,8 @@ export interface AgentContextValue {
   navigateAndPoint: (path: string, targetSelectors: string[], label: string) => Promise<void>;
   performTourStep: (opts: TourStepOptions) => Promise<void>;
   clearPointer: () => void;
+  /** Number of visible interactive elements found by the DOM scanner right now. */
+  getVisibleElementCount: () => number;
   busy: boolean;
   status: string;
   messages: AgentMessageItem[];
@@ -470,6 +472,8 @@ export function AgentProvider({
     [findVisibleTarget, ui],
   );
 
+  const getVisibleElementCount = useCallback(() => snapshot().elements.length, [snapshot]);
+
   const value = useMemo<AgentContextValue>(
     () => ({
       send,
@@ -478,6 +482,7 @@ export function AgentProvider({
       navigateAndPoint,
       performTourStep,
       clearPointer,
+      getVisibleElementCount,
       busy,
       status,
       messages,
@@ -495,6 +500,7 @@ export function AgentProvider({
       navigateAndPoint,
       performTourStep,
       clearPointer,
+      getVisibleElementCount,
       busy,
       status,
       messages,

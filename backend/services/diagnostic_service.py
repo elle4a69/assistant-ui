@@ -67,7 +67,7 @@ EXPECTED_CORE_UI_AGENT_TOOLS: Tuple[str, ...] = (
 
 REGISTERED_UI_AGENT_TOOLS: frozenset[str] = frozenset(
     EXPECTED_CORE_UI_AGENT_TOOLS
-    + ("set_diagnostic_mode", "demo_sandbox_action")
+    + ("set_diagnostic_mode", "demo_sandbox_action", "submit_support_ticket", "business_tool")
 )
 
 DIAGNOSTIC_COOLDOWN_SECONDS = 15
@@ -554,11 +554,17 @@ def run_diagnostic_report(
     snap = _parse_snapshot_json(snap_row.snapshot_json if snap_row is not None else None)
     live_ps = page_state if isinstance(page_state, dict) else {}
     live_elements = live_ps.get("elements")
-    visible_element_count = (
-        len(live_elements)
-        if isinstance(live_elements, list)
-        else int(snap.get("visible_element_count") or 0)
-    )
+    visible_element_count: Optional[int] = None
+    if isinstance(live_elements, list):
+        visible_element_count = len(live_elements)
+    else:
+        raw_count = snap.get("visible_element_count")
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count >= 0:
+            visible_element_count = raw_count
+    if visible_element_count is None:
+        not_working.append(
+            "Client snapshot is missing visible_element_count (DOM scan count was never reported)"
+        )
     current_route = (
         str(live_ps.get("path") or "").strip()
         or str(snap.get("route") or snap.get("current_route") or snap.get("path") or "").strip()
@@ -580,7 +586,7 @@ def run_diagnostic_report(
     }
     if last_client_error and not is_benign_runtime_error(None, str(last_client_error)):
         not_working.append(f"Client runtime reported error: {str(last_client_error)[:140]}")
-    else:
+    elif visible_element_count is not None:
         working.append(
             f"UI & Voice State: route {current_route}, voice {step_4['voice_state']}, "
             f"{visible_element_count} visible elements"

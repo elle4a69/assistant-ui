@@ -286,6 +286,9 @@ def _list_curator_questions(refresh: bool, limit: int) -> Dict[str, Any]:
     return {"status": "ok", "count": len(questions), "questions": questions}
 
 
+BUSINESS_ASSISTANT_TICKET_SOURCES = frozenset({"business_assistant", "user_assistant", "admin_assistant"})
+
+
 def execute_business_assistant_tool(
     db: Session,
     name: str,
@@ -293,7 +296,10 @@ def execute_business_assistant_tool(
     current_user_message: str = "",
     pre_approved: Optional[bool] = None,
     turbo_mode: Optional[bool] = None,
+    source: str = "business_assistant",
 ) -> Dict[str, Any]:
+    if source not in BUSINESS_ASSISTANT_TICKET_SOURCES:
+        return {"status": "rejected", "reason": "Invalid support-ticket source."}
     if name not in BUSINESS_ASSISTANT_TOOL_NAMES:
         return {
             "status": "rejected",
@@ -368,7 +374,7 @@ def execute_business_assistant_tool(
             "user_impact": str(arguments.get("user_impact") or "").strip()[:1000],
             "evidence": str(arguments.get("evidence") or "").strip()[:2000],
             "desired_outcome": str(arguments.get("desired_outcome") or "").strip()[:1000],
-            "source": "business_assistant",
+            "source": source,
         }
         if payload["category"] not in {"bug", "feature_request", "upgrade", "access", "security"}:
             return {"status": "rejected", "reason": "The support-ticket category is invalid."}
@@ -472,6 +478,7 @@ def execute_business_assistant_tool(
 
 __all__ = [
     "BUSINESS_ASSISTANT_SHARED_TOOL_NAMES",
+    "BUSINESS_ASSISTANT_TICKET_SOURCES",
     "BUSINESS_ASSISTANT_TOOL_NAMES",
     "BUSINESS_ASSISTANT_TOOL_SCHEMAS",
     "BUSINESS_ASSISTANT_TOOLS",

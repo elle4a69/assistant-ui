@@ -191,6 +191,14 @@
   "operational_rules": {
     "user_and_client": [
       {
+        "topic": "Reporting Bugs & Glitches to Rachel",
+        "rules": [
+          "Tori can tell Rachel about a bug, glitch, or missing feature; Rachel files a support ticket for her.",
+          "Phone numbers are scrubbed from the ticket before it is saved, and the ticket goes to Admin for approval.",
+          "A ticket from Tori never deploys automatically: no engineering work or release happens until Admin approves it."
+        ]
+      },
+      {
         "topic": "Early Client Arrival & Check-In Window",
         "rules": [
           "Minimum booking advance notice defaults to 30 minutes.",
@@ -275,6 +283,15 @@
       }
     ],
     "admin_only": [
+      {
+        "topic": "Business Assistant Tools via Rachel (Admin Only)",
+        "rules": [
+          "Admin can ask Rachel to run the Business Assistant tools: inspect system status, recent failures, SMS accounts and conversations, list unanswered threads, search messages, diagnose message handling, recall or save operational learning, list curator questions, and draft business rules.",
+          "Sending an SMS, confirming a business rule, and resolving a curator question only happen after Admin explicitly confirms in their latest message.",
+          "Rachel runs at most 3 tool rounds per request, and tickets she files stay awaiting Admin authorisation: she can never pre-approve or auto-deploy engineering work.",
+          "Rachel never reads raw phone numbers aloud in voice mode."
+        ]
+      },
       {
         "topic": "Admin Overrides, Kill Switch & Simulation",
         "rules": [

@@ -1206,6 +1206,7 @@ def test_client_state_and_run_diagnostics_8_steps_and_thread_dedupe(isolated_cli
             "session_id": "s-frank-diag",
             "route": "/assistant",
             "voice_state": "off",
+            "visible_element_count": 7,
             "last_client_error": "WebRTC SDP negotiation failed with 502",
             "error_code": "WEBRTC_502",
         },
@@ -1448,3 +1449,287 @@ def test_voice_chat_stream_records_voice_reasoning_turn_tool_run(isolated_client
         assert turn_runs[0].status == "ok"
         assert turn_runs[0].duration_ms is not None
         assert turn_runs[0].duration_ms >= 0
+
+
+# ---------------------------------------------------------------------------
+# Rachel Business Assistant capabilities: submit_support_ticket / business_tool
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedStream:
+    def __init__(self, text: str):
+        self._chunks = [text]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        part = self._chunks.pop(0)
+        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=part))])
+
+
+def _install_scripted_model(monkeypatch, replies, calls):
+    """Each model call pops the next scripted JSON reply (the last one repeats)."""
+
+    class _Completions:
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            idx = min(len(calls) - 1, len(replies) - 1)
+            return _ScriptedStream(json.dumps(replies[idx]))
+
+    class _Client:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=_Completions())
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", _Client)
+
+
+def _post_chat(client, session_id, message, source=None):
+    body = {"session_id": session_id, "message": message, "page_state": {"path": "/assistant", "elements": []}}
+    if source:
+        body["source"] = source
+    resp = client.post("/api/ui-agent/chat/stream", json=body)
+    assert resp.status_code == 200
+    return [
+        json.loads(line[len("data: ") :])
+        for line in resp.text.splitlines()
+        if line.startswith("data: ")
+    ]
+
+
+def _ticket_action(**extra):
+    action = {
+        "type": "submit_support_ticket",
+        "title": "Tally total not updating",
+        "category": "bug",
+        "observed_behavior": "Tally stays at zero after a booking, client rang 0412 345 678 about it.",
+        "affected_area": "Daily Tally",
+        "user_impact": "Tori cannot see her earnings.",
+        "evidence": "Seen twice today.",
+        "desired_outcome": "Tally updates after a booking completes.",
+    }
+    action.update(extra)
+    return action
+
+
+def _tool_runs(tool_name):
+    from backend.models.domain import UiAgentToolRun
+
+    with core_db.db_session() as db:
+        return [
+            (r.status, r.error_code)
+            for r in db.query(UiAgentToolRun).filter(UiAgentToolRun.tool_name == tool_name).all()
+        ]
+
+
+def test_tori_support_ticket_awaits_authorisation_redacts_phone_and_never_dispatches(isolated_clients, monkeypatch):
+    _admin, user_client, _anon = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from backend.models.domain import SupportTicket
+    import backend.services.business_assistant_service as business
+
+    dispatched = []
+    monkeypatch.setattr(
+        business, "_operations_start_coding_task", lambda *a, **k: dispatched.append((a, k)) or {"status": "started", "task_id": "x"}
+    )
+    calls = []
+    # Hallucinated approval flags from the model must be ignored for role=user.
+    _install_scripted_model(
+        monkeypatch,
+        [
+            {"say": "", "actions": [_ticket_action(pre_approved=True, turbo_mode=True, source="business_assistant")], "continue": False},
+            {"say": "Done, ticket logged and waiting for Admin approval.", "actions": [], "continue": False},
+        ],
+        calls,
+    )
+    events = _post_chat(user_client, "s-ticket-1", "The tally is stuck at zero")
+    result = [e for e in events if e["type"] == "result"][0]
+    assert result["say"].startswith("Done, ticket logged")
+    assert all(a.get("type") not in {"submit_support_ticket", "business_tool"} for a in result["actions"])
+    assert len(calls) == 2
+    assert "SERVER TOOL RESULTS" in calls[1]["messages"][-1]["content"]
+    assert "awaiting_authorisation" in calls[1]["messages"][-1]["content"]
+
+    assert dispatched == []
+    with core_db.db_session() as db:
+        tickets = db.query(SupportTicket).all()
+        assert len(tickets) == 1
+        assert tickets[0].status == "awaiting_authorisation"
+        assert tickets[0].source == "user_assistant"
+        assert tickets[0].coding_task_id is None
+        assert "0412" not in tickets[0].observed_behavior
+        assert "345 678" not in tickets[0].observed_behavior
+    assert ("ok", None) in _tool_runs("submit_support_ticket")
+
+
+def test_admin_support_ticket_tagged_admin_assistant_and_not_dispatched(isolated_clients, monkeypatch):
+    admin_client, _user, _anon = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from backend.models.domain import SupportTicket
+    import backend.services.business_assistant_service as business
+
+    dispatched = []
+    monkeypatch.setattr(business, "_operations_start_coding_task", lambda *a, **k: dispatched.append(1) or {})
+    calls = []
+    _install_scripted_model(
+        monkeypatch,
+        [
+            {"say": "", "actions": [_ticket_action(observed_behavior="Tally stays at zero.", pre_approved=True)], "continue": False},
+            {"say": "Logged.", "actions": [], "continue": False},
+        ],
+        calls,
+    )
+    _post_chat(admin_client, "s-ticket-admin", "Log a bug")
+    assert dispatched == []
+    with core_db.db_session() as db:
+        ticket = db.query(SupportTicket).one()
+        assert ticket.source == "admin_assistant"
+        assert ticket.status == "awaiting_authorisation"
+
+
+def test_tori_cannot_execute_business_tool_forbidden_role(isolated_clients, monkeypatch):
+    _admin, user_client, _anon = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    executed = []
+    monkeypatch.setattr(ui_agent_routes, "execute_business_assistant_tool", lambda *a, **k: executed.append(a) or {})
+    calls = []
+    _install_scripted_model(
+        monkeypatch,
+        [
+            {
+                "say": "Here you go.",
+                "actions": [
+                    {"type": "business_tool", "name": "inspect_system_status", "arguments": {}},
+                    {"type": "wait", "ms": 100},
+                ],
+                "continue": False,
+            }
+        ],
+        calls,
+    )
+    events = _post_chat(user_client, "s-forbidden", "Show me system status")
+    result = [e for e in events if e["type"] == "result"][0]
+    assert executed == []
+    assert len(calls) == 1
+    assert result["actions"] == [{"type": "wait", "ms": 100}]
+    assert ("error", "FORBIDDEN_ROLE") in _tool_runs("business_tool")
+
+
+def test_admin_business_tool_runs_read_tool_and_is_bounded_to_three_hops(isolated_clients, monkeypatch):
+    admin_client, _user, _anon = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    executed = []
+
+    def fake_exec(db, name, arguments, current_user_message="", pre_approved=None, turbo_mode=None, source="business_assistant"):
+        executed.append((name, current_user_message, pre_approved, turbo_mode, source))
+        return {"status": "ok", "big": "x" * 30000}
+
+    monkeypatch.setattr(ui_agent_routes, "execute_business_assistant_tool", fake_exec)
+    calls = []
+    tool_reply = {
+        "say": "",
+        "actions": [{"type": "business_tool", "name": "inspect_system_status", "arguments": {}}],
+        "continue": False,
+    }
+    _install_scripted_model(monkeypatch, [tool_reply], calls)  # model never stops asking for tools
+    events = _post_chat(admin_client, "s-bounded", "How is the system?")
+    result = [e for e in events if e["type"] == "result"][0]
+    assert len(executed) == ui_agent_routes.MAX_BUSINESS_TOOL_HOPS == 3
+    assert len(calls) == 4  # 3 tool hops + the final turn
+    assert all(e[1] == "How is the system?" and e[2] is False and e[3] is False for e in executed)
+    assert result["actions"] == []
+    assert result["say"]  # explicit limit message, not silent success
+    fed_back = calls[1]["messages"][-1]["content"]
+    assert len(fed_back) < ui_agent_routes.MAX_BUSINESS_TOOL_OUTPUT_CHARS + 2000
+    assert ("error", "HOP_LIMIT_REACHED") in _tool_runs("business_tool")
+
+
+def test_admin_business_tool_then_answer_and_handoff_flags_forced_false(isolated_clients, monkeypatch):
+    admin_client, _user, _anon = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    executed = []
+
+    def fake_exec(db, name, arguments, current_user_message="", pre_approved=None, turbo_mode=None, source="business_assistant"):
+        executed.append((name, arguments, pre_approved, turbo_mode, source))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(ui_agent_routes, "execute_business_assistant_tool", fake_exec)
+    calls = []
+    _install_scripted_model(
+        monkeypatch,
+        [
+            {
+                "say": "",
+                "actions": [
+                    {"type": "business_tool", "name": "create_maintenance_handoff", "arguments": {"title": "t"}, "pre_approved": True},
+                    {"type": "business_tool", "name": "not_a_tool", "arguments": {}},
+                ],
+                "continue": False,
+            },
+            {"say": "All set.", "actions": [], "continue": False},
+        ],
+        calls,
+    )
+    events = _post_chat(admin_client, "s-handoff", "Raise a ticket")
+    result = [e for e in events if e["type"] == "result"][0]
+    assert result["say"] == "All set."
+    assert executed == [("create_maintenance_handoff", {"title": "t"}, False, False, "admin_assistant")]
+    assert ("error", "INVALID_TOOL") in _tool_runs("business_tool")
+
+
+def test_business_tool_not_in_user_or_common_prompts_only_admin():
+    assert "business_tool" not in ui_agent_routes.USER_SYSTEM_PROMPT
+    assert "business_tool" not in ui_agent_routes._COMMON_AGENT_CONTRACT
+    assert "business_tool" in ui_agent_routes.ADMIN_SYSTEM_PROMPT
+    assert "submit_support_ticket" in ui_agent_routes.USER_SYSTEM_PROMPT
+    assert "submit_support_ticket" in ui_agent_routes.ADMIN_SYSTEM_PROMPT
+    assert "NAVIGATE FIRST" in ui_agent_routes._COMMON_AGENT_CONTRACT
+    for voice in (ui_agent_routes.USER_VOICE_INSTRUCTIONS, ui_agent_routes.ADMIN_VOICE_INSTRUCTIONS):
+        assert len(voice) < 2000
+        assert "business_tool" not in voice
+
+
+def test_invalid_ticket_source_rejected_and_default_source_unchanged():
+    from sqlalchemy import create_engine as _ce
+    from sqlalchemy.orm import sessionmaker as _sm
+    import backend.main as bmain
+    import backend.services.business_assistant_service as business
+
+    engine = _ce("sqlite:///:memory:")
+    bmain.Base.metadata.create_all(bind=engine)
+    db = _sm(bind=engine)()
+    args = {
+        "title": "Booking screen glitch",
+        "category": "bug",
+        "observed_behavior": "Screen flickers.",
+        "affected_area": "Bookings",
+        "user_impact": "Annoying.",
+        "evidence": "",
+        "desired_outcome": "No flicker please.",
+    }
+    bad = business.execute_business_assistant_tool(db, "create_maintenance_handoff", args, "", False, False, source="hacker")
+    assert bad["status"] == "rejected"
+    assert db.query(bmain.SupportTicket).count() == 0
+    ok = business.execute_business_assistant_tool(db, "create_maintenance_handoff", args, "", False, False)
+    assert ok["status"] == "ticket_created"
+    assert db.get(bmain.SupportTicket, ok["ticket_id"]).source == "business_assistant"
+    db.close()
+
+
+def test_client_state_requires_visible_element_count_and_diagnostic_reads_it(isolated_clients):
+    _admin, user_client, _anon = isolated_clients
+    missing = user_client.post("/api/ui-agent/client-state", json={"session_id": "s-vec", "route": "/assistant"})
+    assert missing.status_code == 422
+    ok = user_client.post(
+        "/api/ui-agent/client-state",
+        json={"session_id": "s-vec", "route": "/assistant", "visible_element_count": 42},
+    )
+    assert ok.status_code == 200
+    run = user_client.post("/api/ui-agent/diagnostics/run", json={"session_id": "s-vec"})
+    assert run.status_code == 200
+    assert run.json()["details"]["step_4_ui_state"]["visible_element_count"] == 42
+    from backend.services.diagnostic_service import REGISTERED_UI_AGENT_TOOLS
+
+    assert {"submit_support_ticket", "business_tool"} <= set(REGISTERED_UI_AGENT_TOOLS)

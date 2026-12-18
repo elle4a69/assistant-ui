@@ -29,6 +29,10 @@ try:
         post_assistant_message,
     )
     from backend.services.auth_service import resolve_request_identity, resolve_request_role
+    from backend.services.business_assistant_service import (
+        BUSINESS_ASSISTANT_TOOL_NAMES,
+        execute_business_assistant_tool,
+    )
     from backend.services.demo_sandbox_service import (
         VALID_DEMO_SANDBOX_ACTIONS,
         run_demo_sandbox_action,
@@ -64,6 +68,10 @@ except ImportError:
         post_assistant_message,
     )
     from services.auth_service import resolve_request_identity, resolve_request_role
+    from services.business_assistant_service import (
+        BUSINESS_ASSISTANT_TOOL_NAMES,
+        execute_business_assistant_tool,
+    )
     from services.demo_sandbox_service import (
         VALID_DEMO_SANDBOX_ACTIONS,
         run_demo_sandbox_action,
@@ -133,6 +141,20 @@ OPENAI_TTS_VOICES = frozenset(
 
 MAX_SESSIONS = 100
 MAX_TURNS_PER_SESSION = 20  # 20 turns = 40 messages (user/observation + assistant)
+
+# Server-side Business Assistant loop bounds (Rachel admin `business_tool` / `submit_support_ticket`)
+MAX_BUSINESS_TOOL_HOPS = 3
+MAX_BUSINESS_TOOL_OUTPUT_CHARS = 12_000
+INTERNAL_SERVER_ACTION_TYPES = frozenset({"business_tool", "submit_support_ticket"})
+_TICKET_TEXT_FIELDS = (
+    "title",
+    "category",
+    "observed_behavior",
+    "affected_area",
+    "user_impact",
+    "evidence",
+    "desired_outcome",
+)
 
 # Bounded in-memory LRU history keyed by (role, username, session_id)
 _SESSION_HISTORIES: "OrderedDict[Tuple[str, str, str], List[Dict[str, str]]]" = OrderedDict()
@@ -217,6 +239,16 @@ Available actions:
 - {"type":"set_diagnostic_mode","enabled":true|false}
 - {"type":"run_diagnostic_report","include_tool_log":true}
 - {"type":"demo_sandbox_action","action":"simulate_booking|simulate_arrival|simulate_overlap_arrival|simulate_question|simulate_end_of_booking|reset_demo"}
+- {"type":"submit_support_ticket","title":"...","category":"bug|feature_request|upgrade|access|security","observed_behavior":"...","affected_area":"...","user_impact":"...","evidence":"...","desired_outcome":"..."}
+
+SUPPORT TICKET RULES:
+- When the user reports a bug, glitch, something broken, or asks for a feature/upgrade, gather a short factual description and emit `submit_support_ticket` with `"say": ""`. It executes server-side; you then receive the real result (ticket id, status, or rejection reason) on the follow-up turn and must speak THAT result truthfully. Never claim a ticket was created before you see the result.
+- Never include phone numbers, customer contact details, passwords, tokens, or other secrets in any ticket field. Tickets are never auto-deployed: they wait for Admin approval.
+- Do NOT put any approval or deployment flags in the action; the server decides.
+
+NAVIGATE FIRST, VERIFY THE SCREEN, THEN NARRATE:
+- When you navigate to a new route or tab (and when you run any `demo_sandbox_action` that changes what is on screen), emit that turn with `"say": ""` and `"continue": true`. Only describe the screen on the NEXT turn, after the fresh CURRENT PAGE STATE shows the new page.
+- Never state booking, arrival, or tally details that are not visible in the current page state.
 
 DEMO SANDBOX RULES:
 - ONLY emit `demo_sandbox_action` when the user explicitly asks to simulate or demo a booking, arrival, overlapping arrival, question, end-of-booking warning, or reset/clear demo data (or when demonstrating a feature live during a walkthrough) — NEVER run it unprompted!
@@ -241,7 +273,7 @@ ROUTING: UI WALKTHROUGHS vs LIVE OPERATIONAL REQUESTS
 3. CRITICAL DELEGATION FORMAT: Whenever you emit `delegate_assistant`, you MUST set `"say": ""`, emit ONLY the single `delegate_assistant` object in `"actions"`, and set `"continue": false` so there is no filler prose collision.
 
 Rules:
-- Only use refs that exist in the latest page state. After navigating, set "continue": true with no further actions so you receive the new page state before acting on it.
+- Only use refs that exist in the latest page state. After navigating, set "continue": true with no further actions (and `"say": ""`) so you receive the new page state before acting on it or describing it. Never narrate booking, arrival, or tally details that are not visible in the current page state.
 - Set "continue": true when you need to observe the result of your actions (new page, modal opened, reading data). Set "continue": false when you are finished or need the user's input.
 - Keep "say" concise, warm, and clear (or "" when emitting delegate_assistant)."""
 
@@ -267,7 +299,8 @@ USER_SYSTEM_PROMPT = (
     "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
     "- NEVER expose, repeat, or ask for raw client phone numbers.\n"
     "- NEVER click destructive buttons (Cancel, Delete, Close Session, Hang Up, Logout) during walkthroughs or demos.\n"
-    "- NEVER send real SMS or arrival messages to real clients during walkthroughs or demos.\n\n"
+    "- NEVER send real SMS or arrival messages to real clients during walkthroughs or demos.\n"
+    "- If Tori reports a bug or glitch, log it with `submit_support_ticket`; it goes to Admin for approval and is never deployed automatically. Never put phone numbers in it.\n\n"
     + _COMMON_AGENT_CONTRACT
 )
 
@@ -284,6 +317,16 @@ ADMIN_SYSTEM_PROMPT = (
     "SAFETY & VOICE RULES:\n"
     "- NEVER read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, time, duration, price, and status.\n"
     "- During walkthroughs or demos, do not click destructive buttons (Delete, Cancel real bookings) or send real SMS to real clients unless the admin explicitly instructs you to execute that specific live action.\n\n"
+    "ADMIN BUSINESS ASSISTANT TOOLS (admin only):\n"
+    "You can run Business Assistant tools server-side with {\"type\":\"business_tool\",\"name\":\"<tool>\",\"arguments\":{...}}, emitted with \"say\": \"\". "
+    "The server runs it (at most 3 tool rounds per request) and returns the JSON result on the next turn; answer from that result only. "
+    "Tools: inspect_system_status, inspect_recent_failures, inspect_sms_accounts, inspect_conversation, list_unanswered_threads, "
+    "inspect_message_thread, clear_thread_review_tags, prepare_customer_sms_context, send_sms, save_sms_draft, search_message_bodies, "
+    "diagnose_message_handling, recall_operational_memory, remember_operational_learning, list_curator_questions, draft_business_rule, "
+    "confirm_business_rule, resolve_curator_question, create_maintenance_handoff. Arguments must match the tool's schema exactly.\n"
+    "- send_sms, confirm_business_rule and resolve_curator_question change real state: read back exactly what you will do and only emit them after the admin has explicitly confirmed in their latest message.\n"
+    "- create_maintenance_handoff always creates a ticket awaiting Admin authorisation; it can never be pre-approved or deployed by you. Prefer `submit_support_ticket` for new tickets.\n"
+    "- Never read raw phone numbers aloud, especially in voice mode; refer to clients by first name.\n\n"
     + _COMMON_AGENT_CONTRACT
 )
 
@@ -919,6 +962,115 @@ def _record_tool_run_safe(
         logger.debug("Failed to persist UiAgentToolRun for %s", tool_name, exc_info=True)
 
 
+def _truncate_tool_output(output: Any) -> str:
+    text = json.dumps(output, default=str)
+    if len(text) > MAX_BUSINESS_TOOL_OUTPUT_CHARS:
+        return text[:MAX_BUSINESS_TOOL_OUTPUT_CHARS] + "...[truncated]"
+    return text
+
+
+def _apply_internal_tool_actions(
+    actions: Any,
+    *,
+    role: str,
+    username: str,
+    session_id: Optional[str],
+    current_user_message: str,
+    allow_execute: bool,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+    """Execute `submit_support_ticket` / `business_tool` server-side and strip them from DOM actions.
+
+    Returns (remaining_actions, tool_results, hop_limit_hit). `business_tool` is admin-only and
+    fails closed for any other role. Approval/turbo flags are never taken from the model.
+    """
+    if not isinstance(actions, list):
+        return [], [], False
+    remaining: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = []
+    limit_hit = False
+    ticket_done = False
+    norm_user = normalize_memory_username(username) or role
+
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        act_type = str(act.get("type") or "").strip().lower()
+        if act_type not in INTERNAL_SERVER_ACTION_TYPES:
+            remaining.append(act)
+            continue
+
+        t0 = monotonic()
+
+        def _telemetry(status: str, code: Optional[str] = None, message: Optional[str] = None) -> None:
+            _record_tool_run_safe(
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name=act_type,
+                status=status,
+                duration_ms=int((monotonic() - t0) * 1000),
+                error_code=code,
+                error_message=message,
+            )
+
+        if act_type == "business_tool" and role != "admin":
+            _telemetry("error", "FORBIDDEN_ROLE", "business_tool is admin-only")
+            continue
+        if not allow_execute:
+            limit_hit = True
+            _telemetry("error", "HOP_LIMIT_REACHED", f"More than {MAX_BUSINESS_TOOL_HOPS} tool hops")
+            continue
+
+        tool_name = "create_maintenance_handoff"
+        arguments: Dict[str, Any]
+        if act_type == "submit_support_ticket":
+            if ticket_done:
+                _telemetry("error", "TOO_MANY_TICKETS", "One ticket per turn")
+                continue
+            ticket_done = True
+            arguments = {}
+            for key in _TICKET_TEXT_FIELDS:
+                val = str(act.get(key) or "").strip()
+                arguments[key] = redact_phone_numbers(val) if role == "user" else val
+            ticket_source = "user_assistant" if role == "user" else "admin_assistant"
+        else:
+            tool_name = str(act.get("name") or "").strip()
+            raw_args = act.get("arguments")
+            if tool_name not in BUSINESS_ASSISTANT_TOOL_NAMES:
+                _telemetry("error", "INVALID_TOOL", f"Unknown business tool: {tool_name[:60]}")
+                results.append({"tool": tool_name[:60], "output": {"status": "rejected", "reason": "Unknown business tool."}})
+                continue
+            if raw_args is None:
+                raw_args = {}
+            if not isinstance(raw_args, dict):
+                _telemetry("error", "INVALID_ARGUMENTS", "arguments must be an object")
+                results.append({"tool": tool_name, "output": {"status": "rejected", "reason": "arguments must be an object."}})
+                continue
+            arguments = dict(raw_args)
+            ticket_source = "admin_assistant"
+
+        try:
+            with db_session() as db:
+                output = execute_business_assistant_tool(
+                    db,
+                    tool_name,
+                    arguments,
+                    current_user_message=current_user_message,
+                    pre_approved=False,
+                    turbo_mode=False,
+                    source=ticket_source,
+                )
+            ok = not (isinstance(output, dict) and output.get("status") == "rejected")
+            _telemetry("ok" if ok else "error", None if ok else "REJECTED", None if ok else str(output.get("reason") or "")[:200])
+            results.append({"tool": tool_name, "output": output})
+        except Exception as exc:
+            logger.exception("%s failed for tool=%s", act_type, tool_name)
+            _telemetry("error", type(exc).__name__, redact_phone_numbers(str(exc))[:200])
+            results.append({"tool": tool_name, "output": {"status": "error", "reason": f"{type(exc).__name__}: tool execution failed."}})
+
+    return remaining, results, limit_hit
+
+
 def _extract_delegate_query(actions: Any, fallback_query: str) -> Optional[str]:
     if not isinstance(actions, list):
         return None
@@ -1303,25 +1455,69 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
         sent = ""
         try:
             client = AsyncOpenAI(api_key=api_key, timeout=90.0)
-            stream = await client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                stream=True,
-            )
-            async for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                    raw += chunk.choices[0].delta.content
-                    say = extract_say(raw)
-                    if role == "user":
-                        say = _sanitize_for_user(say)
-                    if source_val == "voice":
-                        say = sanitize_voice_text(say)
-                    if len(say) > len(sent) and say.startswith(sent):
-                        delta_text = say[len(sent) :]
-                        yield f"data: {json.dumps({'type': 'delta', 'text': delta_text})}\n\n"
-                        sent = say
+            tool_hops = 0
+            carried_actions: List[Dict[str, Any]] = []
+            hop_limit_hit = False
+            while True:
+                raw = ""
+                stream = await client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    stream=True,
+                )
+                async for chunk in stream:
+                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                        raw += chunk.choices[0].delta.content
+                        say = extract_say(raw)
+                        if role == "user":
+                            say = _sanitize_for_user(say)
+                        if source_val == "voice":
+                            say = sanitize_voice_text(say)
+                        can_stream = not sent or say.startswith(sent)
+                        if can_stream and len(say) > len(sent):
+                            delta_text = say[len(sent) :]
+                            yield f"data: {json.dumps({'type': 'delta', 'text': delta_text})}\n\n"
+                            sent = say
 
-            result = parse_agent_json(raw)
+                result = parse_agent_json(raw)
+                can_run_tools = tool_hops < MAX_BUSINESS_TOOL_HOPS
+                hop_remaining, tool_results, limit_hit = await asyncio.to_thread(
+                    _apply_internal_tool_actions,
+                    result.get("actions"),
+                    role=role,
+                    username=username,
+                    session_id=payload.session_id,
+                    current_user_message=raw_user_message,
+                    allow_execute=can_run_tools,
+                )
+                hop_limit_hit = hop_limit_hit or limit_hit
+                result["actions"] = hop_remaining
+                if tool_results:
+                    tool_hops += 1
+                    carried_actions.extend(hop_remaining)
+                    feed = _truncate_tool_output(tool_results)
+                    if role == "user":
+                        feed = _sanitize_for_user(feed)
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "SERVER TOOL RESULTS (hop "
+                                f"{tool_hops} of {MAX_BUSINESS_TOOL_HOPS}): {feed}\n\n"
+                                "Respond with your normal JSON object. Speak ONLY what these results show "
+                                "(ticket id, status, or rejection reason) and never claim success on a rejection or error. "
+                                "Never read raw phone numbers aloud, especially in voice mode. "
+                                f"CURRENT PAGE STATE:\n{page_state_json}"
+                            ),
+                        }
+                    )
+                    continue
+                break
+
+            result["actions"] = [*carried_actions, *result["actions"]]
+            if hop_limit_hit and not str(result.get("say") or "").strip():
+                result["say"] = "I couldn't finish that within my tool limit. Please ask again with a narrower request."
 
             if role == "user":
                 result["say"] = _sanitize_for_user(result["say"])
@@ -1724,6 +1920,12 @@ async def ui_agent_client_state(payload: UiAgentClientStateIn, request: Request)
         val = getattr(payload, field, None)
         if val is not None:
             snap[field] = val
+    raw_count = snap.get("visible_element_count")
+    if not isinstance(raw_count, int) or isinstance(raw_count, bool) or raw_count < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="visible_element_count (non-negative integer DOM scan count) is required.",
+        )
 
     def _save() -> None:
         with db_session() as db:

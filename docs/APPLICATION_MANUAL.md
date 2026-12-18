@@ -61,6 +61,9 @@ The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice as
 - **Chat Tab (`/assistant`)**:
   - Ask Rachel live operational questions (next booking, late clients, ETAs, Today's Tally, Working Hours, Pending Questions) or issue actions (message a client, reschedule, cancel, or schedule/cancel a delayed task such as *"Cancel Davo in 25 minutes if he hasn't arrived"*).
   - Every voice exchange and demo turn from **any** page is persisted chronologically here with subtle **`Voice`** and **`Walkthrough`** badges.
+- **Reporting Bugs & Glitches**: Tell Rachel when something looks broken or you want a feature. She files a support ticket for you with phone numbers scrubbed out, and it goes to Admin for approval. Nothing is ever deployed automatically. Rachel reads back the real result (ticket reference or why it was rejected).
+- **Admin: Business Assistant through Rachel**: Admin can ask Rachel to inspect system status and failures, review conversations, search messages, manage business rules and curator questions, and file tickets. Sending an SMS, confirming a rule, or resolving a curator question only happens after you explicitly confirm. Rachel never reads raw phone numbers aloud.
+- **Navigate, Check, Then Explain**: When Rachel opens a new screen or runs a demo action she first waits for the screen to load, then describes only what is actually visible.
 - **Questions Tab (`/assistant?tab=questions`)**:
   - Escalated unknown client questions fire a gentle 2-beep normal-volume alert.
   - Type an answer and click **Save & Reply**: the system saves durable knowledge to `learned_information.jsonl` first (even if the SMS conversation already moved on, recorded as `saved_only`) and replies to the client in Tori's voice when still relevant.
