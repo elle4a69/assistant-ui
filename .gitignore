@@ -31,7 +31,6 @@ backend/data/vapid_public.txt
 !backend/data/approved_intent_examples.jsonl
 !backend/data/approved_knowledge_cards.jsonl
 !backend/data/assistant_app_knowledge.json
-!backend/data/rachel_demo_playbook.json
 
 # Training and generated datasets
 training_rag_package/

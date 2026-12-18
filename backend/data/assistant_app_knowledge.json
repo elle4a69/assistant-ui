@@ -1,5 +1,5 @@
 {
-  "version": "2026-04-20",
+  "version": "2026-12-18",
   "agent_name": "Rachel",
   "default_wake_phrase": "Rachel",
   "default_wake_enabled": true,
@@ -40,7 +40,7 @@
           "name": "Availability",
           "controls": [
             "Top-level Availability screen to toggle open/closed days, weekly working hours, breaks, and days off",
-            "Drives Quiet Hours automatically (alerts sound from 30 minutes prior to shift start until shift end)"
+            "Drives Quiet Hours automatically (notifyOnlyDuringScheduledHours keeps alerts active strictly inside [shift_start - 30 min, shift_end] in Australia/Hobart)"
           ]
         },
         {
@@ -56,10 +56,9 @@
           "route": "/arrivals",
           "name": "Arrivals",
           "controls": [
-            "Active client check-in cards with arrival status, waiting/deferred indicator, and arrival timestamp",
-            "Two-way SMS-mirrored Arrival Chat with customizable quick replies",
-            "Provider-initiated anonymized WebRTC Voice Call button (Start Call / Hang Up)",
-            "Overlapping arrival status badge (Waiting - In Room Deferred) when already with another client"
+            "Active client check-in cards with arrival status, Waiting — In Room Deferred indicator, and arrival timestamp",
+            "Two-way SMS-mirrored Arrival Chat with customizable quick replies (Slot 0 '5min' arms 6-min follow-up alarm; Slot 3 'I'm ready' / room details arms 5-min end-of-booking warning)",
+            "Provider-initiated anonymized WebRTC Voice Call button (Start Call / Hang Up)"
           ]
         },
         {
@@ -67,10 +66,10 @@
           "name": "Appointment Assistant",
           "tabs": ["Chat", "Questions"],
           "controls": [
-            "Docked Rachel Voice & Walkthrough Bar: Start Live Voice / Stop Voice (gpt-live-1), Demo Controls button (Programmable Demo Sandbox), live status badge (Listening / Thinking / Speaking), Stop Walkthrough button, Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
-            "Quick Action & Walkthrough Chips: What's my next booking?, Today's tally, Tour my app, Show me how to check arrivals",
+            "Direct tab routes: /assistant (Chat tab) and /assistant?tab=questions (Questions tab)",
+            "Docked Rachel Voice Bar: Start Live Voice / Stop Voice (gpt-live-1), Demo Controls button (6-action Programmable Demo Sandbox), live status badge (Listening / Thinking / Speaking), Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
             "Chat tab: unified persistent thread logging text, Voice (Voice badge), and Walkthrough (Walkthrough badge) exchanges plus actionable case cards",
-            "Questions tab: pending forwarded client questions (Information Requests) with Save & Reply input that saves to learned knowledge automatically (demo questions stay safely local with zero SMS and zero saved memory)",
+            "Questions tab (/assistant?tab=questions): pending forwarded client questions (Information Requests) with Save & Reply input that persists durable knowledge to learned_information.jsonl first (demo:* questions stay 100% local with zero SMS and zero saved memory)",
             "Acknowledge Alerts and Refresh buttons"
           ]
         }
@@ -78,7 +77,7 @@
       "floating_voice_orb": {
         "visible_on": ["/bookings", "/availability", "/tally", "/arrivals"],
         "hidden_on": ["/assistant"],
-        "behavior": "Operates Rachel (the full gpt-live-1 voice assistant and GhostCursor walkthrough guide, wake word 'Rachel' / 'Hey Rachel' ON by default) from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
+        "behavior": "Operates Rachel (the full gpt-live-1 voice assistant and live UI guide, wake word 'Rachel' / 'Hey Rachel' ON by default) from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
       }
     },
     "client": {
@@ -97,10 +96,10 @@
           "redirects_to": "/arrival#invite={code}",
           "name": "Self-Service Arrival Check-In Portal",
           "controls": [
-            "Top Booking Summary Card (Service Booked, Australia/Hobart Date & Time, Price) visible even before check-in opens",
-            "I've arrived check-in button (unlocked inside check-in window: default 30 min prior to 30 min after start; shows Too Early or Window Closed modal outside window)",
-            "Reschedule button under Check-in with slot picker and confirmation modal (sends immediate SMS confirmation for client-initiated changes)",
-            "Cancel button under Check-in with confirmation modal (sends immediate SMS confirmation for client-initiated changes)",
+            "Top Booking Summary Card (Service Booked, Australia/Hobart Date & Time, Price) visible even days before check-in opens",
+            "I've arrived check-in button (default window: 30 min prior to 30 min after booking start; before window opens shows 'Check-In Not Open Yet' modal and auto-unlocks on the second now >= windowOpensAt; after window closes shows 'Window Closed')",
+            "Reschedule button under Check-in with slot picker and confirmation modal (sends immediate SMS confirmation for client-initiated changes only)",
+            "Cancel button under Check-in with confirmation modal (sends immediate SMS confirmation for client-initiated changes only)",
             "Two-way SMS-mirrored Arrival Chat and anonymized WebRTC Voice Call bar (/call#invite={token})"
           ]
         }
@@ -149,7 +148,7 @@
         {
           "route": "/chat",
           "name": "Messages Inbox",
-          "controls": ["Full SMS thread list, manual reply composer (triggers 30-min Admin takeover pause), Bulk SMS campaigns & DNC opt-out management"]
+          "controls": ["Full SMS thread list, manual reply composer (triggers 30-min Admin takeover pause for background automation), Bulk SMS campaigns & DNC opt-out management"]
         },
         {
           "route": "/sim",
@@ -181,7 +180,7 @@
           "name": "Portal Settings",
           "controls": [
             "User App & Notifications: userEnabled, userAssistantAiEnabled kill switch, muteAudioDuringActiveBooking, Quiet Hours, Arrival Window defaults",
-            "1-Click Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm) and Send Rachel's Guided Voice Tour to Tori's Phone remote trigger",
+            "1-Click Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm)",
             "Full 6-Scenario Assistant Simulation runner (in-memory DB, zero real SMS/Calendar writes)",
             "Dual-Active SMS Transport (Android SMS Gateway / MobileMessage), Prompts, Services/Add-ons, and WebRTC TURN/Force-Relay settings"
           ]
@@ -192,59 +191,79 @@
   "operational_rules": {
     "user_and_client": [
       {
-        "topic": "Arrivals & Overlapping Check-Ins",
+        "topic": "Early Client Arrival & Check-In Window",
         "rules": [
-          "A booking only counts as Arrived after at least 1 client message/check-in activation; the legacy 'done' status is removed.",
-          "When Tori is already with an active client, an overlapping arriving client is marked 'Waiting (In Room Deferred)' and automatically receives a polite wait SMS."
+          "Minimum booking advance notice defaults to 30 minutes.",
+          "The client check-in window defaults to 30 minutes before through 30 minutes after booking start.",
+          "Before the window opens, the client sees a 'Check-In Not Open Yet' modal and the 'I've arrived' button auto-unlocks on the exact second the window opens (now >= windowOpensAt). After the window closes, clients see 'Window Closed'.",
+          "Client-initiated Reschedule and Cancel buttons live under Check-In with confirmation modals and send immediate SMS confirmations for client-initiated changes only."
         ]
       },
       {
-        "topic": "Daily Tally",
+        "topic": "In-Room Overlap & Deferred Waiting (Waiting — In Room Deferred)",
         "rules": [
-          "Displays arrived bookings for the selected Australia/Hobart date with columns: Client / Service | Arrived | Net | Extras | Gross | 40% Net and a fixed bottom totals footer.",
-          "Natural add-on extras are deducted from Gross to compute Net, and 40% Net is calculated from Net."
+          "While Tori is in the room with an active client, the active finish time is calculated as room_end = room_details_sent_at + booking_duration.",
+          "If the next client checks in early while Tori is still with another client, their arrival card is marked 'Waiting — In Room Deferred', sets deferred_loud_alert_at = room_end, and fires a gentle 1-burst 'Next Client Arrived (Waiting)' notification instead of a full loud siren.",
+          "60 to 90 seconds after that deferred check-in, the system automatically sends a polite wait SMS using a natural 5-minute rounded wait estimate (<= 5 min -> 'a few minutes', 6-7 min -> 'about 5 minutes', 8-12 min -> 'about 10 minutes', 13-17 min -> 'about 15 minutes', 18-22 min -> 'about 20 minutes' — NEVER odd exact numbers like 11 or 14), a casual excuse (NEVER mentioning another client), and asking the client to hang tight in their car (in the car park or out on the street — NEVER 'outside the door'): short waits (<= 12 min) use the hopping-out-of-the-shower excuse, and longer waits (> 12 min) use the running-behind / ducked-out-to-grab-a-bottle-of-wine excuse.",
+          "If the waiting client messages again later (for example 10 minutes later while Tori is still in the room), the system sends a debounced 30 to 45 second contextual AI follow-up reply in Tori's first-person voice using the updated 5-minute rounded wait estimate (up to 220 characters), sticking to the exact casual excuse already used in the chat so Tori can reinforce it when they walk in, referring to them as waiting in their car (never outside the door), and never revealing room details or hinting at another client.",
+          "Any manual reply from Tori immediately cancels pending automatic wait messages and automatic AI follow-up replies.",
+          "As soon as now >= room_end, the waiting arrival automatically promotes to the full loud customer_arrival alarm."
         ]
       },
       {
-        "topic": "Notifications & Quiet Hours",
+        "topic": "Arrival Validation, 2-Minute & 6-Minute Follow-Up Alarms",
         "rules": [
-          "Alert types: New Booking chime, Client Arrival siren, 5-minute End of Booking warning, Client Messages, Assistant Alerts, and Manual Admin Siren.",
-          "Audio alerts are ON from 30 minutes prior to shift start until shift end (Quiet Hours outside that window).",
-          "muteAudioDuringActiveBooking mutes audio alerts while Tori is in an active booking EXCEPT the 5-minute End of Booking warning and Manual Admin Alarm."
+          "A booking only counts as confirmedArrived after check-in activation plus at least 1 client message; the legacy 'done' status is removed.",
+          "Acknowledging an arrival alert without messaging the client arms a mandatory 2-minute 'You must message the client' follow-up alarm.",
+          "Sending Quick Reply Slot 0 ('5min') arms a mandatory 6-minute follow-up alarm; sending any other reply clears pending follow-up alarms."
         ]
       },
       {
-        "topic": "Unified Two-Sided AI Assistant",
+        "topic": "5-Minute End of Booking Warning, Quiet Hours & In-Booking Mute",
         "rules": [
-          "Texts clients in Tori's natural first-person voice (never robotic templates or third-person receptionist phrasing).",
-          "Bird-in-the-Hand autonomous rescheduling ignores buffer-only touches when a late client gives an ETA.",
-          "Smart Ripple Protocol: if a late reschedule creates >= 15 minutes of physical overlap with the next booking, the assistant asks the next client 'What's your ETA?' first before proposing a minimal pushback.",
-          "1-hour booking reminder ETA awareness with a strict 30-minute ETA follow-up cooldown.",
-          "25-minute silent no-show threshold triggers automatic cancellation.",
-          "30-minute Admin manual takeover pause prevents automated SMS from talking over manual replies.",
-          "Supports delayed scheduled tasks (schedule_task / cancel_scheduled_task), e.g., cancel in 25 minutes if not arrived.",
-          "Questions tab (Information Requests): answering saves knowledge to learned_information.jsonl automatically—even if the SMS conversation already moved on (saved_only).",
+          "Sending Quick Reply Slot 3 ('I'm ready' / room details) arms the 5-minute End of Booking warning at room_details_sent_at + booking_duration - 5 min.",
+          "The 5-minute End of Booking warning rings for up to 30 seconds per burst and re-fires every 90 seconds (up to 10 times / 15 minutes past booking end) until acknowledged.",
+          "Quiet Hours (notifyOnlyDuringScheduledHours): audio alerts are active strictly inside [shift_start - 30 min, shift_end] in Australia/Hobart.",
+          "muteAudioDuringActiveBooking silences normal audio alerts while Tori is in an active booking EXCEPT booking_end_warning (5-minute End of Booking warning) and admin_manual_alarm (Manual Admin Siren), which are always exempt."
+        ]
+      },
+      {
+        "topic": "Daily Tally Formulas",
+        "rules": [
+          "Displays confirmedArrived bookings for the selected Australia/Hobart date with 6 columns: Client / Service | Arrived | Net | Extras | Gross | 40% Net and a fixed bottom totals footer.",
+          "Eligible optional add-ons are automatically deducted from Gross into Extras, Net = max(0, Gross - Extras), and 40% Net = round(Net * 0.4, 2)."
+        ]
+      },
+      {
+        "topic": "Bird-in-the-Hand, Smart Ripple, Reminders, Cooldowns & No-Show Auto-Cancel",
+        "rules": [
+          "All client-facing SMS messages are written in Tori's warm, natural first-person voice (never robotic templates or third-person receptionist phrasing).",
+          "Bird-in-the-Hand autonomous rescheduling locks in a late Client A who is on the way (allow_overlap=True). Overlaps under 15 minutes are absorbed by buffers.",
+          "Smart Ripple Protocol: if moving late Client A creates a single >= 15 minute physical overlap with Client B, the assistant sends a casual first-person ETA check to Client B without mentioning Client A. If Client B is already late enough, Client B is moved automatically; otherwise it requests max(10, overlap - 15) minutes of pushback and escalates to Tori/Admin if declined or if more than 1 booking / ripple depth >= 1 would be affected.",
+          "1-hour booking reminders enforce MIN_BOOKING_REMINDER_LEAD_TIME = 2h so recently booked appointments are not spammed.",
+          "A 30-minute ETA cooldown suppresses duplicate automated overdue check-ins after a 1-hour reminder or workflow follow-up.",
+          "25-minute silent no-show auto-cancel: at 25 minutes overdue with zero client reply, the system silently cancels the calendar event, SQLite booking, and arrival session. If the client did reply, it flags Cancel Booking / Dismiss buttons instead.",
+          "30-minute Admin takeover pause suspends background automation only after a manual Admin reply (explicit staff or Tori assistant commands are never blocked).",
+          "Delayed / scheduled assistant tasks support cancel_booking, send_message, and reschedule_booking scheduled 30 seconds to 7 days ahead (with optional only_if_not_arrived guard), running every 15 seconds even if autonomous workflow is turned off."
+        ]
+      },
+      {
+        "topic": "Pending Questions & Auto-Learning",
+        "rules": [
+          "Escalated unknown client questions live on the Questions tab (/assistant?tab=questions) and fire a gentle 2-beep normal-volume alert.",
+          "Clicking Save & Reply persists durable knowledge to learned_information.jsonl first (even if the SMS conversation already moved on, recorded as saved_only) and replies to the client in Tori's voice when still relevant.",
+          "Demo questions (demo:*) resolve 100% locally with zero real SMS and zero writes to learned_information.jsonl.",
           "Phone numbers are strictly redacted across all User App views, assistant messages, and voice replies."
         ]
       },
       {
-        "topic": "Client-Facing Booking, Check-In & SMS Guardrails",
+        "topic": "Rachel Voice Relay & 6-Action Programmable Demo Sandbox",
         "rules": [
-          "Minimum booking advance notice defaults to 30 minutes.",
-          "Check-in window defaults to 30 minutes prior through 30 minutes after booking start; outside that window clients see Too Early or Window Closed modals.",
-          "Client-initiated Reschedule and Cancel buttons live under Check-in with confirmation modals and send immediate SMS confirmations for client-initiated changes only."
-        ]
-      },
-      {
-        "topic": "Unified Voice & Cross-Page Walkthroughs (Rachel)",
-        "rules": [
-          "The voice assistant is named Rachel and runs live on gpt-live-1 with client delegation.",
-          "Role division: the Tori SMS agents text clients directly and take bookings, while Rachel sits in the middle overseeing everything from any page (checking schedule, moving bookings, answering questions, sending messages).",
-          "Hands-free wake word defaults to 'Rachel' (accepting 'Rachel' or 'Hey Rachel') and is ON by default so Tori can speak from any screen.",
-          "Rachel speaks to Tori as a warm, down-to-earth, empathetic peer who has her back—never corporate, robotic, or talking down—and never reads explicit adult service names aloud (referring to bookings only by client first name, time, duration, price, and status).",
-          "Floating Voice & Walkthrough Orb appears on Bookings, Availability, Daily Tally, and Arrivals, and hides on /assistant where Rachel's controls and the Demo Controls button (Programmable Demo Sandbox) are docked in the top bar.",
-          "Interactive 9-stage Programmable Demo Walkthrough is grounded in backend/data/rachel_demo_playbook.json and delivered 1 stage per turn via get_demo_walkthrough_script.",
-          "Every voice exchange, delegated operational command, and walkthrough turn is persisted chronologically to the /assistant Chat thread."
+          "Role split: the Tori SMS agents text clients directly and take bookings, while Rachel sits in the middle overseeing every screen (checking schedule, moving bookings, answering questions, sending messages, or running live demos).",
+          "Rachel uses gpt-live-1 as a lean voice relay speaking at a calm, relaxed, unhurried pace, delegating all reasoning and tools to gpt-6-luna. Wake word defaults to 'Rachel' / 'Hey Rachel' (ON by default).",
+          "Rachel speaks to Tori as a warm, down-to-earth, empathetic peer who has her back and never reads explicit adult service names aloud (referring to bookings only by client first name, time, duration, price, and status).",
+          "Programmable Demo Sandbox provides 6 local zero-SMS demo_sandbox_action tools: simulate_booking, simulate_arrival, simulate_overlap_arrival, simulate_question, simulate_end_of_booking, and reset_demo (with a 1.8s demo siren cap). Stopping voice automatically runs reset_demo if demo rows are active.",
+          "Rachel maintains private per-user long-term memory (rachel_memories) and supports an 8-step Diagnostics runbook. Every voice and walkthrough exchange is persisted chronologically to the /assistant Chat thread."
         ]
       },
       {
@@ -285,99 +304,23 @@
   "walkthrough_playbooks": {
     "user": [
       {
-        "id": "full_tori_onboarding_tour",
-        "title": "Rachel's Full Guided Voice Tour for Tori",
-        "playbook_source": "backend/data/rachel_demo_playbook.json",
+        "id": "freeform_app_demo",
+        "title": "Freeform App Overview & Live Sandbox Demos",
         "steps": [
-          "Use get_demo_walkthrough_script to run the 9-stage Programmable Demo Walkthrough (rachel_demo_playbook.json), delivering 1 stage per conversational turn with continue: false and warm peer tone for Tori.",
-          "Stage 1 (intro_and_roles -> /bookings): Introduce Rachel, 'Hey Rachel' wake word, Rachel's middle-layer role vs Tori SMS agents, and 100% local sandbox guarantee.",
-          "Stage 2 (availability_hours -> /availability): Open/closed days, working hours, breaks, days off, and Quiet Hours (30-minute pre-shift window until shift end).",
-          "Stage 3 (new_booking -> /bookings | simulate_booking): Trigger [DEMO] Sam — 1 hr live, show Bookings Hub (Bookings | Arrivals | Tally), Hobart date picker, and new booking chime.",
-          "Stage 4 (client_arrival_and_mutes -> /arrivals | simulate_arrival): Trigger Sam arriving, explain Arrival Validation, room details, and In-Booking Mute.",
-          "Stage 5 (overlap_bird_in_the_hand -> /arrivals | simulate_overlap_arrival): Trigger Liam arriving while Sam is in-room (Waiting - In Room Deferred), explain Bird in the Hand, Smart Ripple (>= 15 min overlap ETA check), 25-minute silent no-show auto-cancel, and 30-minute ETA cooldown.",
-          "Stage 6 (pending_questions -> /assistant Questions tab | simulate_question): Trigger demo parking question, gentle 2-beep alert, and Save & Reply learning (safely local in demo mode).",
-          "Stage 7 (end_of_booking -> /arrivals | simulate_end_of_booking): Trigger 5-minute End of Booking warning cutting through In-Booking Mute.",
-          "Stage 8 (daily_tally -> /tally): Show Sam's booking reflected in Daily Tally (Client / Service, Arrived, Net, Extras, Gross, 40% Net) and date picker.",
-          "Stage 9 (reset_and_wrapup -> /bookings | reset_demo): Wipe all [DEMO] data cleanly and remind Tori of Demo Controls and 'Hey Rachel'."
-        ]
-      },
-      {
-        "id": "check_arrivals",
-        "title": "Check Arrivals & Quick Replies",
-        "steps": [
-          "Navigate to /arrivals.",
-          "Point out active client check-in cards, arrival status badges (including Waiting - In Room Deferred for overlaps), and arrival timestamps.",
-          "Highlight the two-way Arrival Chat box, quick reply buttons, and the anonymized Voice Call control without clicking Hang Up or sending a live SMS."
-        ]
-      },
-      {
-        "id": "view_daily_tally",
-        "title": "View Daily Tally & 40% Net",
-        "steps": [
-          "Navigate to /tally.",
-          "Highlight the Australia/Hobart date selector at the top.",
-          "Explain the columns (Client / Service, Arrived, Net, Extras, Gross, 40% Net) and the fixed bottom totals footer."
-        ]
-      },
-      {
-        "id": "edit_working_hours",
-        "title": "Edit Working Hours in Availability",
-        "steps": [
-          "Navigate to /availability.",
-          "Highlight the weekly shift toggles, open/close time controls, breaks, and days off, noting that audio alerts activate 30 minutes before shift start until shift end."
-        ]
-      },
-      {
-        "id": "answer_questions",
-        "title": "Answer Pending Client Questions",
-        "steps": [
-          "Navigate to /assistant.",
-          "Click the Questions tab.",
-          "Explain how typing an answer and clicking Save & Reply both replies to the client (if still relevant) and saves the fact to learned knowledge automatically."
-        ]
-      },
-      {
-        "id": "app_tour",
-        "title": "Quick Tour of Tori's User App",
-        "steps": [
-          "Visit /bookings (Bookings Hub: Bookings | Arrivals | Tally), /availability (working hours & Quiet Hours), /tally (Daily Tally 40% net), /arrivals (live check-ins & chat), and /assistant (docked Live Voice, Demo Controls, Chat & Questions).",
-          "Remind Tori that the floating Voice Orb is available on every non-Assistant screen and logs everything to /assistant."
+          "Explain any feature or give a full overview naturally in Rachel's own warm, conversational words grounded in the Operational Rules above — never read from a rigid script.",
+          "Navigate freely to the most relevant screen (/bookings, /availability, /tally, /arrivals, /assistant, or directly to /assistant?tab=questions) whenever showing it helps Tori follow along.",
+          "Use the 6 local zero-SMS demo_sandbox_action tools (simulate_booking, simulate_arrival, simulate_overlap_arrival, simulate_question, simulate_end_of_booking, reset_demo) whenever Tori asks for a live demo or seeing a feature in action helps.",
+          "Run reset_demo first if leftover [DEMO] items might exist, and always run reset_demo when finishing or stopping a demo so Tori's screen stays clean."
         ]
       }
     ],
     "admin": [
       {
-        "id": "test_phone_notifications",
-        "title": "Run 1-Click Guided Phone Notification Test",
+        "id": "admin_freeform_walkthrough",
+        "title": "Admin Portal Inspection & Testing",
         "steps": [
-          "Navigate to /settings.",
-          "Scroll to the Guided Phone Notification Test panel.",
-          "Explain the Pop-up Only vs Pop-up & Audio Alarm modes so the admin can trigger the desired test on Tori's Android device."
-        ]
-      },
-      {
-        "id": "run_assistant_simulation",
-        "title": "Run the 6-Scenario Assistant Simulation",
-        "steps": [
-          "Navigate to /settings.",
-          "Locate the Full Assistant Simulation section.",
-          "Explain that it tests all 6 autonomous workflow scenarios against an isolated in-memory database with zero real SMS or Google Calendar mutations."
-        ]
-      },
-      {
-        "id": "manual_admin_siren",
-        "title": "Use the Manual Admin Siren",
-        "steps": [
-          "Highlight the User Alarm On button in the Admin header.",
-          "Explain that Admin can enter a custom message (up to 240 characters) to trigger the air-raid/squeal siren on Tori's phone even during an active booking."
-        ]
-      },
-      {
-        "id": "check_diagnostics_log",
-        "title": "Check the Online & Crash Diagnostics Log",
-        "steps": [
-          "Highlight the green/red User Online status indicator in the Admin header.",
-          "Explain that clicking it opens the 250-entry diagnostics history showing logins, online/offline transitions, Android crashes, exit reasons, and WebView JS errors."
+          "Navigate to /settings for Guided Phone Notification Test (Pop-up Only vs Pop-up & Audio Alarm) and the 6-Scenario Assistant Simulation (isolated in-memory DB).",
+          "Navigate to /bookings, /arrivals, /tally, /assistant, or /assistant?tab=questions to inspect live operational views, and highlight Admin header controls (User Online/Offline 250-entry Diagnostics Log and User Alarm On Manual Admin Siren) without triggering destructive actions."
         ]
       }
     ]

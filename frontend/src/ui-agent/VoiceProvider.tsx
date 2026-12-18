@@ -250,12 +250,6 @@ export function VoiceProvider({
   const conn = useRef<OpenAILiveConnection | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  const pendingNextStageRef = useRef<string | null>(null);
-  const autoAdvanceTimerRef = useRef<number | null>(null);
-  const awaitingSpeechForStageRef = useRef(false);
-  const stageSpokeRef = useRef(false);
-  const autoAdvanceNonceRef = useRef(0);
   const demoWalkthroughActiveRef = useRef<boolean>(false);
 
   const resetDemoSandboxIfActive = useCallback(() => {
@@ -269,33 +263,13 @@ export function VoiceProvider({
       body: JSON.stringify({ action: 'reset_demo' }),
       keepalive: true,
     }).catch(() => {
-      // best-effort cleanup when voice shuts down mid-walkthrough
+      // best-effort cleanup when voice shuts down mid-demo
     });
   }, [apiBase]);
 
-  const cancelAutoAdvance = useCallback(() => {
-    if (autoAdvanceTimerRef.current !== null) {
-      window.clearTimeout(autoAdvanceTimerRef.current);
-      autoAdvanceTimerRef.current = null;
-    }
-    pendingNextStageRef.current = null;
-    awaitingSpeechForStageRef.current = false;
-    stageSpokeRef.current = false;
-    autoAdvanceNonceRef.current += 1;
-  }, []);
-
-  const handleStageMeta = useCallback((meta: { nextDemoStage?: string | null }) => {
-    const nextStage = meta.nextDemoStage;
-    if (typeof nextStage === 'string' && nextStage.trim()) {
-      demoWalkthroughActiveRef.current = true;
-      pendingNextStageRef.current = nextStage.trim();
-      awaitingSpeechForStageRef.current = true;
-      stageSpokeRef.current = false;
-    } else if (nextStage === null) {
-      demoWalkthroughActiveRef.current = false;
-      pendingNextStageRef.current = null;
-      awaitingSpeechForStageRef.current = false;
-      stageSpokeRef.current = false;
+  const handleDemoMeta = useCallback((meta: { demoSandboxActive?: boolean }) => {
+    if (typeof meta.demoSandboxActive === 'boolean') {
+      demoWalkthroughActiveRef.current = meta.demoSandboxActive;
     }
   }, []);
 
@@ -522,7 +496,6 @@ export function VoiceProvider({
 
   const onDelegate = useCallback(
     async (text: string, reply: (content: string) => void) => {
-      cancelAutoAdvance();
       if (!text) {
         reply("I didn't catch a request. Could you repeat that?");
         return;
@@ -530,11 +503,11 @@ export function VoiceProvider({
       setCaption('');
       const said = await sendRef.current(text, {
         source: 'voice',
-        onMeta: handleStageMeta,
+        onMeta: handleDemoMeta,
       });
       reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
     },
-    [cancelAutoAdvance, handleStageMeta],
+    [handleDemoMeta],
   );
 
   const start = useCallback(
@@ -564,58 +537,15 @@ export function VoiceProvider({
           onCaption: (c) => {
             touch();
             setCaption(c);
-            if (c.trim()) {
-              cancelAutoAdvance();
-            }
           },
           onStatus: (st) => {
             touch();
             setState(st);
-            if (st === 'speaking' && awaitingSpeechForStageRef.current) {
-              stageSpokeRef.current = true;
-            } else if (
-              st === 'listening' &&
-              stageSpokeRef.current &&
-              pendingNextStageRef.current
-            ) {
-              awaitingSpeechForStageRef.current = false;
-              stageSpokeRef.current = false;
-              if (autoAdvanceTimerRef.current !== null) {
-                window.clearTimeout(autoAdvanceTimerRef.current);
-                autoAdvanceTimerRef.current = null;
-              }
-              const nonce = autoAdvanceNonceRef.current;
-              autoAdvanceTimerRef.current = window.setTimeout(() => {
-                autoAdvanceTimerRef.current = null;
-                if (!conn.current || nonce !== autoAdvanceNonceRef.current) return;
-                const nextStage = pendingNextStageRef.current;
-                if (!nextStage) return;
-                pendingNextStageRef.current = null;
-                void (async () => {
-                  const said = await sendRef.current(
-                    `Continue the demo walkthrough to stage ${nextStage}.`,
-                    {
-                      source: 'voice',
-                      onMeta: (meta) => {
-                        if (nonce === autoAdvanceNonceRef.current) {
-                          handleStageMeta(meta);
-                        }
-                      },
-                    },
-                  );
-                  if (!conn.current || nonce !== autoAdvanceNonceRef.current) return;
-                  if (said && said.trim()) {
-                    conn.current.speak(said);
-                  }
-                })();
-              }, 2500);
-            }
           },
           onIceState: (ice) => {
             setWebrtcIceState(ice);
           },
           onEnd: () => {
-            cancelAutoAdvance();
             resetDemoSandboxIfActive();
             conn.current = null;
             setWebrtcIceState('closed');
@@ -637,8 +567,6 @@ export function VoiceProvider({
       touch,
       ensureLiveAudioElement,
       unlockAudioElement,
-      cancelAutoAdvance,
-      handleStageMeta,
       resetDemoSandboxIfActive,
     ],
   );
@@ -648,11 +576,10 @@ export function VoiceProvider({
   const startGuidedTour = useCallback(async () => {}, []);
 
   const stop = useCallback(() => {
-    cancelAutoAdvance();
     resetDemoSandboxIfActive();
     recordRachelDiagEvent('voice_stop');
     conn.current?.stop();
-  }, [cancelAutoAdvance, resetDemoSandboxIfActive]);
+  }, [resetDemoSandboxIfActive]);
 
   const toggle = useCallback(() => {
     if (conn.current) {
@@ -716,7 +643,6 @@ export function VoiceProvider({
 
   useEffect(() => {
     return () => {
-      cancelAutoAdvance();
       wakeLockRef.current?.release();
       wakeLockRef.current = null;
       if (liveAudioRef.current) {
@@ -730,7 +656,7 @@ export function VoiceProvider({
         liveAudioRef.current = null;
       }
     };
-  }, [cancelAutoAdvance]);
+  }, []);
 
   useEffect(() => {
     if (state === 'off' || state === 'connecting' || tourActive || !sleepAfter) {

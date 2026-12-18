@@ -431,6 +431,8 @@ def test_rachel_chat_stream_intercepts_demo_sandbox_action(sandbox_env, monkeypa
         {"type": "navigate", "path": "/arrivals"},
         {"type": "wait", "ms": 2000},
     ]
+    assert result_payload.get("demo_sandbox_active") is True
+    assert "next_demo_stage" not in result_payload
 
     # Verify demo arrival actually ran in DB and tool run was recorded
     db = TestingSession()
@@ -593,3 +595,65 @@ def test_demo_snapshot_worker_and_reset_prevent_stuck_demo_notifications(sandbox
         assert remaining_demo_alerts == 0
     finally:
         db.close()
+
+
+def test_rachel_chat_stream_reset_demo_sets_demo_sandbox_active_false(sandbox_env, monkeypatch):
+    _admin, user_client, _anon, _Session, _tmp = sandbox_env
+
+    monkeypatch.setattr(ui_agent_routes, "_get_openai_api_key", lambda: "sk-test-demo-reset")
+
+    fake_json = json.dumps({
+        "say": "All cleaned up, Tori! Everything is back to normal.",
+        "actions": [
+            {"type": "demo_sandbox_action", "action": "reset_demo"},
+            {"type": "navigate", "path": "/bookings"},
+        ],
+        "continue": False,
+    })
+
+    class _FakeStream:
+        def __init__(self, text: str):
+            self._chunks = [
+                SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+            ]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._chunks:
+                raise StopAsyncIteration
+            return self._chunks.pop(0)
+
+    class _FakeCompletions:
+        async def create(self, *args, **kwargs):
+            return _FakeStream(fake_json)
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, *args, **kwargs):
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", _FakeAsyncOpenAI)
+
+    resp = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "demo-reset-session",
+            "message": "Reset the demo",
+            "source": "voice",
+            "page_state": {"path": "/assistant"},
+        },
+    )
+    assert resp.status_code == 200
+
+    result_payload = None
+    for line in resp.text.splitlines():
+        if line.startswith("data: "):
+            frame = json.loads(line[len("data: "):])
+            if frame.get("type") == "result":
+                result_payload = frame
+
+    assert result_payload is not None
+    assert result_payload["actions"] == [{"type": "navigate", "path": "/bookings"}]
+    assert result_payload.get("demo_sandbox_active") is False
+    assert "next_demo_stage" not in result_payload

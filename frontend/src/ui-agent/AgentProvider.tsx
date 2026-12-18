@@ -55,7 +55,7 @@ export interface AgentLogItem {
 export interface AgentSendOptions {
   source?: AgentSendSource | 'text';
   onStepSay?: (say: string) => void;
-  onMeta?: (meta: { nextDemoStage?: string | null }) => void;
+  onMeta?: (meta: { demoSandboxActive?: boolean }) => void;
 }
 
 export interface TourStepOptions {
@@ -244,8 +244,8 @@ export function AgentProvider({
           const data = await streamChat(`${apiBase}/chat/stream`, body, (chunk) =>
             upsert((cur) => cur + chunk),
           );
-          if (data.next_demo_stage !== undefined) {
-            onMeta?.({ nextDemoStage: data.next_demo_stage });
+          if (typeof data.demo_sandbox_active === 'boolean') {
+            onMeta?.({ demoSandboxActive: data.demo_sandbox_active });
           }
           if (data.thread_updated) {
             window.dispatchEvent(new CustomEvent('assistant-thread-updated'));

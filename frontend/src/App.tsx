@@ -963,7 +963,8 @@ function PortalApp({
         return;
       }
       if (basePath === '/assistant') {
-        navigateTo('assistant', '/assistant');
+        navigateTo('assistant', cleanPath);
+        window.dispatchEvent(new PopStateEvent('popstate'));
         return;
       }
       navigateTo('bookings', '/bookings');
@@ -986,7 +987,8 @@ function PortalApp({
       return;
     }
     if (basePath === '/assistant') {
-      navigateTo('assistant', '/assistant');
+      navigateTo('assistant', cleanPath);
+      window.dispatchEvent(new PopStateEvent('popstate'));
       return;
     }
     if (basePath === '/settings') {

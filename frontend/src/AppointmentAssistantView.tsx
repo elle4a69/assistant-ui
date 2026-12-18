@@ -99,7 +99,25 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     [isUser],
   );
 
-  const [activeTab, setActiveTab] = useState<'chat' | 'questions'>('chat');
+  const readTabFromUrl = useCallback((): 'chat' | 'questions' => {
+    if (typeof window === 'undefined') return 'chat';
+    const tab = (new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
+    return tab === 'questions' ? 'questions' : 'chat';
+  }, []);
+
+  const [activeTab, setActiveTab] = useState<'chat' | 'questions'>(() => readTabFromUrl());
+
+  useEffect(() => {
+    const syncTabFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const tab = (params.get('tab') || '').trim().toLowerCase();
+      if (tab === 'questions' || tab === 'chat') {
+        setActiveTab(tab);
+      }
+    };
+    window.addEventListener('popstate', syncTabFromUrl);
+    return () => window.removeEventListener('popstate', syncTabFromUrl);
+  }, []);
   const [messages, setMessages] = useState<AppointmentAssistantMessage[]>([]);
   const [activeAlerts, setActiveAlerts] = useState<AppointmentAssistantAlert[]>([]);
   const [settings, setSettings] = useState<AppointmentWorkflowSettings | null>(null);

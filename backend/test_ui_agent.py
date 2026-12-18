@@ -750,47 +750,67 @@ def test_sanitize_voice_text_and_page_state_strips_explicit_services(monkeypatch
     assert "Porn Star" not in el["options"][0]["label"]
 
 
-def test_rachel_persona_and_full_tori_onboarding_tour():
+def test_rachel_persona_freeform_knowledge_and_relaxed_voice_pacing():
+    from backend.services.diagnostic_service import REGISTERED_UI_AGENT_TOOLS
+
     knowledge = ui_agent_routes.load_assistant_app_knowledge()
+    assert knowledge.get("version") == "2026-12-18"
     assert knowledge.get("agent_name") == "Rachel"
     assert knowledge.get("default_wake_phrase") == "Rachel"
     assert knowledge.get("default_wake_enabled") is True
 
+    # Retired rehearsed playbook & script tool must be completely absent
+    raw_knowledge_text = json.dumps(knowledge)
+    assert "rachel_demo_playbook" not in raw_knowledge_text
+    assert "get_demo_walkthrough_script" not in raw_knowledge_text
+    assert "get_demo_walkthrough_script" not in REGISTERED_UI_AGENT_TOOLS
+
     user_playbooks = knowledge["walkthrough_playbooks"]["user"]
-    tour = next((pb for pb in user_playbooks if pb.get("id") == "full_tori_onboarding_tour"), None)
-    assert tour is not None
-    joined_steps = " ".join(tour.get("steps", []))
+    freeform = next((pb for pb in user_playbooks if pb.get("id") == "freeform_app_demo"), None)
+    assert freeform is not None
+    joined_steps = " ".join(freeform.get("steps", []))
     for expected in (
-        "Rachel",
-        "Tori",
-        "Hey Rachel",
         "/bookings",
         "/availability",
         "/tally",
         "/arrivals",
-        "/assistant",
-        "Quiet Hours",
-        "Arrival Validation",
-        "Waiting - In Room Deferred",
-        "Bird in the Hand",
-        "25-minute",
-        "30-minute",
-        "Questions tab",
+        "/assistant?tab=questions",
+        "demo_sandbox_action",
+        "reset_demo",
     ):
-        assert expected in joined_steps, f"Missing '{expected}' in full_tori_onboarding_tour"
+        assert expected in joined_steps, f"Missing '{expected}' in freeform_app_demo"
+
+    # Code-verified operational rules must be present in user-rendered knowledge
+    user_knowledge_block = ui_agent_routes.render_app_knowledge_for_role("user", knowledge)
+    for expected in (
+        "Check-In Not Open Yet",
+        "room_end = room_details_sent_at + booking_duration",
+        "60 to 90 seconds",
+        "5-minute rounded wait estimate",
+        "in their car",
+        "30 to 45 second",
+        "updated 5-minute rounded wait estimate",
+        "room_details_sent_at + booking_duration - 5 min",
+        "2-minute",
+        "6-minute",
+        "/assistant?tab=questions",
+        "Net = max(0, Gross - Extras)",
+        "40% Net = round(Net * 0.4, 2)",
+    ):
+        assert expected in user_knowledge_block, f"Missing '{expected}' in user knowledge block"
 
     voice_instructions = ui_agent_routes.build_voice_instructions("user")
     assert len(voice_instructions) < 2000
     assert "Rachel" in voice_instructions
     assert "Tori" in voice_instructions
     assert "Hey Rachel" in voice_instructions
+    assert "calm, relaxed, unhurried pace" in voice_instructions
     assert "explicit" in voice_instructions.lower()
     assert "MANDATORY DELEGATION RULE" in voice_instructions
     assert "session.delegation.created" in voice_instructions
     assert "APP KNOWLEDGE (v" not in voice_instructions
     assert "Bird-in-the-Hand" not in voice_instructions
     assert "Quiet Hours" not in voice_instructions
-    assert "Rachel's Full Guided Voice Tour for Tori" not in voice_instructions
 
     admin_voice_instructions = ui_agent_routes.build_voice_instructions("admin")
     assert len(admin_voice_instructions) < 2000
@@ -800,9 +820,10 @@ def test_rachel_persona_and_full_tori_onboarding_tour():
 
     system_prompt = ui_agent_routes.build_system_prompt("user")
     assert "APP KNOWLEDGE (v" in system_prompt
-    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" in system_prompt
-    assert "full_tori_onboarding_tour" in system_prompt
-    assert "Rachel's Full Guided Voice Tour for Tori" in system_prompt
+    assert "FREEFORM EXPLANATIONS & LIVE SANDBOX WALKTHROUGHS" in system_prompt
+    assert "/assistant?tab=questions" in system_prompt
+    assert "get_demo_walkthrough_script" not in system_prompt
+    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" not in system_prompt
 
 
 def test_admin_user_guided_tour_trigger_rbac_and_kill_switch(isolated_clients):
@@ -1360,13 +1381,13 @@ def test_voice_instructions_exclude_knowledge_and_memory_while_system_prompt_kee
     assert "session.delegation.created" in voice_prompt
     assert "MANDATORY DELEGATION RULE" in voice_prompt
     assert "APP KNOWLEDGE (v" not in voice_prompt
-    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" not in voice_prompt
+    assert "FREEFORM EXPLANATIONS & LIVE SANDBOX WALKTHROUGHS" not in voice_prompt
     assert "peppermint tea" not in voice_prompt
     assert "evening schedule" not in voice_prompt
 
     sys_prompt = ui_agent_routes.build_system_prompt("user", "tori")
     assert "APP KNOWLEDGE (v" in sys_prompt
-    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" in sys_prompt
+    assert "FREEFORM EXPLANATIONS & LIVE SANDBOX WALKTHROUGHS" in sys_prompt
     assert "peppermint tea" in sys_prompt
     assert "evening schedule" in sys_prompt
 

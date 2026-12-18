@@ -2,20 +2,24 @@
 
 ## 1. Purpose & Scope
 
-Assistant UI is a full-stack SMS operations console, AI booking assistant, self-service customer arrival portal, and install-once Android User hardware bridge for an Australian service business (`Australia/Hobart` timezone). It unifies customer SMS triage, Google Calendar / SQLite appointment scheduling, phone-scrubbed User RBAC, `±30m` arrival check-in, self-service rescheduling and cancellation, two-way SMS arrival chat, and anonymized browser-to-app WebRTC voice calling.
+Assistant UI is a full-stack SMS operations console, unified two-sided AI booking and appointment assistant, self-service customer arrival portal, and install-once Android User hardware bridge for an Australian service business (`Australia/Hobart` timezone). It unifies customer SMS triage, Google Calendar / SQLite appointment scheduling, phone-scrubbed User RBAC, `±30m` arrival check-in, in-room overlap deferral with automated wait & contextual follow-up replies, self-service rescheduling and cancellation, 5-minute end-of-booking warnings, Bird-in-the-Hand & Smart Ripple late-client management, Daily Tally accounting, Rachel (`gpt-live-1` voice relay -> `gpt-6-luna` reasoning brain) with a 6-action Programmable Demo Sandbox, and anonymized browser-to-app WebRTC voice calling.
+
+For the complete human-readable operator and user handbook, see [docs/APPLICATION_MANUAL.md](file:///f:/Projects/assistant-ui/docs/APPLICATION_MANUAL.md). For backend service contracts, database models, and endpoint reference, see [backend/README.md](file:///f:/Projects/assistant-ui/backend/README.md).
 
 ## 2. Architecture & Key Files
 
-- `backend/`: FastAPI (`Python 3.11+`), SQLAlchemy, and SQLite (`WAL`) composition root (`backend/main.py`, `backend/README.md`, `backend/.env.example`):
+- `backend/`: FastAPI (`Python 3.11+`), SQLAlchemy, and SQLite (`WAL`) composition root (`backend/main.py`, [backend/README.md](file:///f:/Projects/assistant-ui/backend/README.md), `backend/.env.example`):
   - `backend/mobilemessage_service.py` & `backend/routes/sms.py`: Dual-active inbound SMS ingestion (`POST /webhook/inbound` for `android-sms-gateway` + `POST /webhooks/sms` for MobileMessage Australia) feeding the single `"primary"` line, with unified outbound routing (`outboundProvider="android_gateway"` default via `/api/3rdparty/v1/message`).
   - `backend/services/auth_service.py` & `backend/services/user_service.py`: Role-first RBAC middleware (`resolve_request_role` evaluated before public-route and empty-password checks), PBKDF2-HMAC-SHA256 user credentials, `authEpoch` session revocation, `redact_phone_numbers()`, and connection-pool-safe async SSE (`GET /api/user/events`).
-  - `backend/services/arrival_service.py`, `backend/routes/arrival.py` & `backend/services/booking_service.py`: `Australia/Hobart` `±30m` arrival windows, deterministic 16–17 character `/a/{code}` short links, `CALENDAR_MUTATION_LOCK` self-service reschedule/cancel with exact mathematical interval subtraction, fail-closed Google Calendar sync, inbound SMS arrival tunneling, and `WEBRTC_SIGNAL_LOCK` voice call signaling.
+  - `backend/services/arrival_service.py`, `backend/routes/arrival.py` & `backend/services/booking_service.py`: `Australia/Hobart` `±30m` arrival windows, deterministic 16–17 character `/a/{code}` short links, `CALENDAR_MUTATION_LOCK` self-service reschedule/cancel with exact mathematical interval subtraction, fail-closed Google Calendar sync, inbound SMS arrival tunneling, in-room overlap deferral & AI follow-ups, 2-min/6-min/5-min-end alarms, and `WEBRTC_SIGNAL_LOCK` voice call signaling.
+  - `backend/services/appointment_workflow_service.py`, `backend/routes/ui_agent.py`, `backend/services/demo_sandbox_service.py` & `backend/services/diagnostic_service.py`: Autonomous late-client Bird-in-the-Hand / Smart Ripple workflow, delayed scheduled tasks, pending information requests, Rachel (`gpt-live-1` -> `gpt-6-luna`), 6-action local Programmable Demo Sandbox, per-user `RachelMemory`, and 8-step Diagnostics.
 - `frontend/`: React 18, TypeScript, Vite 5, Tailwind CSS 4, and `@assistant-ui/react`:
-  - `frontend/src/App.tsx` & `frontend/src/BookingsView.tsx`: Full Admin console plus zero-403 User 3-tab shell (`Bookings | Availability | Arrivals` + `App Setup` + `Log out`) displaying only phone-scrubbed Client Name, Service, Date/Time, and `$` Price.
+  - `frontend/src/App.tsx` & `frontend/src/BookingsView.tsx`: Full Admin console plus zero-403 User shell (`Bookings | Availability | Daily Tally | Arrivals | Assistant` + `Guide` + Android `Device Alerts`) displaying only phone-scrubbed Client Name, Service, Date/Time, and `$` Price.
   - `frontend/src/ArrivalClientView.tsx`, `frontend/src/ArrivalProviderView.tsx` & `frontend/src/useArrivalVoiceCall.ts`: Customer `/arrival` portal (`sessionStorage` token persistence before `history.replaceState`, top booking summary card, live check-in unlock, inline reschedule/cancel, two-way chat, and `10s` fail-closed WebRTC voice call bar) and Provider `/arrivals` workspace.
+  - `frontend/src/AppointmentAssistantView.tsx` & `frontend/src/ui-agent/`: Unified Rachel voice & chat workspace (`/assistant` and `/assistant?tab=questions`), Demo Sandbox modal, floating cross-page Voice Orb, and Diagnostics drawer.
   - `frontend/src/SettingsView.tsx`: Admin configuration for prompts, services, availability, Dual-Active SMS Transport (`outboundProvider`, Android SMS Gateway, MobileMessage), and User App / Arrival Window / WebRTC TURN settings.
 - `android/`: Thin native Kotlin Android shell (`minSdk 26`, `targetSdk 34`) providing a live server WebView, origin-locked WebRTC audio bridge (`MODE_IN_COMMUNICATION`), `specialUse` SSE ForegroundService, offline SMS trigger receiver, and crash-safe 100%-volume `AlarmEngine`.
-- `docs/APPLICATION_MANUAL.md` & `backend/data/assistant_app_knowledge.json`: Complete human-readable Application Manual (User, Admin/Operations, and Client surfaces + Quick Reference defaults) and the structured agent-readable knowledge & walkthrough playbook injected by role into `backend/routes/ui_agent.py`.
+- [docs/APPLICATION_MANUAL.md](file:///f:/Projects/assistant-ui/docs/APPLICATION_MANUAL.md) & `backend/data/assistant_app_knowledge.json`: Complete human-readable Application Manual (User, Admin/Operations, and Client surfaces + Quick Reference defaults) and the structured agent-readable knowledge injected by role into `backend/routes/ui_agent.py`.
 - `docs/INTEGRATION_SPECIFICATION.md` & `docs/refactor/route_baseline.json`: System integration specification and automated FastAPI route parity baseline.
 
 ## 3. Setup, Configuration & Dependencies
@@ -65,15 +69,57 @@ BOOKING_TIMEZONE=Australia/Hobart
 
 ## 4. Core Workflows & Contracts
 
-- **Dual-Active Single-Line SMS & Fail-Closed Outbound Gateway**:
-  - Both `POST /webhook/inbound` (`androidGatewayEnabled`, optional `androidGatewayWebhookSecret`) and `POST /webhooks/sms` (`mobilemessageEnabled`) can remain active simultaneously, routing inbound customer messages into the single `"primary"` SMS line with `inbound_webhook_receipts` deduplication.
-  - Outbound `mobilemessage_service.send_sms()` routes 100% of dispatches through `outboundProvider` (`"android_gateway"` default, or `"mobilemessage"` when switched in Settings). Unconfigured, disabled, or failed upstream dispatches fail closed (`HTTP 502` on arrival replies and offline call wake-up SMS) without creating phantom sent records.
-- **User Role-Based Access Control (`admin` vs `user`)**:
-  - `POST /api/settings/user-app` requires a non-empty admin `APP_PASSWORD` (`409 Conflict` otherwise).
-  - `require_basic_auth` resolves the session role before public-route checks so `user` sessions receive `403 Forbidden` on all non-allowlisted endpoints (including `POST /api/calendar/bookings`, `/api/threads*`, and `/api/settings/mobilemessage`).
-- **Customer `/arrival` Portal (`±30m` Window, Reschedule/Cancel, Chat & WebRTC Calling)**:
+### Function-by-Function Overview
+
+- **Bookings Hub (`Bookings | Arrivals | Tally`) & Hobart Date Picker (`/bookings`)**:
+  - Top-level hub tabs switch between `Bookings`, `Arrivals`, and `Tally`, paired with an `Australia/Hobart` date picker (`Previous Day` / `Today` / `Next Day`).
+  - Displays phone-scrubbed appointments (Client Name, Service, Date/Time, `$` Price, and live Status) for Tori, while Admin retains full phone visibility, manual booking creation, and manual status overrides.
+- **Availability, Working Hours & Quiet Hours (`/availability`)**:
+  - Manages enabled working days, shift open/close hours, breaks, and days off in `Australia/Hobart`.
+  - When `notifyOnlyDuringScheduledHours` is enabled, audio alerts are active strictly inside `[shift_start - 30 min, shift_end]` in `Australia/Hobart` and muted outside that window.
+- **Early Client Arrival & Check-In Window (`/a/{code}` -> `/arrival#invite={code}`)**:
   - Opening `/a/{code}` redirects to `/arrival#invite={code}`; `ArrivalClientView.tsx` saves `arrival.inviteToken` in `sessionStorage` strictly before `window.history.replaceState(null, '', '/arrival')` so reloads never lose session state.
-  - Displays Service Booked, `Australia/Hobart` Date & Time, and `$` Price at the top of the page even days before check-in opens, auto-unlocks `"I’ve arrived"` when `now >= windowOpensAt`, supports inline **Change Booking Time** (`POST /api/arrival/slots` -> `POST /api/arrival/reschedule`) and **Cancel Booking** (`POST /api/arrival/cancel`), and enables two-way SMS-mirrored chat plus anonymized WebRTC audio calling (`10s` fail-closed ICE watchdog) inside the open window.
+  - Displays Service Booked, `Australia/Hobart` Date & Time, and `$` Price at the top of the page even days before check-in opens.
+  - Default check-in window runs from **30 minutes before** to **30 minutes after** booking start. Before the window opens, clients see a `"Check-In Not Open Yet"` modal and `"I’ve arrived"` unlocks automatically on the second `now >= windowOpensAt`. Inside the window, clients can also use inline **Change Booking Time** (`POST /api/arrival/slots` -> `POST /api/arrival/reschedule`), **Cancel Booking** (`POST /api/arrival/cancel`), two-way SMS-mirrored chat, and anonymized WebRTC audio calling (`10s` fail-closed ICE watchdog).
+- **In-Room Overlap & Deferred Waiting (`Waiting — In Room Deferred`)**:
+  - When Tori is already in a room with an active client, the active finish time is computed as `room_end = room_details_sent_at + booking_duration`.
+  - If the next client checks in before `room_end`, their card enters `Waiting — In Room Deferred`, sets `deferred_loud_alert_at = room_end`, and plays a gentle 1-burst `"Next Client Arrived (Waiting)"` notification instead of a full loud siren.
+  - An automatic wait SMS is dispatched **60–90 seconds** later using a natural **5-minute rounded wait estimate** (`<= 5m` -> `"a few minutes"`, `6..7m` -> `"about 5 minutes"`, `8..12m` -> `"about 10 minutes"`, `13..17m` -> `"about 15 minutes"`, `18..22m` -> `"about 20 minutes"`, etc. — never odd exact numbers like `11` or `14`), a casual excuse (**never** mentioning another client), and asking the client to hang tight **in their car** (in the car park or out on the street — never "outside the door"):
+    - Short wait (`<= 12m`): *"Thanks for letting me know you're here! I'm just hopping out of the shower and will be ready in {wait_phrase}. Hang tight in your car and I'll message you as soon as I'm ready for you."*
+    - Longer wait (`> 12m`): *"Thanks for letting me know you're here! I'm running a little behind — just ducked out to grab a bottle of wine and will be back in {wait_phrase}. Hang tight in your car and I'll message you as soon as I'm ready for you."*
+  - If the waiting client sends a follow-up message later (e.g., 10 minutes later while Tori is still in the room), the system sends a debounced **30–45 second** contextual AI reply in Tori's first-person voice using the **updated 5-minute rounded wait estimate** (`<= 220` chars), **sticking to the exact casual excuse already used in the chat** so Tori can reinforce it when they walk in, referring to them as waiting **in their car** (never "outside the door"), and never revealing room details or hinting at another client. Any manual reply by Tori immediately cancels pending automatic wait/AI replies.
+  - As soon as `now >= room_end`, the waiting arrival promotes automatically to the full loud `customer_arrival` alarm.
+- **Arrival Validation, 2-Minute & 6-Minute Follow-Up Alarms (`/arrivals`)**:
+  - `confirmedArrived` requires both check-in activation and at least one client message (`Arrived` status only; legacy `done` status removed).
+  - Acknowledging an arrival alert without sending a message to the client arms a mandatory **2-minute** `"You must message the client"` follow-up alarm.
+  - Sending Quick Reply Slot 0 (`"5min"`) arms a mandatory **6-minute** follow-up alarm; sending any other reply clears pending follow-up alarms.
+- **5-Minute End of Booking Warning & In-Booking Mute (`muteAudioDuringActiveBooking`)**:
+  - Sending Quick Reply Slot 3 (`"I'm ready"` / room details) arms the 5-minute warning at `room_details_sent_at + booking_duration - 5 min`.
+  - The warning rings for up to **30 seconds** per burst and re-fires every **90 seconds** (max **10 times** / **15 minutes** past booking end) until acknowledged via `ack-end-warning`.
+  - `muteAudioDuringActiveBooking` silences normal audio alerts while Tori is with an active client, **except** `booking_end_warning` and `admin_manual_alarm`, which are always exempt.
+- **Bird in the Hand & Smart Ripple (`>= 15m` Overlap)**:
+  - When a late Client A gives an ETA, the assistant locks in the client on the way (`allow_overlap=True`). Overlaps `< 15 min` are absorbed by buffers.
+  - If moving Client A creates a single **`>= 15 min`** physical overlap with Client B, the Smart Ripple protocol sends a casual first-person ETA check to Client B without mentioning Client A. If Client B is already late enough, Client B is moved automatically; otherwise the assistant requests `max(10, overlap - 15)` minutes of pushback and escalates if Client B declines or if `> 1` booking / ripple depth `>= 1` would be affected.
+- **1-Hour Booking Reminder, 30-Minute ETA Cooldown, 25-Minute Silent No-Show Auto-Cancel & 30-Minute Admin Takeover Pause**:
+  - 1-hour reminders enforce `MIN_BOOKING_REMINDER_LEAD_TIME = 2h` so recently booked appointments are not spammed.
+  - A **30-minute ETA cooldown** suppresses duplicate automated overdue check-ins after a 1-hour reminder or workflow follow-up.
+  - At **25 minutes overdue** with zero client reply, the system silently auto-cancels the Google Calendar event, SQLite booking, and arrival session; if the client replied, it flags `Cancel Booking` / `Dismiss` action buttons instead.
+  - Any manual Admin reply triggers a **30-minute Admin takeover pause** that suspends background automation only (explicit staff/Tori assistant commands are never blocked).
+- **Delayed / Scheduled Assistant Tasks**:
+  - Supports `cancel_booking`, `send_message`, and `reschedule_booking` scheduled **30 seconds to 7 days** ahead (with optional `only_if_not_arrived` and `notifyClient` guards), processed every 15 seconds even if autonomous workflow is turned off.
+- **Pending Questions & Auto-Learning (`/assistant?tab=questions`)**:
+  - Escalated unknown client questions fire a gentle 2-beep normal-volume alert.
+  - Clicking **Save & Reply** persists durable knowledge to `learned_information.jsonl` first (even if the SMS thread already moved on -> `saved_only`) and replies to the client in Tori's voice when still relevant.
+  - `demo:*` questions stay 100% local with zero SMS dispatches and zero writes to `learned_information.jsonl`.
+- **Daily Tally (`/tally`)**:
+  - 6 columns (`Client / Service | Arrived | Net | Extras | Gross | 40% Net`) with a fixed bottom totals footer for the selected `Australia/Hobart` date (counting `confirmedArrived` bookings only).
+  - Automatic `natural` add-on deduction into `Extras`, `Net = max(0, Gross - Extras)`, and `40% Net = round(Net * 0.4, 2)`.
+- **Rachel (`gpt-live-1` Voice Relay -> `gpt-6-luna` Reasoning Brain) & Programmable Demo Sandbox (`/assistant`)**:
+  - **Role split**: Tori SMS agents text clients directly and take bookings, while Rachel sits in the middle overseeing every screen, checking live schedules/tallies, moving bookings, answering questions, and running live demos.
+  - `gpt-live-1` is a lean voice relay (`< 2,000` chars) speaking at a calm, relaxed, unhurried pace and delegating every request to `gpt-6-luna` (`POST /api/ui-agent/chat/stream`), which freely navigates (including `/assistant?tab=questions`) and triggers 6 local zero-SMS `demo_sandbox_action` tools (`simulate_booking`, `simulate_arrival`, `simulate_overlap_arrival`, `simulate_question`, `simulate_end_of_booking`, `reset_demo`) with a `1.8s` demo siren cap, per-user long-term memory (`rachel_memories`), and an 8-step Diagnostics runbook.
+- **Dual-Active Single-Line SMS & Role-First User RBAC**:
+  - Both `POST /webhook/inbound` (`androidGatewayEnabled`, optional `androidGatewayWebhookSecret`) and `POST /webhooks/sms` (`mobilemessageEnabled`) feed the single `"primary"` line with `inbound_webhook_receipts` deduplication; outbound `mobilemessage_service.send_sms()` routes through `outboundProvider` (`"android_gateway"` default) and fails closed (`HTTP 502`) on delivery errors.
+  - `POST /api/settings/user-app` requires a non-empty admin `APP_PASSWORD` (`409 Conflict` otherwise), and `require_basic_auth` resolves session roles before public-route checks so `user` sessions receive `403 Forbidden` on non-allowlisted endpoints.
 
 ## 5. Data Safety & Isolation
 
@@ -94,8 +140,8 @@ BOOKING_TIMEZONE=Australia/Hobart
 Run automated backend and frontend verification from `f:\Projects\assistant-ui`:
 
 ```powershell
-# 1. Backend route parity, webhook, SMS gateway, RBAC, SSE, arrival & WebRTC suites
-python -m pytest backend/test_route_parity.py backend/test_iphone_webhook.py backend/test_mobilemessage_service.py backend/test_admin_auth_shell.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_user_rbac_and_events.py backend/test_user_and_arrival_v2.py -q
+# 1. Backend route parity, webhook, SMS gateway, RBAC, SSE, arrival, UI agent & demo sandbox suites
+python -m pytest backend/test_route_parity.py backend/test_demo_sandbox.py backend/test_ui_agent.py backend/test_iphone_webhook.py backend/test_mobilemessage_service.py backend/test_admin_auth_shell.py backend/test_arrival_chat.py backend/test_customer_arrival.py backend/test_user_rbac_and_events.py backend/test_user_and_arrival_v2.py -q
 
 # 2. Frontend unit tests & production TypeScript + Vite build
 $env:TMP='f:\Projects\assistant-ui\.npm-tmp'

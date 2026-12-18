@@ -1186,13 +1186,28 @@ def find_in_room_arrival_session(
     return best_session, best_room_end, remaining_minutes
 
 
-def build_busy_wait_message(remaining_minutes: int) -> str:
-    """Build a natural wait message for a client arriving while another client is in the room."""
+def format_approximate_wait_phrase(remaining_minutes: int) -> str:
+    """Format remaining wait time into a natural 5-minute rounded phrase (never odd exact numbers)."""
     mins = max(1, int(remaining_minutes))
-    unit = "minute" if mins == 1 else "minutes"
+    if mins <= 5:
+        return "a few minutes"
+    rounded = max(5, int((mins + 2) // 5) * 5)
+    return f"about {rounded} minutes"
+
+
+def build_busy_wait_message(remaining_minutes: int) -> str:
+    """Build a natural wait message with a casual excuse (never mentioning another client)."""
+    mins = max(1, int(remaining_minutes))
+    wait_phrase = format_approximate_wait_phrase(mins)
+    if mins <= 12:
+        return (
+            f"Thanks for letting me know you're here! I'm just hopping out of the shower and will be ready in "
+            f"{wait_phrase}. Hang tight in your car and I'll message you as soon as I'm ready for you."
+        )
     return (
-        f"Thanks for letting me know you're here! I'm just finishing up with another client and will be free in about "
-        f"{mins} {unit}. Please sit tight and I'll message you as soon as I'm ready for you."
+        f"Thanks for letting me know you're here! I'm running a little behind — just ducked out to grab a "
+        f"bottle of wine and will be back in {wait_phrase}. Hang tight in your car and I'll message you "
+        f"as soon as I'm ready for you."
     )
 
 
@@ -1226,24 +1241,26 @@ def _generate_deferred_waiting_ai_reply(history_lines: List[str], remaining_minu
     if ai_client is None:
         raise RuntimeError("OpenAI client is not configured.")
     model = os.getenv("APPOINTMENT_ASSISTANT_MODEL", "gpt-5.6-terra")
-    mins = max(1, int(remaining_minutes))
-    unit = "minute" if mins == 1 else "minutes"
+    wait_phrase = format_approximate_wait_phrase(remaining_minutes)
     system_prompt = (
         "You are Tori, a sole operator texting your client directly. "
         "ALWAYS write in first person as Tori ('I', 'me', 'my', 'you'). "
         "NEVER refer to Tori in third person, and NEVER use 'Tori', 'she', 'her', "
         "'they', 'we', 'us', 'our', 'the provider', 'on behalf of', or speak as a "
         "receptionist or assistant. "
-        "You are currently finishing up with another client while this client waits outside. "
+        "The client is waiting in their car (in the car park or out on the street) — NEVER say 'waiting outside the door' or 'at the front door'. "
+        "NEVER mention, hint at, or allude to another client or being busy with someone else. "
+        "Stick to the exact casual excuse/story already used in the conversation history "
+        "(for example, hopping out of the shower or ducking out to grab a bottle of wine) so the story stays consistent. "
+        "Use ONLY natural rounded 5-minute estimates (the rounded wait phrase provided — NEVER exact odd numbers like 11 or 14 minutes). "
         "Reply warmly, naturally, and concisely in 220 characters or fewer. "
-        "Use the accurate remaining wait time provided. "
-        "Never reveal any room number, room details, or another client's identity."
+        "Never reveal any room number or room details."
     )
     transcript = "\n".join(history_lines) if history_lines else "(No prior messages)"
     user_prompt = (
-        f"Estimated time until I am free: about {mins} {unit}.\n\n"
+        f"Rounded estimated wait time until I am ready: {wait_phrase}.\n\n"
         f"Recent messages with this waiting client:\n{transcript}\n\n"
-        "Write my next short SMS/chat reply directly to the client."
+        "Write my next short SMS/chat reply directly to the client, sticking to the same casual excuse already used."
     )
     response = ai_client.responses.create(
         model=model,
@@ -1349,7 +1366,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
     is_deferred = bool(session.deferred_loud_alert_at is not None and session.deferred_loud_alert_at > now)
     if is_deferred:
         remaining_minutes = max(1, math.ceil((session.deferred_loud_alert_at - now).total_seconds() / 60.0))
-        unit = "min" if remaining_minutes == 1 else "mins"
+        wait_phrase = format_approximate_wait_phrase(remaining_minutes)
         publish_user_event(
             event_type="customer_arrival_deferred",
             alert_id=f"arrival_deferred:{session.id}",
@@ -1361,7 +1378,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
                 "title": "Next Client Arrived (Waiting)",
                 "bodyLines": [
                     label,
-                    f"Waiting outside — loud alarm in ~{remaining_minutes} {unit}.",
+                    f"Waiting in car — loud alarm in {wait_phrase}.",
                 ],
                 "ackEndpoint": f"/api/arrival/admin/sessions/{session.id}/acknowledge",
                 "alertMode": "ack_or_message",
@@ -1383,7 +1400,7 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
         body_lines = [label, waiting_phrase]
     else:
         title = "You must message the client" if is_followup else "Customer Has Arrived"
-        body_lines = [label, "Customer is waiting outside."]
+        body_lines = [label, "Customer is waiting in their car."]
 
     publish_user_event(
         event_type="customer_arrival",
@@ -1662,11 +1679,11 @@ def send_arrival_push_notifications(session_id: str, clear: bool = False) -> Non
                     remaining_minutes = max(
                         1, math.ceil((session.deferred_loud_alert_at - now_dispatch).total_seconds() / 60.0)
                     )
-                    unit = "min" if remaining_minutes == 1 else "mins"
+                    wait_phrase = format_approximate_wait_phrase(remaining_minutes)
                     notify_fn(
                         notification_type="customer_arrival_deferred",
                         title="Next Client Arrived (Waiting)",
-                        message=f"{label}\n{line_label} · Waiting outside (~{remaining_minutes} {unit} remaining).",
+                        message=f"{label}\n{line_label} · Waiting in car ({wait_phrase} remaining).",
                         click_url=click_url,
                         priority=3,
                         dedupe_key=f"customer-arrival-deferred:{session.id}",
@@ -2770,6 +2787,7 @@ __all__ = [
     "send_arrival_push_notifications",
     "send_arrival_clear_notifications",
     "find_in_room_arrival_session",
+    "format_approximate_wait_phrase",
     "build_busy_wait_message",
     "send_deferred_arrival_wait_sms",
     "normalize_simulator_customer_phone",

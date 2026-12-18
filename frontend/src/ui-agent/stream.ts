@@ -8,7 +8,7 @@ export interface StreamChatResult {
   thread_updated?: boolean;
   diagnostic_report?: Record<string, unknown>;
   diagnostic_mode?: boolean;
-  next_demo_stage?: string | null;
+  demo_sandbox_active?: boolean;
 }
 
 export const streamChat = async (

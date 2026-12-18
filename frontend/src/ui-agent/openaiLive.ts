@@ -28,7 +28,6 @@ export interface SpeakAndWaitOptions {
 export interface OpenAILiveConnection {
   stop: () => void;
   instruct: (content: string) => boolean;
-  speak: (commentary: string) => boolean;
   speakAndWait: (instruction: string, opts?: SpeakAndWaitOptions) => Promise<SpeakAndWaitResult>;
 }
 
@@ -419,17 +418,6 @@ export const startOpenAILive = async ({
       }
       pendingInstructions.push(trimmed);
       return true;
-    },
-    speak: (commentary: string) => {
-      if (ended) return false;
-      const trimmed = commentary.trim();
-      if (!trimmed) return false;
-      return send({
-        type: 'session.commentary.append',
-        event_id: `auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        delegation_id: null,
-        content: trimmed.slice(0, 1800),
-      });
     },
     speakAndWait: async (
       instruction: string,

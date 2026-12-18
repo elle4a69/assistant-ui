@@ -343,7 +343,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                     id=str(uuid.uuid4()),
                     session_id=session.id,
                     sender="client",
-                    text="Hi! I'm here at the front door [DEMO]",
+                    text="Hi! I'm parked out front in the car [DEMO]",
                     created_at=now_utc,
                 )
             )
@@ -361,7 +361,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 "title": "[DEMO] Customer Has Arrived",
                 "bodyLines": [
                     "[DEMO] Sam · 1 hr",
-                    "Hi! I'm here at the front door [DEMO]",
+                    "Hi! I'm parked out front in the car [DEMO]",
                 ],
                 "ackEndpoint": f"/api/arrival/admin/sessions/{session.id}/acknowledge",
                 "alertMode": "ack_or_message",
@@ -410,7 +410,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                     id=str(uuid.uuid4()),
                     session_id=session_1.id,
                     sender="client",
-                    text="Hi! I'm here at the front door [DEMO]",
+                    text="Hi! I'm parked out front in the car [DEMO]",
                     created_at=now_utc,
                 )
             )
@@ -516,7 +516,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 id=str(uuid.uuid4()),
                 session_id=session_2.id,
                 sender="client",
-                text="Hey, I've just arrived outside! [DEMO]",
+                text="Hey, I'm parked out front in the car! [DEMO]",
                 created_at=now_utc,
             )
         )
@@ -525,7 +525,7 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
                 id=str(uuid.uuid4()),
                 session_id=session_2.id,
                 sender="provider",
-                text="Running a few minutes behind with a client, won't be long! [DEMO]",
+                text="Thanks for letting me know you're here! I'm just hopping out of the shower and will be ready in about 10 minutes. Hang tight in your car and I'll message you as soon as I'm ready for you. [DEMO]",
                 created_at=now_utc + timedelta(seconds=1),
             )
         )
