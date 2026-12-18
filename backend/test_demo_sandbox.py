@@ -19,6 +19,7 @@ import backend.routes.ui_agent as ui_agent_routes
 import backend.services.appointment_workflow_service as wf_svc
 import backend.services.arrival_service as arrival_svc
 import backend.services.booking_service as booking_svc
+import backend.services.user_service as user_svc
 from backend.core.database import Base, get_db
 from backend.models.domain import (
     AppointmentWorkflowCase,
@@ -29,6 +30,7 @@ from backend.models.domain import (
     Thread,
     ThreadEvent,
     UiAgentToolRun,
+    UserAppEvent,
 )
 from backend.services.arrival_service import session_ids_with_client_messages
 from backend.services.demo_sandbox_service import (
@@ -477,3 +479,117 @@ def test_demo_siren_actions_cap_max_duration_to_1800ms(sandbox_env, monkeypatch)
         ]
         assert len(matching) == 1, f"Expected 1 {expected_event} event for {action}"
         assert matching[0].get("maxDurationMs") == 1800
+
+
+def test_demo_snapshot_worker_and_reset_prevent_stuck_demo_notifications(sandbox_env, monkeypatch):
+    import backend.services.demo_sandbox_service as demo_svc
+
+    _admin, user_client, _anon, TestingSession, _tmp = sandbox_env
+
+    # Disable quiet hours / in-booking mute so snapshot would otherwise include any active arrival
+    monkeypatch.setattr(user_svc, "get_user_audio_suppression_reason", lambda *args, **kwargs: None)
+
+    assert user_client.post("/api/demo-sandbox/run", json={"action": "simulate_arrival"}).status_code == 200
+    assert user_client.post("/api/demo-sandbox/run", json={"action": "simulate_overlap_arrival"}).status_code == 200
+    assert user_client.post("/api/demo-sandbox/run", json={"action": "simulate_end_of_booking"}).status_code == 200
+
+    # 1. build_user_active_snapshot excludes demo-sandbox-* arrival & booking-end rows
+    snapshot = user_svc.build_user_active_snapshot()
+    assert snapshot["activeArrivals"] == []
+
+    # 2. Force all demo session timers past due and verify process_due_arrival_alerts skips them completely
+    past = datetime.utcnow() - timedelta(minutes=5)
+    db = TestingSession()
+    try:
+        s1 = db.query(ArrivalSession).filter(ArrivalSession.id == DEMO_SESSION_1_ID).first()
+        s2 = db.query(ArrivalSession).filter(ArrivalSession.id == DEMO_SESSION_2_ID).first()
+        assert s1 is not None and s2 is not None
+        s1.next_alert_at = past
+        s1.followup_alert_at = past
+        s1.booking_end_alarm_at = past
+        s1.booking_end_alarm_acked_at = None
+        s2.deferred_loud_alert_at = past
+        s2.next_alert_at = past
+        db.commit()
+    finally:
+        db.close()
+
+    push_calls: List[Any] = []
+    sse_calls: List[Any] = []
+    monkeypatch.setattr(
+        arrival_svc,
+        "send_arrival_push_notifications",
+        lambda *args, **kwargs: push_calls.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        main,
+        "send_arrival_push_notifications",
+        lambda *args, **kwargs: push_calls.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        arrival_svc,
+        "publish_user_event",
+        lambda *args, **kwargs: sse_calls.append((args, kwargs)),
+    )
+
+    dispatched = arrival_svc.process_due_arrival_alerts()
+    assert dispatched == 0
+    assert push_calls == []
+    assert sse_calls == []
+
+    # Verify demo UserAppEvent rows exist before reset_demo
+    db = TestingSession()
+    try:
+        pre_reset_demo_events = (
+            db.query(UserAppEvent)
+            .filter(
+                UserAppEvent.event_type != "alert_silenced",
+                or_(
+                    UserAppEvent.alert_id.like(f"%{DEMO_ID_PREFIX}%"),
+                    UserAppEvent.payload_json.like('%"demoSandbox":true%'),
+                    UserAppEvent.payload_json.like('%"demoSandbox": true%'),
+                ),
+            )
+            .count()
+        )
+        assert pre_reset_demo_events >= 2
+    finally:
+        db.close()
+
+    # 3. reset_demo deletes demo UserAppEvent rows and emits targeted + wildcard alert_silenced
+    silenced_alert_ids: List[Any] = []
+    orig_publish = demo_svc.publish_user_event
+
+    def _capture_silence(*args, **kwargs):
+        if kwargs.get("event_type") == "alert_silenced":
+            silenced_alert_ids.append(kwargs.get("alert_id"))
+        return orig_publish(*args, **kwargs)
+
+    monkeypatch.setattr(demo_svc, "publish_user_event", _capture_silence)
+
+    reset_resp = user_client.post("/api/demo-sandbox/run", json={"action": "reset_demo"})
+    assert reset_resp.status_code == 200
+    assert set(silenced_alert_ids) == {
+        f"arrival:{DEMO_SESSION_1_ID}",
+        f"arrival:{DEMO_SESSION_2_ID}",
+        f"booking_end:{DEMO_SESSION_1_ID}",
+        "*",
+    }
+
+    db = TestingSession()
+    try:
+        remaining_demo_alerts = (
+            db.query(UserAppEvent)
+            .filter(
+                UserAppEvent.event_type.notin_(["alert_silenced", "calendar_refresh"]),
+                or_(
+                    UserAppEvent.alert_id.like(f"%{DEMO_ID_PREFIX}%"),
+                    UserAppEvent.payload_json.like('%"demoSandbox":true%'),
+                    UserAppEvent.payload_json.like('%"demoSandbox": true%'),
+                ),
+            )
+            .count()
+        )
+        assert remaining_demo_alerts == 0
+    finally:
+        db.close()

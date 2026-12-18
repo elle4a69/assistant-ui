@@ -158,6 +158,15 @@ def test_playbook_structure_order_routes_and_sandbox_action_coverage():
     # All 6 Programmable Demo Sandbox actions are covered end-to-end
     assert covered_sandbox_actions == set(VALID_DEMO_SANDBOX_ACTIONS)
 
+    # Stage 1 starts from a clean slate (reset_demo) and does NOT re-introduce Rachel
+    stage1 = stages[0]
+    assert stage1["id"] == "intro_and_roles"
+    assert stage1["demo_sandbox_action"] == "reset_demo"
+    assert mind_map[0]["demo_sandbox_action"] == "reset_demo"
+    assert not stage1["spoken_script"].strip().lower().startswith("hey tori, i'm rachel")
+    assert "hey tori, i'm rachel" not in stage1["spoken_script"].lower()
+    assert "do not re-introduce yourself" in ui_agent_routes.USER_SYSTEM_PROMPT.lower()
+
     # Stages 1-8 end with a brief "Any questions..." check-in and never ask to move to the next section
     forbidden_prompts = (
         "do you want me to do the next section",

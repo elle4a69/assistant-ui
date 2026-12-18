@@ -18,7 +18,7 @@
       "topic_keywords": ["intro", "start", "tour", "walkthrough", "rachel", "roles", "sms agents", "hey rachel"],
       "target_route": "/bookings",
       "optional_click_ref": null,
-      "demo_sandbox_action": null,
+      "demo_sandbox_action": "reset_demo",
       "next_stage_id": "availability_hours"
     },
     {
@@ -109,18 +109,18 @@
       "title": "Intro, Hey Rachel & Team Roles",
       "target_route": "/bookings",
       "optional_click_ref": null,
-      "demo_sandbox_action": null,
+      "demo_sandbox_action": "reset_demo",
       "next_stage_id": "availability_hours",
-      "goal": "Introduce Rachel, explain 'Hey Rachel' hands-free access, clarify Rachel's middle-layer role vs Tori SMS agents, and confirm everything in this demo is 100% local sandbox.",
+      "goal": "Reset the demo sandbox to a clean slate, dive straight in without re-introducing Rachel, explain 'Hey Rachel' hands-free access from any screen, clarify Rachel's oversight role vs Tori SMS agents, and confirm everything in this demo is 100% local sandbox with zero real texts sent.",
       "key_points": [
-        "Rachel is Tori's warm, supportive peer assistant available from any screen by saying 'Hey Rachel'.",
+        "Rachel is available from any screen by saying 'Hey Rachel'.",
         "Tori SMS agents text clients directly and take bookings.",
         "Rachel sits in the middle overseeing everything from any page: checking schedule, moving bookings, answering questions, and sending messages.",
         "Everything in this walkthrough runs in a 100% local sandbox with zero real texts sent."
       ],
-      "spoken_script": "Hey Tori, I'm Rachel — think of me as your backup on shift, right here whenever you need a hand. From any screen, you can just say 'Hey Rachel' and talk to me normally. Here's how the team splits the work: the Tori SMS agents text clients directly and lock in bookings, while I sit right in the middle overseeing everything for you — checking your schedule, moving bookings, answering questions, or sending messages when you ask. And don't stress about breaking anything today: this whole walkthrough runs in a 100% local demo sandbox, so zero real texts go out. Any questions so far?",
+      "spoken_script": "Alright, let's dive right in! From any screen in the app, you can just say 'Hey Rachel' anytime and talk to me normally. Here's how we split the work: the Tori SMS agents text clients directly and lock in bookings, while I sit right in the middle overseeing everything for you — checking your schedule, moving bookings, answering questions, or sending messages whenever you ask. And don't stress about breaking anything today: this whole walkthrough runs in a 100% local demo sandbox, so zero real texts ever go out. Any questions so far?",
       "check_in_prompt": "Any questions so far?",
-      "ui_notes": "Navigate to /bookings (if not already there) and end with continue: false."
+      "ui_notes": "Emit demo_sandbox_action: reset_demo and navigate to /bookings (if not already there), then end with continue: false."
     },
     {
       "id": "availability_hours",

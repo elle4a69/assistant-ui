@@ -1931,6 +1931,7 @@ def build_user_active_snapshot() -> Dict[str, Any]:
                 db.query(ArrivalSession)
                 .filter(
                     ArrivalSession.status == "active",
+                    ~ArrivalSession.id.like("demo-sandbox-%"),
                     or_(
                         ArrivalSession.acknowledged_at.is_(None),
                         ArrivalSession.followup_alert_active.is_(True),
@@ -1973,6 +1974,7 @@ def build_user_active_snapshot() -> Dict[str, Any]:
             db.query(ArrivalSession, CalendarEvent)
             .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
             .filter(
+                ~ArrivalSession.id.like("demo-sandbox-%"),
                 ArrivalSession.booking_end_alarm_active.is_(True),
                 ArrivalSession.booking_end_alarm_acked_at.is_(None),
                 CalendarEvent.status.notin_(["cancelled", "canceled"]),
@@ -2109,7 +2111,8 @@ async def stream_user_events(
                 logger.exception("Failed to record user online SSE transition")
 
         snapshot = await asyncio.to_thread(build_user_active_snapshot)
-        cursor = int(last_event_id) if int(last_event_id) > 0 else int(snapshot["latestEventId"])
+        replay_watermark = int(snapshot["latestEventId"])
+        cursor = int(last_event_id) if int(last_event_id) > 0 else replay_watermark
         yield _format_sse_frame("snapshot", snapshot, event_id=cursor if cursor > 0 else None)
         last_emit_monotonic = time.monotonic()
 
@@ -2122,6 +2125,8 @@ async def stream_user_events(
             for item in events:
                 event_id = int(item["eventId"])
                 cursor = max(cursor, event_id)
+                if event_id <= replay_watermark and bool(item.get("demoSandbox")):
+                    continue
                 if _is_stale_booking_end_warning_event(item):
                     continue
                 item_alert_id = item.get("alertId")

@@ -25,6 +25,7 @@ try:
         Message,
         Thread,
         ThreadEvent,
+        UserAppEvent,
     )
     from backend.services.arrival_service import to_hobart_naive
     from backend.services.user_service import load_user_app_config, publish_user_event
@@ -37,6 +38,7 @@ except ImportError:
         Message,
         Thread,
         ThreadEvent,
+        UserAppEvent,
     )
     from services.arrival_service import to_hobart_naive
     from services.user_service import load_user_app_config, publish_user_event
@@ -740,24 +742,39 @@ def run_demo_sandbox_action(db: Session, action: str) -> Dict[str, Any]:
             Thread.id.in_(demo_thread_ids)
         ).delete(synchronize_session=False)
 
+    db.query(UserAppEvent).filter(
+        or_(
+            UserAppEvent.alert_id.like(f"%{DEMO_ID_PREFIX}%"),
+            UserAppEvent.payload_json.like('%"demoSandbox":true%'),
+            UserAppEvent.payload_json.like('%"demoSandbox": true%'),
+        )
+    ).delete(synchronize_session=False)
+
     db.commit()
 
-    publish_user_event(
-        event_type="alert_silenced",
-        alert_id="*",
-        payload={
-            "category": "system",
-            "behavior": "silence",
-            "burstCount": 0,
-            "forceMaxAlarmVolume": False,
-            "title": "Demo Sandbox Cleared",
-            "bodyLines": [],
-            "ackEndpoint": None,
-            "deepLinkPath": "/bookings",
-            "demoSandbox": True,
-        },
-        bypass_quiet_rules=True,
-    )
+    silence_payload = {
+        "category": "system",
+        "behavior": "silence",
+        "burstCount": 0,
+        "forceMaxAlarmVolume": False,
+        "title": "Demo Sandbox Cleared",
+        "bodyLines": [],
+        "ackEndpoint": None,
+        "deepLinkPath": "/bookings",
+        "demoSandbox": True,
+    }
+    for demo_alert_id in (
+        f"arrival:{DEMO_SESSION_1_ID}",
+        f"arrival:{DEMO_SESSION_2_ID}",
+        f"booking_end:{DEMO_SESSION_1_ID}",
+        "*",
+    ):
+        publish_user_event(
+            event_type="alert_silenced",
+            alert_id=demo_alert_id,
+            payload=dict(silence_payload),
+            bypass_quiet_rules=True,
+        )
     _publish_calendar_refresh()
     status = get_demo_sandbox_status(db)
     return {

@@ -1762,6 +1762,7 @@ def process_due_arrival_alerts() -> int:
 
         legacy_active_sessions = db.query(ArrivalSession).filter(
             ArrivalSession.status == "active",
+            ~ArrivalSession.id.like("demo-sandbox-%"),
             ArrivalSession.activated_at.isnot(None),
             ArrivalSession.acknowledged_at.is_(None),
             ArrivalSession.deferred_loud_alert_at.is_(None),
@@ -1782,6 +1783,7 @@ def process_due_arrival_alerts() -> int:
             for row in db.query(ArrivalSession.id)
             .filter(
                 ArrivalSession.status == "active",
+                ~ArrivalSession.id.like("demo-sandbox-%"),
                 ArrivalSession.acknowledged_at.is_(None),
                 ArrivalSession.deferred_loud_alert_at.isnot(None),
                 ArrivalSession.deferred_loud_alert_at <= now,
@@ -1826,6 +1828,7 @@ def process_due_arrival_alerts() -> int:
             .join(Thread, Thread.id == ArrivalSession.thread_id)
             .filter(
                 ArrivalSession.status == "active",
+                ~ArrivalSession.id.like("demo-sandbox-%"),
                 ArrivalSession.expires_at > now,
                 ArrivalSession.sms_account_key == Thread.sms_account_key,
                 or_(
@@ -1926,6 +1929,7 @@ def process_due_arrival_alerts() -> int:
             )
             .join(CalendarEvent, CalendarEvent.id == ArrivalSession.booking_id)
             .filter(
+                ~ArrivalSession.id.like("demo-sandbox-%"),
                 ArrivalSession.booking_end_alarm_at.isnot(None),
                 ArrivalSession.booking_end_alarm_at <= now,
                 ArrivalSession.booking_end_alarm_acked_at.is_(None),

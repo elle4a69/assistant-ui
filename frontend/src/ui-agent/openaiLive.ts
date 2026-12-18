@@ -299,7 +299,7 @@ export const startOpenAILive = async ({
           sendInstruction(initialInstruction, 'init_instruction');
         } else if (greet) {
           sendInstruction(
-            "Tori just said the wake word ('Rachel' or 'Hey Rachel'). Greet her warmly in a few words as Rachel, like 'Hey Tori, I'm here — what do you need?'",
+            "Tori just activated voice. Greet her warmly in one very short sentence as Rachel, like 'Hey Tori, what do you need?' and wait for her to speak.",
             'wake_greet',
           );
         }

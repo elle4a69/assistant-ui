@@ -256,6 +256,22 @@ export function VoiceProvider({
   const awaitingSpeechForStageRef = useRef(false);
   const stageSpokeRef = useRef(false);
   const autoAdvanceNonceRef = useRef(0);
+  const demoWalkthroughActiveRef = useRef<boolean>(false);
+
+  const resetDemoSandboxIfActive = useCallback(() => {
+    if (!demoWalkthroughActiveRef.current) return;
+    demoWalkthroughActiveRef.current = false;
+    const demoSandboxBase = apiBase.replace(/\/ui-agent\/?$/, '');
+    void fetch(`${demoSandboxBase}/demo-sandbox/run`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reset_demo' }),
+      keepalive: true,
+    }).catch(() => {
+      // best-effort cleanup when voice shuts down mid-walkthrough
+    });
+  }, [apiBase]);
 
   const cancelAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -271,10 +287,12 @@ export function VoiceProvider({
   const handleStageMeta = useCallback((meta: { nextDemoStage?: string | null }) => {
     const nextStage = meta.nextDemoStage;
     if (typeof nextStage === 'string' && nextStage.trim()) {
+      demoWalkthroughActiveRef.current = true;
       pendingNextStageRef.current = nextStage.trim();
       awaitingSpeechForStageRef.current = true;
       stageSpokeRef.current = false;
     } else if (nextStage === null) {
+      demoWalkthroughActiveRef.current = false;
       pendingNextStageRef.current = null;
       awaitingSpeechForStageRef.current = false;
       stageSpokeRef.current = false;
@@ -598,6 +616,7 @@ export function VoiceProvider({
           },
           onEnd: () => {
             cancelAutoAdvance();
+            resetDemoSandboxIfActive();
             conn.current = null;
             setWebrtcIceState('closed');
             setState('off');
@@ -620,6 +639,7 @@ export function VoiceProvider({
       unlockAudioElement,
       cancelAutoAdvance,
       handleStageMeta,
+      resetDemoSandboxIfActive,
     ],
   );
 
@@ -629,9 +649,10 @@ export function VoiceProvider({
 
   const stop = useCallback(() => {
     cancelAutoAdvance();
+    resetDemoSandboxIfActive();
     recordRachelDiagEvent('voice_stop');
     conn.current?.stop();
-  }, [cancelAutoAdvance]);
+  }, [cancelAutoAdvance, resetDemoSandboxIfActive]);
 
   const toggle = useCallback(() => {
     if (conn.current) {

@@ -75,6 +75,7 @@ from backend.services import (
 
 # Curator
 from backend.services.relay_service import start_gateway_heartbeat_worker
+from backend.services.demo_sandbox_service import run_demo_sandbox_action
 from backend.curator import *
 
 # Knowledge & RAG
@@ -160,6 +161,17 @@ async def lifespan(application: FastAPI):
     # Run synchronous startup recovery
     recover_interrupted_agent_console_runs()
     recover_interrupted_bulk_sms_recipients()
+
+    # Purge any orphaned demo-sandbox-* rows left over from a previous run/deploy
+    demo_cleanup_db = SessionLocal()
+    try:
+        run_demo_sandbox_action(demo_cleanup_db, "reset_demo")
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Failed to purge orphaned demo sandbox rows during startup"
+        )
+    finally:
+        demo_cleanup_db.close()
 
     # Launch background tasks
     tasks = [
