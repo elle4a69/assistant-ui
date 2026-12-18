@@ -2301,6 +2301,11 @@ def process_appointment_workflow_tick(now_utc: Optional[datetime] = None) -> int
         )
 
         for booking in candidates:
+            if (
+                str(booking.id or "").startswith("demo-sandbox-")
+                or str(booking.customer_phone or "").startswith("demo:")
+            ):
+                continue
             start_utc = hobart_naive_to_utc_naive(booking.start_time)
             elapsed_minutes = (now - start_utc).total_seconds() / 60.0
             if elapsed_minutes < grace_minutes or elapsed_minutes > (no_show_threshold + 5):

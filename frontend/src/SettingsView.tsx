@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import DemoSandboxModal from './DemoSandboxModal';
 import {
   getSettings,
   API_BASE,
@@ -5398,6 +5399,9 @@ export default function SettingsView() {
                 </label>
               </div>
             </div>
+
+            {/* Programmable Demo Sandbox */}
+            <DemoSandboxModal mode="inline" />
 
             {/* Test User Phone Notifications */}
             <div

@@ -799,6 +799,48 @@ def respond_to_information_request(
     if not customer_message:
         raise HTTPException(status_code=409, detail="The customer message for this request no longer exists.")
 
+    # Demo sandbox safety guard: never save learned knowledge, never call OpenAI, never send SMS.
+    if (thread.customer_phone or "").startswith("demo:"):
+        now_demo = datetime.utcnow()
+        answer = (payload.information or "").strip()
+        request_meta.update({
+            "status": "resolved",
+            "resolution": "demo_sandbox",
+            "resolvedAt": now_demo.isoformat() + "Z",
+            "ownerAnswer": answer,
+        })
+        request_event.meta = json.dumps(request_meta)
+        db.add(Message(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            role="system",
+            text=f"[DEMO Reply] {answer}",
+            at=now_demo,
+        ))
+        db.add(ThreadEvent(
+            id=str(uuid.uuid4()),
+            thread_id=thread.id,
+            type="information-request-resolved",
+            agent_id="demo-sandbox",
+            meta=json.dumps({
+                "requestEventId": request_event.id,
+                "demoSandbox": True,
+            }),
+            at=now_demo,
+        ))
+        db.flush()
+        if find_pending_information_request(db, thread.id) is None:
+            thread.state = "auto-reply"
+        thread.updated_at = now_demo
+        db.commit()
+        return {
+            "status": "demo_resolved",
+            "knowledgeSaved": False,
+            "replySent": False,
+            "demoSandbox": True,
+            "message": answer,
+        }
+
     def fail_closed(detail: str, reason: str, event_type: str = "ai-reply-failed") -> None:
         db.rollback()
         db.add(ThreadEvent(

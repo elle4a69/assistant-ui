@@ -1803,6 +1803,11 @@ def process_due_booking_reminders() -> None:
         with reminder_lock:
             sent = _read_sent_booking_reminders()
             for booking in due_bookings:
+                if (
+                    str(booking.id or "").startswith("demo-sandbox-")
+                    or str(booking.customer_phone or "").startswith("demo:")
+                ):
+                    continue
                 if booking.id in sent:
                     continue
                 if not _booking_reminder_lead_time_sufficient(booking, business_tz):

@@ -29,6 +29,10 @@ try:
         post_assistant_message,
     )
     from backend.services.auth_service import resolve_request_identity, resolve_request_role
+    from backend.services.demo_sandbox_service import (
+        VALID_DEMO_SANDBOX_ACTIONS,
+        run_demo_sandbox_action,
+    )
     from backend.services.diagnostic_service import (
         format_diagnostic_report_markdown,
         format_diagnostic_voice_summary,
@@ -60,6 +64,10 @@ except ImportError:
         post_assistant_message,
     )
     from services.auth_service import resolve_request_identity, resolve_request_role
+    from services.demo_sandbox_service import (
+        VALID_DEMO_SANDBOX_ACTIONS,
+        run_demo_sandbox_action,
+    )
     from services.diagnostic_service import (
         format_diagnostic_report_markdown,
         format_diagnostic_voice_summary,
@@ -209,6 +217,11 @@ Available actions:
 - {"type":"forget_memory","query":"keyword or topic to forget"}
 - {"type":"set_diagnostic_mode","enabled":true|false}
 - {"type":"run_diagnostic_report","include_tool_log":true}
+- {"type":"demo_sandbox_action","action":"simulate_booking|simulate_arrival|simulate_overlap_arrival|simulate_question|simulate_end_of_booking|reset_demo"}
+
+DEMO SANDBOX RULES:
+- ONLY emit `demo_sandbox_action` when the user explicitly asks to simulate or demo a booking, arrival, overlapping arrival, question, end-of-booking warning, or reset/clear demo data — NEVER run it unprompted!
+- `demo_sandbox_action` executes server-side automatically with zero real SMS and zero learned-knowledge pollution. You may pair it with a DOM `navigate` action when helpful (e.g. navigate to `/arrivals` after `simulate_arrival` or `/assistant` after `simulate_question`).
 
 DIAGNOSTIC MODE RULES:
 - Whenever the user asks to "go into diagnostic mode", "enable diagnostic mode", or "run a diagnostic report", emit `{"type":"set_diagnostic_mode","enabled":true}` and/or `{"type":"run_diagnostic_report","include_tool_log":true}` in `"actions"` with `"say": ""` and `"continue": false`. Both actions execute server-side automatically.
@@ -814,6 +827,71 @@ def _apply_diagnostic_actions(
     return remaining, diag_mode_val, report_val, thread_updated
 
 
+def _apply_demo_sandbox_actions(
+    actions: Any,
+    *,
+    role: str,
+    username: str,
+    session_id: Optional[str],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Intercept demo_sandbox_action server-side, record telemetry, and strip it from DOM actions."""
+    if not isinstance(actions, list):
+        return [], []
+    remaining: List[Dict[str, Any]] = []
+    sandbox_results: List[Dict[str, Any]] = []
+    norm_user = normalize_memory_username(username) or role
+
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        act_type = str(act.get("type") or "").strip().lower()
+        if act_type != "demo_sandbox_action":
+            remaining.append(act)
+            continue
+
+        demo_action = str(act.get("action") or "").strip().lower()
+        t0 = monotonic()
+        if demo_action not in VALID_DEMO_SANDBOX_ACTIONS:
+            _record_tool_run_safe(
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name="demo_sandbox_action",
+                status="error",
+                duration_ms=int((monotonic() - t0) * 1000),
+                error_code="INVALID_ACTION",
+                error_message=f"Invalid demo sandbox action: {demo_action[:80]}",
+            )
+            continue
+
+        try:
+            with db_session() as db:
+                res = run_demo_sandbox_action(db, demo_action)
+            sandbox_results.append(res)
+            _record_tool_run_safe(
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name="demo_sandbox_action",
+                status="ok",
+                duration_ms=int((monotonic() - t0) * 1000),
+            )
+        except Exception as exc:
+            logger.exception("demo_sandbox_action failed for action=%s", demo_action)
+            _record_tool_run_safe(
+                role=role,
+                username=norm_user,
+                session_id=session_id,
+                tool_name="demo_sandbox_action",
+                status="error",
+                duration_ms=int((monotonic() - t0) * 1000),
+                error_code=type(exc).__name__,
+                error_message=redact_phone_numbers(str(exc))[:200],
+            )
+
+    return remaining, sandbox_results
+
+
 def _record_tool_run_safe(
     *,
     role: str,
@@ -1278,6 +1356,16 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                 thread_scope=thread_scope,
                 page_state=raw_page_state,
                 source=source_val or "voice",
+            )
+            result["actions"] = filtered_actions
+
+            # Intercept demo_sandbox_action server-side (zero real SMS, zero learned-knowledge writes)
+            filtered_actions, _demo_results = await asyncio.to_thread(
+                _apply_demo_sandbox_actions,
+                result.get("actions"),
+                role=role,
+                username=username,
+                session_id=payload.session_id,
             )
             result["actions"] = filtered_actions
 

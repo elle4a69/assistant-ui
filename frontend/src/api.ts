@@ -5947,3 +5947,61 @@ export async function runAdminAssistantSimulation(): Promise<AssistantSimulation
   }
   return response.json();
 }
+
+export type DemoSandboxAction =
+  | 'simulate_booking'
+  | 'simulate_arrival'
+  | 'simulate_overlap_arrival'
+  | 'simulate_question'
+  | 'simulate_end_of_booking'
+  | 'reset_demo';
+
+export interface DemoSandboxStatus {
+  activeDemo: boolean;
+  counts: {
+    bookings: number;
+    arrivalSessions: number;
+    pendingQuestions: number;
+  };
+  bookingIds: string[];
+  sessionIds: string[];
+  questionEventIds: string[];
+}
+
+export interface DemoSandboxRunResponse {
+  ok: boolean;
+  action: DemoSandboxAction;
+  summary: string;
+  bookingId?: string;
+  bookingIds?: string[];
+  sessionId?: string;
+  sessionIds?: string[];
+  requestEventId?: string;
+  status: DemoSandboxStatus;
+}
+
+export async function getDemoSandboxStatus(): Promise<DemoSandboxStatus> {
+  const response = await apiFetch(`${API_BASE}/api/demo-sandbox/status`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load demo sandbox status: ${response.statusText}`));
+  }
+  return response.json();
+}
+
+export async function runDemoSandboxAction(action: DemoSandboxAction): Promise<DemoSandboxRunResponse> {
+  const response = await apiFetch(`${API_BASE}/api/demo-sandbox/run`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Demo sandbox action failed: ${response.statusText}`));
+  }
+  return response.json();
+}

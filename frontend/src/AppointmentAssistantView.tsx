@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Compass,
+  FlaskConical,
   Loader2,
   MessageSquare,
   Mic,
@@ -45,6 +46,7 @@ import {
   useVoice,
   type AgentSpeed,
 } from './ui-agent';
+import DemoSandboxModal from './DemoSandboxModal';
 
 const WALKTHROUGH_INTENT_RE =
   /^(?:please\s+)?(?:show me|walk me through|give me a (?:quick )?tour|tour(?:\s+(?:my|the))?\b|take me to|open (?:the\s+)?[\w\s]+(?:page|tab|screen|view|modal|guide|settings)|navigate to)\b/i;
@@ -116,6 +118,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [sending, setSending] = useState(false);
   const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
   const [ackingAlerts, setAckingAlerts] = useState(false);
+  const [demoSandboxOpen, setDemoSandboxOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef(0);
@@ -647,7 +650,7 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       </div>
 
-      {/* Row 2: Slim Quick-Action Bar (Diagnostics) */}
+      {/* Row 2: Slim Quick-Action Bar (Diagnostics | Demo Controls) */}
       {!isUserAiDisabled && (
         <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-1.5 shrink-0">
           <button
@@ -658,6 +661,15 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           >
             <Activity className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
             <span>Diagnostics</span>
+          </button>
+          <button
+            type="button"
+            data-testid="assistant-demo-controls-btn"
+            onClick={() => setDemoSandboxOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/35 bg-violet-500/15 px-2.5 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/25 cursor-pointer transition-colors"
+          >
+            <FlaskConical className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+            <span>Demo Controls</span>
           </button>
         </div>
       )}
@@ -1188,6 +1200,14 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
           </form>
         </>
       )}
+      <DemoSandboxModal
+        mode="modal"
+        open={demoSandboxOpen}
+        onClose={() => setDemoSandboxOpen(false)}
+        onActionComplete={() => {
+          void loadThread(false);
+        }}
+      />
     </div>
   );
 }

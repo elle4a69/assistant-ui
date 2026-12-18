@@ -1275,7 +1275,7 @@ def send_deferred_arrival_wait_sms(session_id: str, text: str) -> None:
             (thread.customer_phone if thread and thread.customer_phone else None)
             or (booking.customer_phone if booking and booking.customer_phone else None)
         )
-        if not customer_phone:
+        if not customer_phone or str(customer_phone).startswith("demo:"):
             return
         account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
         ms = _dyn("mobilemessage_service", mobilemessage_service)
@@ -2097,11 +2097,12 @@ def process_due_arrival_alerts() -> int:
                     (thread.customer_phone if thread and thread.customer_phone else None)
                     or (booking.customer_phone if booking and booking.customer_phone else None)
                 )
-                if not customer_phone:
-                    logger.warning(
-                        "Deferred arrival wait SMS skipped for session %s: no customer phone",
-                        session.id,
-                    )
+                if not customer_phone or str(customer_phone).startswith("demo:"):
+                    if not customer_phone:
+                        logger.warning(
+                            "Deferred arrival wait SMS skipped for session %s: no customer phone",
+                            session.id,
+                        )
                     continue
 
                 account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
@@ -2272,6 +2273,9 @@ def process_due_arrival_alerts() -> int:
                     (thread.customer_phone if thread and thread.customer_phone else None)
                     or (booking.customer_phone if booking and booking.customer_phone else None)
                 )
+                if str(customer_phone or "").startswith("demo:"):
+                    _clear_ai_lease(session_id, lease_until)
+                    continue
                 account_key = session.sms_account_key or (booking.sms_account_key if booking else None) or "primary"
                 ms = _dyn("mobilemessage_service", mobilemessage_service)
                 reply_msg_id = str(uuid.uuid4())

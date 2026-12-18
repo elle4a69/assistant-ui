@@ -1560,33 +1560,36 @@ def send_admin_arrival_message(
         else None
     )
 
+    is_demo_sandbox = (customer_phone or "").startswith("demo:")
     with OUTBOUND_SMS_SEND_LOCK:
-        if image_payload is not None:
-            raw_bytes, media_type, filename = image_payload
-            attachment = {
-                "contentType": media_type,
-                "name": filename,
-                "data": base64.b64encode(raw_bytes).decode("ascii"),
-            }
-            dispatch_result = ms.send_mms(
-                customer_phone,
-                payload.text,
-                [attachment],
-                idempotency_key=f"arrival-reply:{chat_msg_id}",
-                account_key=account_key,
-            )
-        else:
-            dispatch_result = ms.send_sms(
-                customer_phone,
-                payload.text,
-                idempotency_key=f"arrival-reply:{chat_msg_id}",
-                account_key=account_key,
-            )
-        failure = ms.delivery_error(dispatch_result)
-        if failure:
-            db.rollback()
-            safe_detail = redact_phone_numbers(failure)[:400]
-            raise HTTPException(status_code=502, detail=f"SMS delivery failed: {safe_detail}")
+        dispatch_result = None
+        if not is_demo_sandbox:
+            if image_payload is not None:
+                raw_bytes, media_type, filename = image_payload
+                attachment = {
+                    "contentType": media_type,
+                    "name": filename,
+                    "data": base64.b64encode(raw_bytes).decode("ascii"),
+                }
+                dispatch_result = ms.send_mms(
+                    customer_phone,
+                    payload.text,
+                    [attachment],
+                    idempotency_key=f"arrival-reply:{chat_msg_id}",
+                    account_key=account_key,
+                )
+            else:
+                dispatch_result = ms.send_sms(
+                    customer_phone,
+                    payload.text,
+                    idempotency_key=f"arrival-reply:{chat_msg_id}",
+                    account_key=account_key,
+                )
+            failure = ms.delivery_error(dispatch_result)
+            if failure:
+                db.rollback()
+                safe_detail = redact_phone_numbers(failure)[:400]
+                raise HTTPException(status_code=502, detail=f"SMS delivery failed: {safe_detail}")
 
         image_url: Optional[str] = None
         if image_payload is not None:
@@ -1613,7 +1616,8 @@ def send_admin_arrival_message(
                     provider_message_id=f"arrival-reply:{chat_msg_id}",
                     at=now,
                 )
-                ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
+                if not is_demo_sandbox and dispatch_result is not None:
+                    ms.apply_gateway_dispatch_metadata(outbound_msg, dispatch_result)
                 db.add(outbound_msg)
                 thread.unread_count = 0
                 thread.updated_at = now

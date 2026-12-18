@@ -3040,6 +3040,28 @@
     "response_model": null
   },
   {
+    "path": "/api/demo-sandbox/status",
+    "name": "demo_sandbox_status",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "demo_sandbox_status",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/demo-sandbox/run",
+    "name": "demo_sandbox_run",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "demo_sandbox_run",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/assets",
     "name": "assets",
     "route_type": "Mount",

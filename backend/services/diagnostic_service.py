@@ -66,7 +66,7 @@ EXPECTED_CORE_UI_AGENT_TOOLS: Tuple[str, ...] = (
 )
 
 REGISTERED_UI_AGENT_TOOLS: frozenset[str] = frozenset(
-    EXPECTED_CORE_UI_AGENT_TOOLS + ("set_diagnostic_mode",)
+    EXPECTED_CORE_UI_AGENT_TOOLS + ("set_diagnostic_mode", "demo_sandbox_action")
 )
 
 DIAGNOSTIC_COOLDOWN_SECONDS = 15
