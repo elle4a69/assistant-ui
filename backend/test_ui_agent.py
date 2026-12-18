@@ -780,19 +780,27 @@ def test_rachel_persona_and_full_tori_onboarding_tour():
         assert expected in joined_steps, f"Missing '{expected}' in full_tori_onboarding_tour"
 
     voice_instructions = ui_agent_routes.build_voice_instructions("user")
+    assert len(voice_instructions) < 2000
     assert "Rachel" in voice_instructions
     assert "Tori" in voice_instructions
     assert "Hey Rachel" in voice_instructions
     assert "explicit" in voice_instructions.lower()
-    assert "DO NOT try to narrate the tour yourself" not in voice_instructions
-    assert "session.delegation.created" not in voice_instructions
+    assert "MANDATORY DELEGATION RULE" in voice_instructions
+    assert "session.delegation.created" in voice_instructions
+    assert "APP KNOWLEDGE (v" not in voice_instructions
+    assert "Bird-in-the-Hand" not in voice_instructions
+    assert "Quiet Hours" not in voice_instructions
     assert "Rachel's Full Guided Voice Tour for Tori" not in voice_instructions
 
     admin_voice_instructions = ui_agent_routes.build_voice_instructions("admin")
-    assert "DO NOT try to narrate the tour yourself" not in admin_voice_instructions
-    assert "session.delegation.created" not in admin_voice_instructions
+    assert len(admin_voice_instructions) < 2000
+    assert "MANDATORY DELEGATION RULE" in admin_voice_instructions
+    assert "session.delegation.created" in admin_voice_instructions
+    assert "APP KNOWLEDGE (v" not in admin_voice_instructions
 
     system_prompt = ui_agent_routes.build_system_prompt("user")
+    assert "APP KNOWLEDGE (v" in system_prompt
+    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" in system_prompt
     assert "full_tori_onboarding_tour" in system_prompt
     assert "Rachel's Full Guided Voice Tour for Tori" in system_prompt
 
@@ -1329,3 +1337,93 @@ def test_build_voice_and_system_prompts_respect_diagnostic_mode(isolated_clients
     # Admin remains in normal mode (isolated)
     admin_voice = ui_agent_routes.build_voice_instructions("admin", "admin")
     assert admin_voice != ui_agent_routes.DIAGNOSTIC_VOICE_INSTRUCTIONS
+
+
+def test_voice_instructions_exclude_knowledge_and_memory_while_system_prompt_keeps_all(isolated_clients):
+    """gpt-live-1 stays a lean voice-only relay (<2000 chars); gpt-6-luna keeps full knowledge, mind-map, memories, and recent chat."""
+    from backend.services.rachel_memory_service import save_rachel_memory
+
+    with core_db.db_session() as db:
+        save_rachel_memory(db, "tori", "Tori loves peppermint tea after 4pm", category="preference")
+        db.add(
+            AppointmentAssistantMessage(
+                id="voice-sep-msg-1",
+                sender="user",
+                text="Remember to check my evening schedule",
+                metadata_json=json.dumps({"source": "voice"}),
+            )
+        )
+        db.commit()
+
+    voice_prompt = ui_agent_routes.build_voice_instructions("user", "tori")
+    assert len(voice_prompt) < 2000
+    assert "session.delegation.created" in voice_prompt
+    assert "MANDATORY DELEGATION RULE" in voice_prompt
+    assert "APP KNOWLEDGE (v" not in voice_prompt
+    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" not in voice_prompt
+    assert "peppermint tea" not in voice_prompt
+    assert "evening schedule" not in voice_prompt
+
+    sys_prompt = ui_agent_routes.build_system_prompt("user", "tori")
+    assert "APP KNOWLEDGE (v" in sys_prompt
+    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" in sys_prompt
+    assert "peppermint tea" in sys_prompt
+    assert "evening schedule" in sys_prompt
+
+
+def test_voice_chat_stream_records_voice_reasoning_turn_tool_run(isolated_clients, monkeypatch):
+    """Every successful source='voice' turn in ui_agent_chat_stream logs voice_reasoning_turn in UiAgentToolRun."""
+    from backend.models.domain import UiAgentToolRun
+
+    _admin_client, user_client, _anon_client = isolated_clients
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-voice-obs")
+
+    class _FakeStream:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content='{"say":"All set Tori, opening Bookings now.","actions":[{"type":"navigate","path":"/bookings"}],"continue":false}'
+                        )
+                    )
+                ]
+            )
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            return _FakeStream()
+
+    monkeypatch.setattr(ui_agent_routes, "AsyncOpenAI", _FakeAsyncOpenAI)
+
+    resp = user_client.post(
+        "/api/ui-agent/chat/stream",
+        json={
+            "session_id": "voice-obs-1",
+            "message": "Open Bookings",
+            "source": "voice",
+            "page_state": {"path": "/assistant", "elements": []},
+        },
+    )
+    assert resp.status_code == 200
+
+    with core_db.db_session() as db:
+        turn_runs = (
+            db.query(UiAgentToolRun)
+            .filter(
+                UiAgentToolRun.username == "tori",
+                UiAgentToolRun.session_id == "voice-obs-1",
+                UiAgentToolRun.tool_name == "voice_reasoning_turn",
+            )
+            .all()
+        )
+        assert len(turn_runs) == 1
+        assert turn_runs[0].status == "ok"
+        assert turn_runs[0].duration_ms is not None
+        assert turn_runs[0].duration_ms >= 0

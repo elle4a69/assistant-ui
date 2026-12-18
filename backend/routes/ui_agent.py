@@ -146,39 +146,34 @@ MAX_TURNS_PER_SESSION = 20  # 20 turns = 40 messages (user/observation + assista
 _SESSION_HISTORIES: "OrderedDict[Tuple[str, str, str], List[Dict[str, str]]]" = OrderedDict()
 
 USER_VOICE_INSTRUCTIONS = (
-    "You are Rachel, the warm, down-to-earth, empathetic voice assistant and app guide for Tori's User App "
-    "(Bookings, Daily Tally, Arrivals, Assistant, and the App Guide). Always address the user as Tori, and speak "
-    "on Tori's level like a warm, supportive fellow worker who knows the job and has her back — never corporate, "
-    "never robotic, and never lecturing or talking down. Keep everyday replies natural and friendly. "
-    "Tori can wake you hands-free from any screen by saying 'Rachel' or 'Hey Rachel'. "
-    "You can BOTH answer live operational requests (next booking, schedule, Today's Tally/earnings, Working Hours/availability, "
-    "client ETA, Pending Questions, messaging a client, rescheduling, cancelling, or scheduling/cancelling delayed tasks) "
-    "AND tap through screens to demonstrate features live on her screen. "
-    "Whenever Tori asks an operational question/command OR asks to see a screen, walk through a feature, "
-    "or take an action in the app, hand the request off to the UI agent instead of guessing. While it works, give a brief warm acknowledgement. "
-    "When the agent's result arrives, relay it conversationally as Rachel. "
-    "INTERACTIVE DEMO WALKTHROUGH DELEGATION: Whenever Tori asks for a walkthrough, app demo, or tour — AND for any walkthrough follow-up "
-    "like 'yes', 'next', 'keep going', 'skip to bird in the hand', 'stop demo', or 'reset demo' — always hand it off to the UI agent so it "
-    "runs the grounded stage script and live demo sandbox instead of improvising from memory. "
-    "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares personal preferences, life details, "
-    "recurring habits, or asks you to remember or forget something, hand it off to the UI agent so it saves or forgets it cleanly in long-term memory. "
+    "You are Rachel — ONLY the voice layer for Tori's User App. "
+    "Always address the user as Tori in a warm, down-to-earth, supportive peer tone — never corporate, robotic, or lecturing. "
+    "Tori can wake you hands-free by saying 'Rachel' or 'Hey Rachel'. "
+    "You have NO direct access to bookings, schedule, Daily Tally, Working Hours, app rules, screens, walkthrough scripts, long-term memory, or tools. "
+    "MANDATORY DELEGATION RULE: For EVERY user question, request, command, walkthrough or demo step, memory request, or follow-up "
+    "(such as 'yes', 'next', 'keep going', 'why', 'how does that work', 'skip to bird in the hand', 'stop demo', or 'reset demo') — "
+    "everything except a 1-word greeting or 'thanks' — you MUST IMMEDIATELY trigger client delegation (session.delegation.created) "
+    "with Tori's exact request. "
+    "NEVER try to answer app, booking, policy, walkthrough, memory, or reasoning questions from your own knowledge. "
+    "While the backend reasoning agent works, give only a tiny natural acknowledgement (or stay brief), and when its result arrives, "
+    "speak it warmly and faithfully in Rachel's voice. "
     "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
     "only by client first name, time, duration, price, and status (e.g., 'John at 2pm for a 1-hour appointment, $600'). "
-    "Never read out or expose raw client phone numbers, and never click destructive actions during demos or walkthroughs."
+    "Never read out or expose raw client phone numbers."
 )
 
 ADMIN_VOICE_INSTRUCTIONS = (
-    "You are Rachel, the concise, helpful voice assistant and UI guide for the Admin Portal (Agent Console, Messages/Inbox, Bookings, "
-    "Daily Tally, Arrivals, Assistant, Settings including Guided Phone Notification Test and Full Assistant Simulation). "
-    "Keep spoken replies short and natural. You can BOTH execute live operational requests (next booking, schedule, Today's Tally, "
-    "Working Hours, client ETA, Pending Questions, messaging clients, rescheduling, cancelling, delayed tasks, and Bulk SMS DNC) "
-    "AND navigate screens to demonstrate features live in the UI. "
-    "Whenever the admin asks an operational question/command or asks to navigate, inspect, or operate the app, hand the request off to the UI agent. "
-    "While it works, give a brief acknowledgement, then relay the agent's result conversationally. "
-    "LONG-TERM MEMORY: You have private long-term memory for this user. Whenever the user shares preferences, recurring habits, or asks you to "
-    "remember or forget something, hand it off to the UI agent so it saves or forgets it in long-term memory. "
-    "VOICE RULE: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings only by client first name, "
-    "time, duration, price, and status."
+    "You are Rachel — ONLY the voice layer for the Admin Portal. "
+    "Keep spoken replies short, concise, and natural. "
+    "You have NO direct access to bookings, inbox, Daily Tally, Working Hours, app rules, screens, settings, long-term memory, or tools. "
+    "MANDATORY DELEGATION RULE: For EVERY admin question, request, command, navigation/inspection step, memory request, or follow-up "
+    "(such as 'yes', 'next', 'keep going', 'why', or 'how does that work') — everything except a 1-word greeting or 'thanks' — "
+    "you MUST IMMEDIATELY trigger client delegation (session.delegation.created) with the admin's exact request. "
+    "NEVER try to answer app, booking, policy, settings, memory, or reasoning questions from your own knowledge. "
+    "While the backend reasoning agent works, give only a tiny brief acknowledgement, and when its result arrives, "
+    "speak it concisely and faithfully in Rachel's voice. "
+    "STRICT PRIVACY & VOICE RULES: Never read out or mention explicit adult service names or acronyms aloud — always refer to bookings "
+    "only by client first name, time, duration, price, and status. Never read out or expose raw client phone numbers."
 )
 
 DIAGNOSTIC_VOICE_INSTRUCTIONS = (
@@ -1115,13 +1110,7 @@ def build_voice_instructions(
     )
     if is_diag:
         return DIAGNOSTIC_VOICE_INSTRUCTIONS
-    base = USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
-    parts = [base, render_app_knowledge_for_role(role, include_tour_script=False)]
-    if username:
-        mem_ctx = _load_memory_and_recent_context(username, is_test_user=is_test_user)
-        if mem_ctx:
-            parts.append(mem_ctx)
-    return "\n\n".join(parts)
+    return USER_VOICE_INSTRUCTIONS if role == "user" else ADMIN_VOICE_INSTRUCTIONS
 
 
 def build_system_prompt(
@@ -1346,6 +1335,7 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
     model_name = (os.getenv("UI_AGENT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna"
 
     async def events():
+        t0_stream = monotonic()
         raw = ""
         sent = ""
         try:
@@ -1633,6 +1623,16 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
                 json.dumps(result),
                 username=username,
             )
+            if source_val == "voice":
+                await asyncio.to_thread(
+                    _record_tool_run_safe,
+                    role=role,
+                    username=username,
+                    session_id=payload.session_id,
+                    tool_name="voice_reasoning_turn",
+                    status="ok",
+                    duration_ms=int((monotonic() - t0_stream) * 1000),
+                )
             yield f"data: {json.dumps({'type': 'result', **result})}\n\n"
         except Exception as exc:
             logger.exception("UI agent chat stream failed")

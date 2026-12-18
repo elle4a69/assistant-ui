@@ -326,13 +326,19 @@ def test_rachel_memory_strict_per_user_isolation_and_dedup(tmp_path, monkeypatch
         finally:
             db.close()
 
-        # Verify prompt injection isolation
-        frank_prompt = ui_agent_mod.build_voice_instructions("user", "frank", is_test_user=True)
-        tori_prompt = ui_agent_mod.build_voice_instructions("user", "tori", is_test_user=False)
-        assert "chamomile" not in frank_prompt
-        assert "9pm" not in frank_prompt
-        assert "chamomile" in tori_prompt
-        assert "Backup number" not in tori_prompt
+        # Verify prompt injection isolation (memories belong in gpt-6-luna system prompt, not gpt-live-1 voice relay)
+        frank_sys_prompt = ui_agent_mod.build_system_prompt("user", "frank", is_test_user=True)
+        tori_sys_prompt = ui_agent_mod.build_system_prompt("user", "tori", is_test_user=False)
+        assert "chamomile" not in frank_sys_prompt
+        assert "9pm" not in frank_sys_prompt
+        assert "chamomile" in tori_sys_prompt
+        assert "Backup number" not in tori_sys_prompt
+
+        frank_voice_prompt = ui_agent_mod.build_voice_instructions("user", "frank", is_test_user=True)
+        tori_voice_prompt = ui_agent_mod.build_voice_instructions("user", "tori", is_test_user=False)
+        assert "chamomile" not in frank_voice_prompt
+        assert "chamomile" not in tori_voice_prompt
+        assert "Backup number" not in frank_voice_prompt
     finally:
         engine.dispose()
 

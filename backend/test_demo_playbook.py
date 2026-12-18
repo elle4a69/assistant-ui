@@ -247,10 +247,15 @@ def test_prompts_and_tool_registry_include_mind_map_and_remove_stale_tour_button
     assert "Start Full Guided Voice Tour" not in ui_agent_routes.USER_SYSTEM_PROMPT
     assert "/bookings?tab=availability" not in ui_agent_routes.USER_SYSTEM_PROMPT
 
-    # USER_VOICE_INSTRUCTIONS includes walkthrough follow-up delegation cue and stays lean
+    # USER_VOICE_INSTRUCTIONS includes walkthrough follow-up delegation cue, mandates delegation, and stays lean
     assert "skip to bird in the hand" in ui_agent_routes.USER_VOICE_INSTRUCTIONS.lower()
     assert "reset demo" in ui_agent_routes.USER_VOICE_INSTRUCTIONS.lower()
     assert "Start Full Guided Voice Tour" not in ui_agent_routes.USER_VOICE_INSTRUCTIONS
+    user_voice = ui_agent_routes.build_voice_instructions("user")
+    assert len(user_voice) < 2000
+    assert "session.delegation.created" in user_voice
+    assert "APP KNOWLEDGE (v" not in user_voice
+    assert "INTERACTIVE DEMO WALKTHROUGH MIND MAP" not in user_voice
 
     # Knowledge file also has zero stale button or route references
     knowledge_raw = ui_agent_routes.APP_KNOWLEDGE_PATH.read_text(encoding="utf-8")
@@ -361,6 +366,7 @@ def test_chat_stream_intercepts_get_demo_walkthrough_script_single_hop(playbook_
         by_tool = {r.tool_name: r.status for r in runs}
         assert by_tool.get("get_demo_walkthrough_script") == "ok"
         assert by_tool.get("demo_sandbox_action") == "ok"
+        assert by_tool.get("voice_reasoning_turn") == "ok"
     finally:
         db.close()
 
