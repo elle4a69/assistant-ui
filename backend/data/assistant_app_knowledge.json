@@ -67,7 +67,7 @@
           "tabs": ["Chat", "Questions"],
           "controls": [
             "Direct tab routes: /assistant (Chat tab) and /assistant?tab=questions (Questions tab)",
-            "Docked Rachel Voice Bar: Start Live Voice / Stop Voice (gpt-live-1), Demo Controls button (6-action Programmable Demo Sandbox), live status badge (Listening / Thinking / Speaking), Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
+            "Docked Rachel Voice Bar: Start Live Voice / Stop Voice (gpt-live-1.1), Demo Controls button (6-action Programmable Demo Sandbox), live status badge (Listening / Thinking / Speaking), Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
             "Chat tab: unified persistent thread logging text, Voice (Voice badge), and Walkthrough (Walkthrough badge) exchanges plus actionable case cards",
             "Questions tab (/assistant?tab=questions): pending forwarded client questions (Information Requests) with Save & Reply input that persists durable knowledge to learned_information.jsonl first (demo:* questions stay 100% local with zero SMS and zero saved memory)",
             "Acknowledge Alerts and Refresh buttons"
@@ -77,7 +77,7 @@
       "floating_voice_orb": {
         "visible_on": ["/bookings", "/availability", "/tally", "/arrivals"],
         "hidden_on": ["/assistant"],
-        "behavior": "Operates Rachel (the full gpt-live-1 voice assistant and live UI guide, wake word 'Rachel' / 'Hey Rachel' ON by default) from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
+        "behavior": "Operates Rachel (the full gpt-live-1.1 voice assistant and live UI guide, wake word 'Rachel' / 'Hey Rachel' ON by default) from any non-Assistant screen; every voice and walkthrough exchange is persisted to the /assistant Chat thread."
       }
     },
     "client": {
@@ -260,7 +260,7 @@
         "topic": "Rachel Voice Relay & 6-Action Programmable Demo Sandbox",
         "rules": [
           "Role split: the Tori SMS agents text clients directly and take bookings, while Rachel sits in the middle overseeing every screen (checking schedule, moving bookings, answering questions, sending messages, or running live demos).",
-          "Rachel uses gpt-live-1 as a lean voice relay speaking at a calm, relaxed, unhurried pace, delegating all reasoning and tools to gpt-6-luna. Wake word defaults to 'Rachel' / 'Hey Rachel' (ON by default).",
+          "Rachel uses gpt-live-1.1 as a lean voice relay speaking at a calm, relaxed, unhurried pace, delegating all reasoning and tools to gpt-6-luna. Wake word defaults to 'Rachel' / 'Hey Rachel' (ON by default).",
           "Rachel speaks to Tori as a warm, down-to-earth, empathetic peer who has her back and never reads explicit adult service names aloud (referring to bookings only by client first name, time, duration, price, and status).",
           "Programmable Demo Sandbox provides 6 local zero-SMS demo_sandbox_action tools: simulate_booking, simulate_arrival, simulate_overlap_arrival, simulate_question, simulate_end_of_booking, and reset_demo (with a 1.8s demo siren cap). Stopping voice automatically runs reset_demo if demo rows are active.",
           "Rachel maintains private per-user long-term memory (rachel_memories) and supports an 8-step Diagnostics runbook. Every voice and walkthrough exchange is persisted chronologically to the /assistant Chat thread."

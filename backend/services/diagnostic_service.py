@@ -450,7 +450,7 @@ def run_diagnostic_report(
         key_configured = bool(openai_key_configured)
 
     # Step 1: Session / Transport / Models / Configuration
-    voice_model = (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1"
+    voice_model = (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1.1").strip() or "gpt-live-1.1"
     delegation_model = (os.getenv("UI_AGENT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna"
     workflow_model = (os.getenv("APPOINTMENT_ASSISTANT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna"
     tts_model = (os.getenv("UI_AGENT_TTS_MODEL") or "gpt-4o-mini-tts").strip() or "gpt-4o-mini-tts"

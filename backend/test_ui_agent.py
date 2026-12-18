@@ -169,7 +169,7 @@ def test_openai_live_session_relays_gpt_live_1_and_fails_closed(isolated_clients
         assert req["headers"]["Authorization"] == "Bearer sk-test-live"
         assert req["timeout"] == 20.0
         session_cfg = req["json"]["session"]
-        assert session_cfg["model"] == "gpt-live-1"
+        assert session_cfg["model"] == "gpt-live-1.1"
         assert session_cfg["delegation"] == {"type": "client"}
         assert session_cfg["audio"] == {"output": {"voice": "marin"}}
         assert expected_marker in session_cfg["instructions"]
@@ -1037,7 +1037,7 @@ def test_ui_agent_diagnostics_snapshot_for_admin_user_test_user_and_anon(isolate
         "openaiKeyConfigured": True,
         "uiAgentModel": "gpt-6-luna",
         "appointmentAssistantModel": "gpt-6-luna",
-        "openaiLiveModel": "gpt-live-1",
+        "openaiLiveModel": "gpt-live-1.1",
         "uiAgentTtsModel": "gpt-4o-mini-tts",
     }
     assert d_admin["knowledge"]["loaded"] is True
@@ -1361,7 +1361,7 @@ def test_build_voice_and_system_prompts_respect_diagnostic_mode(isolated_clients
 
 
 def test_voice_instructions_exclude_knowledge_and_memory_while_system_prompt_keeps_all(isolated_clients):
-    """gpt-live-1 stays a lean voice-only relay (<2000 chars); gpt-6-luna keeps full knowledge, mind-map, memories, and recent chat."""
+    """gpt-live-1.1 stays a lean voice-only relay (<2000 chars); gpt-6-luna keeps full knowledge, mind-map, memories, and recent chat."""
     from backend.services.rachel_memory_service import save_rachel_memory
 
     with core_db.db_session() as db:

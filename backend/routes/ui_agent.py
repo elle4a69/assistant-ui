@@ -1136,7 +1136,7 @@ async def ui_agent_openai_live_session(payload: UiAgentSdpIn, request: Request):
     )
     body = {
         "session": {
-            "model": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1",
+            "model": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1.1").strip() or "gpt-live-1.1",
             "instructions": instructions,
             "delegation": {"type": "client"},
             "audio": {"output": {"voice": voice}},
@@ -1642,7 +1642,7 @@ async def ui_agent_diagnostics(request: Request):
             "uiAgentModel": (os.getenv("UI_AGENT_MODEL") or "gpt-6-luna").strip() or "gpt-6-luna",
             "appointmentAssistantModel": (os.getenv("APPOINTMENT_ASSISTANT_MODEL") or "gpt-6-luna").strip()
             or "gpt-6-luna",
-            "openaiLiveModel": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1").strip() or "gpt-live-1",
+            "openaiLiveModel": (os.getenv("OPENAI_LIVE_MODEL") or "gpt-live-1.1").strip() or "gpt-live-1.1",
             "uiAgentTtsModel": (os.getenv("UI_AGENT_TTS_MODEL") or "gpt-4o-mini-tts").strip()
             or "gpt-4o-mini-tts",
         },

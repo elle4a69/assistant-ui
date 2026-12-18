@@ -49,10 +49,10 @@
   - Rings for up to **30 seconds** per burst and re-fires every **90 seconds** (max **10 times** / **15 minutes** past end) until acknowledged.
 
 ### 1.5 Rachel — Unified Voice, Demo Sandbox & Appointment Assistant (`/assistant`)
-The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice assistant and app guide — combining live voice (`gpt-live-1` relay -> `gpt-6-luna` reasoning brain), freeform live UI demonstrations, operational commands, and client Q&A in one unified workspace:
+The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice assistant and app guide — combining live voice (`gpt-live-1.1` relay -> `gpt-6-luna` reasoning brain), freeform live UI demonstrations, operational commands, and client Q&A in one unified workspace:
 - **Role Split**: The Tori SMS agents text clients directly and take bookings, while Rachel sits in the middle overseeing everything from any screen (checking schedule, moving bookings, answering questions, sending messages, or demonstrating how any feature works).
 - **Docked Rachel Voice & Demo Bar**:
-  - **Talk to Rachel / Stop Rachel (`gpt-live-1`)**: Hands-free conversational voice at a calm, relaxed, unhurried pace with live status badge (`Listening` / `Thinking` / `Speaking`) and live caption strip.
+  - **Talk to Rachel / Stop Rachel (`gpt-live-1.1`)**: Hands-free conversational voice at a calm, relaxed, unhurried pace with live status badge (`Listening` / `Thinking` / `Speaking`) and live caption strip.
   - **Demo Controls (Programmable Demo Sandbox)**: Lets Tori or Rachel trigger 6 deterministic, 100% local zero-SMS simulations (`simulate_booking`, `simulate_arrival`, `simulate_overlap_arrival`, `simulate_question`, `simulate_end_of_booking`, `reset_demo`) with a `1.8s` demo siren cap. Stopping voice automatically runs `reset_demo` if any demo items were spawned.
   - **Rachel Settings Popover**: Choose GPT-Live voice (`marin`, `cedar`, `quartz`, `ripple`, `vesper`, `willow`, `stone`, `gleam`, `meridian`, `bossa`, `tempo`, `beacon`, `delta`, `cinder`), toggle Wake Word & phrase (defaults to **`"Rachel"`** / **`"Hey Rachel"`** and **ON by default**), set Auto-Sleep timeout (`Never`, `30s`, `60s`, `2m`, `5m`), and select Walkthrough Speed (`slow`, `realistic`, `fast`).
 - **Freeform Explanations & Live Demos**: Ask Rachel in plain English to explain any feature or walk through the app — she navigates freely (including directly to `/assistant?tab=questions`) and triggers local sandbox demos whenever seeing it live helps, always cleaning up with `reset_demo` when done.
@@ -68,7 +68,7 @@ The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice as
 
 ### 1.6 Cross-Page Floating Rachel Voice Orb
 - Visible on `/bookings`, `/availability`, `/tally`, and `/arrivals`, and automatically hidden on `/assistant` (where Rachel's controls are docked in the top bar).
-- Operates Rachel (`gpt-live-1` voice assistant, default wake word `"Rachel"` / `"Hey Rachel"`, operational tools, and live DOM demos) from any screen, logging every exchange back to `/assistant`.
+- Operates Rachel (`gpt-live-1.1` voice assistant, default wake word `"Rachel"` / `"Hey Rachel"`, operational tools, and live DOM demos) from any screen, logging every exchange back to `/assistant`.
 
 ### 1.7 Notifications, Quiet Hours & Exempt Alerts
 - **Alert Types**: New Booking chime, Client Arrival siren, 2-minute / 6-minute follow-up alarms, 5-minute End of Booking warning, Client Messages, gentle 2-beep Pending Question / Assistant alerts, and Manual Admin Siren.
@@ -141,7 +141,7 @@ The Assistant page is home to **Rachel** — Tori's warm, down-to-earth voice as
 | User & Admin | Availability | `/availability` | User, Admin | Working days/hours; drives Quiet Hours `[shift_start - 30m, shift_end]` |
 | User & Admin | Daily Tally | `/tally` | User, Admin | `confirmedArrived` only; `Net = max(0, Gross - Extras)`, `40% Net = round(Net * 0.4, 2)` |
 | User & Admin | Arrivals | `/arrivals` | User, Admin | `Waiting — In Room Deferred` (`room_end = room_details_sent_at + duration`), 2m/6m/5m-end alarms |
-| User & Admin | Appointment Assistant | `/assistant` (`?tab=questions`) | User, Admin | Docked Rachel `gpt-live-1` Voice Bar, 6-action Demo Sandbox, Chat & Questions tabs |
+| User & Admin | Appointment Assistant | `/assistant` (`?tab=questions`) | User, Admin | Docked Rachel `gpt-live-1.1` Voice Bar, 6-action Demo Sandbox, Chat & Questions tabs |
 | Admin | Agent Console | `/` | Admin | Live AI triage & human review queue |
 | Admin | Coding Agent | `/agent-console` | Admin | Operations coding tasks & deployments |
 | Admin | Messages Inbox | `/chat` | Admin | Manual reply triggers `30 min` background pause; Bulk SMS & DNC |

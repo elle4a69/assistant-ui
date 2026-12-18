@@ -55,6 +55,7 @@ export interface AgentLogItem {
 export interface AgentSendOptions {
   source?: AgentSendSource | 'text';
   onStepSay?: (say: string) => void;
+  onSpeakStep?: (text: string) => Promise<'completed' | 'interrupted' | 'aborted'>;
   onMeta?: (meta: { demoSandboxActive?: boolean }) => void;
 }
 
@@ -213,7 +214,10 @@ export function AgentProvider({
   );
 
   const send = useCallback(
-    async (text: string, { source = 'widget', onStepSay, onMeta }: AgentSendOptions = {}) => {
+    async (
+      text: string,
+      { source = 'widget', onStepSay, onSpeakStep, onMeta }: AgentSendOptions = {},
+    ) => {
       if (busyRef.current || !text.trim()) return null;
       const apiSource: AgentSendSource = source === 'text' ? 'widget' : source;
       busyRef.current = true;
@@ -228,7 +232,9 @@ export function AgentProvider({
         page_state: snapshot(),
         source: apiSource,
       };
-      const said: string[] = [];
+      const unspokenSaid: string[] = [];
+      let spokenStepsCount = 0;
+      let speechInterruptedOrAborted = false;
 
       try {
         for (let step = 0; step < MAX_STEPS && !abortRef.current; step++) {
@@ -260,9 +266,9 @@ export function AgentProvider({
               }),
             );
           }
+          const stepSay = data.say?.trim() || '';
           if (data.say) {
             upsert(() => data.say);
-            said.push(data.say);
             onStepSay?.(data.say);
           }
 
@@ -272,6 +278,23 @@ export function AgentProvider({
             const res = await execute(action);
             log(res.ok ? res.result || 'OK' : `${action.type} failed: ${res.error}`, res.ok);
             results.push(res);
+          }
+
+          if (abortRef.current) {
+            speechInterruptedOrAborted = true;
+            break;
+          }
+
+          if (data.continue && onSpeakStep && stepSay) {
+            setStatus('SPEAKING');
+            const outcome = await onSpeakStep(stepSay);
+            spokenStepsCount += 1;
+            if (outcome !== 'completed' || abortRef.current) {
+              speechInterruptedOrAborted = true;
+              break;
+            }
+          } else if (stepSay) {
+            unspokenSaid.push(stepSay);
           }
 
           if (!data.continue && results.every((r) => r.ok)) {
@@ -289,7 +312,7 @@ export function AgentProvider({
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Something went wrong';
         setMessages((m) => [...m, { role: 'error', text: msg }]);
-        said.push(`Sorry, something went wrong: ${msg}`);
+        unspokenSaid.push(`Sorry, something went wrong: ${msg}`);
       } finally {
         busyRef.current = false;
         setBusy(false);
@@ -297,7 +320,13 @@ export function AgentProvider({
         setHighlight(null);
         setCursor((c) => ({ ...c, visible: false }));
       }
-      return truncateSentenceBounded(said.slice(-2).join(' '));
+      if (speechInterruptedOrAborted || abortRef.current) {
+        return null;
+      }
+      if (unspokenSaid.length === 0) {
+        return spokenStepsCount > 0 ? null : '';
+      }
+      return truncateSentenceBounded(unspokenSaid.slice(-2).join(' '));
     },
     [apiBase, execute, log, snapshot],
   );

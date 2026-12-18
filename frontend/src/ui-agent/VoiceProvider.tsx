@@ -504,8 +504,18 @@ export function VoiceProvider({
       const said = await sendRef.current(text, {
         source: 'voice',
         onMeta: handleDemoMeta,
+        onSpeakStep: async (stepText) => {
+          if (!conn.current) return 'aborted';
+          return conn.current.speakAndWait(stepText, {
+            silenceMs: 1400,
+            maxWaitMs: 45_000,
+          });
+        },
       });
-      reply(said === null ? "I'm still working on the previous request." : said || 'Done.');
+      if (said === null) {
+        return;
+      }
+      reply(said || 'Done.');
     },
     [handleDemoMeta],
   );

@@ -16,7 +16,7 @@ export interface OpenAILiveOptions {
   onEnd: () => void;
 }
 
-export type SpeakAndWaitResult = 'completed' | 'interrupted' | 'aborted' | 'timeout';
+export type SpeakAndWaitResult = 'completed' | 'interrupted' | 'aborted';
 
 export interface SpeakAndWaitOptions {
   silenceMs?: number;
@@ -215,6 +215,7 @@ export const startOpenAILive = async ({
   let lastOutputTranscriptAt = 0;
   let speakingResetTimer: number | null = null;
   const pendingInstructions: string[] = [];
+  const pendingCommentary: string[] = [];
 
   type SpeechWaiter = {
     onOutputDelta: () => void;
@@ -239,6 +240,24 @@ export const startOpenAILive = async ({
       delegation_id: null,
       content: trimmed.slice(0, 2400),
     });
+  };
+
+  const sendCommentary = (content: string, eventId?: string): boolean => {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    const sent = send({
+      type: 'session.commentary.append',
+      event_id: eventId || `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      delegation_id: null,
+      content: trimmed.slice(0, 1800),
+    });
+    if (!sent) {
+      recordRachelDiagEvent(
+        'webrtc_dc_send_dropped',
+        `step_commentary, readyState=${dc.readyState}`,
+      );
+    }
+    return sent;
   };
 
   const cleanup = () => {
@@ -306,6 +325,12 @@ export const startOpenAILive = async ({
           const nextInst = pendingInstructions.shift();
           if (nextInst) {
             sendInstruction(nextInst);
+          }
+        }
+        while (pendingCommentary.length > 0) {
+          const nextComm = pendingCommentary.shift();
+          if (nextComm) {
+            sendCommentary(nextComm);
           }
         }
         onReady?.();
@@ -420,27 +445,27 @@ export const startOpenAILive = async ({
       return true;
     },
     speakAndWait: async (
-      instruction: string,
+      text: string,
       opts: SpeakAndWaitOptions = {},
     ): Promise<SpeakAndWaitResult> => {
       const {
-        silenceMs = 1900,
-        startTimeoutMs = 7000,
-        maxWaitMs = 50000,
+        silenceMs = 1400,
+        startTimeoutMs = 10_000,
+        maxWaitMs = 45_000,
         signal,
       } = opts;
 
-      const trimmed = instruction.trim();
+      const trimmed = text.trim();
       if (!trimmed || ended || signal?.aborted) {
         return 'aborted';
       }
 
       if (started) {
-        if (!sendInstruction(trimmed)) {
+        if (!sendCommentary(trimmed)) {
           return 'aborted';
         }
       } else {
-        pendingInstructions.push(trimmed);
+        pendingCommentary.push(trimmed);
       }
 
       let startTimer: number | null = null;
@@ -474,13 +499,13 @@ export const startOpenAILive = async ({
           startTimer = window.setTimeout(() => {
             startTimer = null;
             if (!outputStarted) {
-              finish('timeout');
+              finish('aborted');
             }
           }, startTimeoutMs);
 
           maxTimer = window.setTimeout(() => {
             maxTimer = null;
-            finish(outputStarted ? 'completed' : 'timeout');
+            finish('aborted');
           }, maxWaitMs);
 
           waiter = {
@@ -496,7 +521,6 @@ export const startOpenAILive = async ({
               armSilenceTimer();
             },
             onInputDelta: (delta: string) => {
-              if (!outputStarted) return;
               interruptText += delta;
               if (interruptText.trim().length >= 2) {
                 finish('interrupted');
