@@ -65,6 +65,8 @@ try:
     from backend.services.booking_service import (
         load_working_hours,
         build_broad_availability_guidance,
+        get_max_booking_days_ahead,
+        get_min_booking_notice_minutes,
     )
     from backend.services.knowledge_service import match_qa_rule
     from backend.services.learning_service import curate_message_learning, save_ai_response_correction_learning, save_edited_draft_learning
@@ -118,6 +120,8 @@ except ImportError:
     from services.booking_service import (
         load_working_hours,
         build_broad_availability_guidance,
+        get_max_booking_days_ahead,
+        get_min_booking_notice_minutes,
     )
     from services.knowledge_service import match_qa_rule
     from services.learning_service import curate_message_learning, save_ai_response_correction_learning, save_edited_draft_learning
@@ -709,16 +713,20 @@ def handle_locanto_message(payload: LocantoMessagePayload, db: Session = Depends
             # B. Query next 3 available slots
             from zoneinfo import ZoneInfo
             tz_hobart = ZoneInfo("Australia/Hobart")
-            dt = datetime.now(tz_hobart)
+            min_notice = _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)()
+            max_days_ahead = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
+            dt = datetime.now(tz_hobart) + timedelta(minutes=min_notice)
+            if dt.second or dt.microsecond:
+                dt = dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
             minutes = 15 * ((dt.minute + 14) // 15)
             dt = dt.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
 
             wh = load_working_hours()
             wh_by_day = {entry["day"]: entry for entry in wh}
 
-            busy_slots = calendar_service.get_busy_slots(dt, dt + timedelta(days=14))
+            limit_dt = dt + timedelta(days=max_days_ahead)
+            busy_slots = calendar_service.get_busy_slots(dt, limit_dt)
             free_slots = []
-            limit_dt = dt + timedelta(days=14)
             while dt < limit_dt and len(free_slots) < 3:
                 day_name = DAY_NAMES[dt.weekday()]
                 day_cfg = wh_by_day.get(day_name)

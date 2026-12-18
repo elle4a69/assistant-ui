@@ -177,6 +177,66 @@ class SupersededCustomerTurn(Exception):
     """Stop work whose source message is no longer the newest customer turn."""
 
 
+_SMS_MODEL_MAX_ATTEMPTS = 3
+_SMS_MODEL_RETRY_DELAYS = (1.0, 2.0)
+
+
+def _get_sms_model_name() -> str:
+    """Return the configured OpenAI model name for conversational SMS replies."""
+    return (os.getenv("OPENAI_SMS_MODEL") or "gpt-5.6-terra").strip() or "gpt-5.6-terra"
+
+
+def _is_transient_openai_error(exc: Exception) -> bool:
+    """Return True only for transient OpenAI / network exceptions safe to retry."""
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code == 429 or status_code >= 500
+    try:
+        import openai as _openai
+        transient_types = (
+            _openai.RateLimitError,
+            _openai.APITimeoutError,
+            _openai.APIConnectionError,
+            _openai.InternalServerError,
+        )
+        if isinstance(exc, transient_types):
+            return True
+        if isinstance(exc, _openai.APIStatusError):
+            return False
+    except ImportError:
+        pass
+    return isinstance(exc, (TimeoutError, ConnectionError))
+
+
+def _create_responses_with_retry(
+    ai_client: Any,
+    *,
+    retry_state: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> Any:
+    """Call ai_client.responses.create with bounded retry on transient errors only."""
+    max_attempts = max(1, int(_SMS_MODEL_MAX_ATTEMPTS))
+    delays = _SMS_MODEL_RETRY_DELAYS
+    for attempt in range(1, max_attempts + 1):
+        if retry_state is not None:
+            retry_state["attempts"] = retry_state.get("attempts", 0) + 1
+        try:
+            return ai_client.responses.create(**kwargs)
+        except Exception as exc:
+            if attempt >= max_attempts or not _is_transient_openai_error(exc):
+                raise
+            delay = delays[attempt - 1] if (attempt - 1) < len(delays) else delays[-1]
+            logger.warning(
+                "Transient OpenAI SMS error on attempt %d/%d (%s); retrying in %.1fs",
+                attempt,
+                max_attempts,
+                type(exc).__name__,
+                delay,
+            )
+            if delay > 0:
+                time.sleep(delay)
+
+
 def sanitize_outgoing_urls(text: Optional[str]) -> Optional[str]:
     """Apply final SMS typography and URL safety rules."""
     if not text:
@@ -291,10 +351,30 @@ def build_model_instructions(
     Booking replies must never ask for a secondary confirmation after the
     customer has supplied the exact service, time, and name.
     """
+    min_notice_loader = _dyn("get_min_booking_notice_minutes", None)
+    if min_notice_loader is None:
+        try:
+            from backend.services.booking_service import get_min_booking_notice_minutes as min_notice_loader
+        except ImportError:
+            from services.booking_service import get_min_booking_notice_minutes as min_notice_loader
+    try:
+        min_notice_minutes = max(0, int(min_notice_loader()))
+        live_notice_instruction = (
+            "Live booking setting: the minimum booking advance notice is currently "
+            f"{min_notice_minutes} minutes, from Settings. Treat this as authoritative "
+            "rather than assuming a default."
+        )
+    except (TypeError, ValueError):
+        live_notice_instruction = (
+            "Booking advance notice is controlled by the live Settings value. "
+            "Use the booking discovery tools rather than assuming a default."
+        )
+
     sections = [
         system_prompt,
         _dyn("AVAILABILITY_REPLY_POLICY", AVAILABILITY_REPLY_POLICY),
         _dyn("BOOKING_AVAILABILITY_SAFETY_POLICY", BOOKING_AVAILABILITY_SAFETY_POLICY),
+        live_notice_instruction,
         _dyn("RETRIEVED_BUSINESS_CONTEXT_POLICY", RETRIEVED_BUSINESS_CONTEXT_POLICY),
         _dyn("SERVICE_AND_BOOKING_CONVERSATION_POLICY", SERVICE_AND_BOOKING_CONVERSATION_POLICY),
         _dyn("RELEVANCE_AND_THREAD_FLOW_POLICY", RELEVANCE_AND_THREAD_FLOW_POLICY),
@@ -2047,20 +2127,39 @@ def run_sms_reply_logic(
         except ImportError:
             from services.booking_service import parse_customer_requested_slot as parse_requested_slot_fn
 
+    now_utc = now_local.astimezone(timezone.utc).replace(tzinfo=None)
     requested_slot = parse_requested_slot_fn(effective_body, burst_received_at) if callable(parse_requested_slot_fn) else None
     exact_lookup_results: Dict[tuple[str, str, str, int, str], Dict[str, Any]] = {}
     pending_service_state: Optional[Dict[str, Any]] = None
+    cleared_pending_service_slot: Optional[tuple[str, str]] = None
     try:
         candidate_state = json.loads(thread.pending_booking or "")
         if isinstance(candidate_state, dict) and candidate_state.get("state") == "awaiting_service":
-            pending_service_state = candidate_state
-            parse_dt_fn = _dyn("parse_business_datetime", None)
-            if parse_dt_fn is None:
+            created_at_raw = candidate_state.get("created_at")
+            state_expired = False
+            if created_at_raw:
                 try:
-                    from backend.services.booking_service import parse_business_datetime as parse_dt_fn
-                except ImportError:
-                    from services.booking_service import parse_business_datetime as parse_dt_fn
-            requested_slot = parse_dt_fn(candidate_state["requested_slot"]) if callable(parse_dt_fn) else None
+                    norm_created = str(created_at_raw)
+                    if norm_created.endswith("Z"):
+                        norm_created = norm_created[:-1] + "+00:00"
+                    created_dt = datetime.fromisoformat(norm_created)
+                    if created_dt.tzinfo is not None:
+                        created_dt = created_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                    if now_utc - created_dt > timedelta(hours=2):
+                        state_expired = True
+                except (TypeError, ValueError):
+                    state_expired = True
+            if state_expired:
+                thread.pending_booking = None
+            else:
+                pending_service_state = candidate_state
+                parse_dt_fn = _dyn("parse_business_datetime", None)
+                if parse_dt_fn is None:
+                    try:
+                        from backend.services.booking_service import parse_business_datetime as parse_dt_fn
+                    except ImportError:
+                        from services.booking_service import parse_business_datetime as parse_dt_fn
+                requested_slot = parse_dt_fn(candidate_state["requested_slot"]) if callable(parse_dt_fn) else None
     except (TypeError, ValueError, KeyError, json.JSONDecodeError):
         pass
     precomputed_reply: Optional[str] = None
@@ -2071,9 +2170,9 @@ def run_sms_reply_logic(
         load_services_fn = _dyn("load_line_services", None)
         if load_services_fn is None:
             try:
-                from backend.core.clients import load_line_services as load_services_fn
+                from backend.services.settings_service import load_line_services as load_services_fn
             except ImportError:
-                from core.clients import load_line_services as load_services_fn
+                from services.settings_service import load_line_services as load_services_fn
         line_services = load_services_fn(thread.sms_account_key) if callable(load_services_fn) else []
 
         explicit_service_fn = _dyn("explicitly_requested_service", None)
@@ -2083,6 +2182,24 @@ def run_sms_reply_logic(
             except ImportError:
                 from services.booking_service import explicitly_requested_service as explicit_service_fn
         service = explicit_service_fn(effective_body, line_services) if callable(explicit_service_fn) else None
+        if not service and callable(explicit_service_fn) and line_services:
+            for recent_msg in reversed(history_msgs[-8:]):
+                recent_at = getattr(recent_msg, "at", None)
+                if isinstance(recent_at, datetime):
+                    recent_at_naive = (
+                        recent_at.astimezone(timezone.utc).replace(tzinfo=None)
+                        if recent_at.tzinfo is not None
+                        else recent_at
+                    )
+                    if now_utc - recent_at_naive > timedelta(hours=2):
+                        continue
+                recent_text = str(getattr(recent_msg, "text", "") or "")
+                if not recent_text.strip():
+                    continue
+                recovered = explicit_service_fn(recent_text, line_services)
+                if recovered:
+                    service = recovered
+                    break
 
         customer_slot_label_fn = _dyn("customer_slot_label", None)
         if customer_slot_label_fn is None:
@@ -2093,12 +2210,17 @@ def run_sms_reply_logic(
 
         slot_label = customer_slot_label_fn(requested_slot) if callable(customer_slot_label_fn) else str(requested_slot)
         if not service:
-            thread.pending_booking = json.dumps({
-                "state": "awaiting_service", "requested_slot": requested_slot.isoformat(),
-                "sms_account_key": thread.sms_account_key, "created_at": datetime.utcnow().isoformat(),
-            })
-            interpreted_slot = requested_slot.isoformat()
-            precomputed_reply = f"What service would you like for {slot_label}?"
+            if not pending_service_state:
+                thread.pending_booking = json.dumps({
+                    "state": "awaiting_service", "requested_slot": requested_slot.isoformat(),
+                    "sms_account_key": thread.sms_account_key, "created_at": now_utc.isoformat(),
+                })
+                interpreted_slot = requested_slot.isoformat()
+                precomputed_reply = f"What service would you like for {slot_label}?"
+            else:
+                thread.pending_booking = None
+                interpreted_slot = requested_slot.isoformat()
+                cleared_pending_service_slot = (slot_label, requested_slot.isoformat())
         else:
             service_id = str(service["id"])
             lookup_id = str(uuid.uuid4())
@@ -2236,9 +2358,27 @@ def run_sms_reply_logic(
         "No generic appointment times are supplied here. Do not infer availability from this text. "
         "Select the exact service, then call get_times_today, get_times_tomorrow, or "
         "get_next_available. Those service-specific complete appointment times are authoritative. "
-        "Do not mention internal calendar increments or call them slots in the customer reply."
+        "Do not mention internal calendar increments or call them slots in the customer reply. "
+        "For broad or 'any time' requests, summarize contiguous_ranges naturally (for example, "
+        "'I'm free from 9:45pm onwards tonight - what time suits you?' or 'I'm wide open tomorrow, "
+        "what time works for you?'). NEVER list consecutive 15-minute increments (like 9:45, 10:00, "
+        "10:15, 10:30) when a wide contiguous window is open, NEVER present the earliest few slots "
+        "(like 12am to 2am) as the whole day's availability, and do not offer 12am-6am unless the "
+        "client specifically asked for late-night or overnight. Only list individual times when there "
+        "are only a few scattered gaps or the client asks for specific options (offering a spread "
+        "across reasonable hours). When small_hours is true (message arrived before 6:00am) and the "
+        "client says 'tomorrow', clarify whether they mean later today (the current weekday) or the "
+        "next calendar day."
     )
     slots_str += f"\n{booking_guidance}"
+    if cleared_pending_service_slot:
+        cleared_slot_label, cleared_slot_iso = cleared_pending_service_slot
+        slots_str += (
+            f"\nPreviously requested appointment time: {cleared_slot_label} ({cleared_slot_iso}). "
+            "The customer was already asked which service they wanted. Resolve any slang, paraphrase, "
+            "or question naturally using list_booking_services / check_exact_time, or answer their "
+            "complaint directly without repeating the same question."
+        )
     if chronological_state:
         slots_str += (
             "\nChronological account-bound booking state: the customer supplied a name after being asked "
@@ -2320,6 +2460,10 @@ def run_sms_reply_logic(
         print(f"[QA Rules Match] Trigger matched. Using pre-configured reply.")
 
     queued_photo_ids: List[str] = []
+    last_model_error_class: Optional[str] = None
+    last_model_error_message: Optional[str] = None
+    model_attempts: int = 0
+    retry_state: Dict[str, Any] = {"attempts": 0}
     ai_client = _dyn("openai_client", openai_client)
     if not assistant_reply and ai_client:
         try:
@@ -2493,14 +2637,18 @@ def run_sms_reply_logic(
                 include_timestamps=True,
             )
 
-            response = ai_client.responses.create(
-                model="gpt-5.6-terra",
+            sms_model_name = _get_sms_model_name()
+            response = _create_responses_with_retry(
+                ai_client,
+                retry_state=retry_state,
+                model=sms_model_name,
                 instructions=instructions,
                 input=input_history,
                 tools=flat_tools,
                 tool_choice="required" if booking_or_availability_turn else "auto",
                 store=False,
             )
+            model_attempts = int(retry_state.get("attempts", 0))
 
             source_message_id = audit.get("source_message_id") or ""
             max_tool_rounds = 6
@@ -2529,8 +2677,10 @@ def run_sms_reply_logic(
                         and delayed_correction_retries < 2
                     ):
                         delayed_correction_retries += 1
-                        response = ai_client.responses.create(
-                            model="gpt-5.6-terra",
+                        response = _create_responses_with_retry(
+                            ai_client,
+                            retry_state=retry_state,
+                            model=sms_model_name,
                             instructions=(
                                 instructions
                                 + "\n\nCorrection: the original requested time has passed. Briefly say you "
@@ -2542,6 +2692,7 @@ def run_sms_reply_logic(
                             tool_choice="auto",
                             store=False,
                         )
+                        model_attempts = int(retry_state.get("attempts", 0))
                         continue
                     if (
                         booking_or_availability_turn
@@ -2551,8 +2702,10 @@ def run_sms_reply_logic(
                         and redundant_confirmation_retries < 2
                     ):
                         redundant_confirmation_retries += 1
-                        response = ai_client.responses.create(
-                            model="gpt-5.6-terra",
+                        response = _create_responses_with_retry(
+                            ai_client,
+                            retry_state=retry_state,
+                            model=sms_model_name,
                             instructions=(
                                 instructions
                                 + "\n\nCorrection: never ask for an extra confirmation or tell the "
@@ -2565,7 +2718,17 @@ def run_sms_reply_logic(
                             tool_choice="required",
                             store=False,
                         )
+                        model_attempts = int(retry_state.get("attempts", 0))
                         continue
+                    if not (candidate_reply or "").strip():
+                        rejected_reply_reason = "empty_model_output"
+                        assistant_reply = None
+                        logger.warning(
+                            "OpenAI SMS reply returned empty output_text on thread=%s attempts=%s",
+                            thread_id,
+                            model_attempts,
+                        )
+                        break
                     assistant_reply = candidate_reply
                     break
                 if tool_round >= max_tool_rounds:
@@ -3043,18 +3206,30 @@ def run_sms_reply_logic(
 
                 db.flush()
 
-                response = ai_client.responses.create(
-                    model="gpt-5.6-terra",
+                response = _create_responses_with_retry(
+                    ai_client,
+                    retry_state=retry_state,
+                    model=sms_model_name,
                     instructions=instructions,
                     input=input_history,
                     tools=flat_tools,
                     store=False,
                 )
+                model_attempts = int(retry_state.get("attempts", 0))
 
         except SupersededCustomerTurn:
             assistant_reply = None
         except Exception as e:
-            print(f"OpenAI error: {e}. No reply was created or sent.")
+            last_model_error_class = type(e).__name__
+            raw_err = re.sub(r"\s+", " ", str(e) or "").strip()
+            last_model_error_message = (raw_err[:240] if raw_err else last_model_error_class)
+            model_attempts = int(retry_state.get("attempts", model_attempts or 1))
+            logger.exception(
+                "OpenAI SMS reply failed on thread=%s attempts=%s error_class=%s",
+                thread_id,
+                model_attempts,
+                last_model_error_class,
+            )
             assistant_reply = None
 
     if assistant_reply:
@@ -3172,26 +3347,61 @@ def run_sms_reply_logic(
             Message.thread_id == thread.id,
             Message.role == "customer",
         ).order_by(Message.at.desc(), Message.id.desc()).first()
+        failure_meta: Dict[str, Any] = {
+            "reason": rejected_reply_reason or "AI response unavailable; nothing was created or sent",
+            "message_id": latest_cust_msg.id if latest_cust_msg else None,
+        }
+        error_extra: Dict[str, Any] = {}
+        if last_model_error_class:
+            failure_meta["error_class"] = last_model_error_class
+            error_extra["error_class"] = last_model_error_class
+        if last_model_error_message:
+            failure_meta["error_message"] = last_model_error_message
+            error_extra["error_message"] = last_model_error_message
+        if model_attempts:
+            failure_meta["model_attempts"] = model_attempts
+            error_extra["model_attempts"] = model_attempts
         db.add(ThreadEvent(
             id=str(uuid.uuid4()),
             thread_id=thread.id,
             type="ai-reply-failed",
             agent_id=None,
-            meta=json.dumps({
-                "reason": rejected_reply_reason or "AI response unavailable; nothing was created or sent",
-                "message_id": latest_cust_msg.id if latest_cust_msg else None,
-            }),
+            meta=json.dumps(failure_meta),
             at=datetime.utcnow(),
         ))
+        failure_result_code = (
+            "empty_model_output"
+            if rejected_reply_reason == "empty_model_output"
+            else ("reply_rejected" if rejected_reply_reason else "model_unavailable")
+        )
         if callable(add_decision_fn):
-            add_decision_fn(
-                db, thread, audit,
-                result_code="reply_rejected" if rejected_reply_reason else "model_unavailable",
-                interpreted_slot=interpreted_slot,
-                pending_before=pending_booking_at_turn_start,
-                generated_reply_message_id=None,
-            )
+            decision_kwargs: Dict[str, Any] = {
+                "result_code": failure_result_code,
+                "interpreted_slot": interpreted_slot,
+                "pending_before": pending_booking_at_turn_start,
+                "generated_reply_message_id": None,
+            }
+            if error_extra:
+                decision_kwargs["extra_meta"] = error_extra
+            add_decision_fn(db, thread, audit, **decision_kwargs)
         db.commit()
+        if not is_simulation:
+            alert_source_id = (
+                audit.get("source_message_id")
+                or (latest_cust_msg.id if latest_cust_msg else None)
+                or str(uuid.uuid4())
+            )
+            alert_detail = (
+                last_model_error_class
+                or rejected_reply_reason
+                or "model_unavailable"
+            )
+            _send_review_notification(
+                thread_id=thread.id,
+                sms_account_key=thread.sms_account_key or "primary",
+                source_key=f"ai-reply-failed:{alert_source_id}",
+                reason=f"Customer message went unanswered (AI reply failed: {alert_detail}).",
+            )
         return booking_confirmed, slots_presented
 
     assistant_reply = sanitize_outgoing_urls(assistant_reply)

@@ -96,6 +96,7 @@ try:
         booking_availability_error,
         booking_notification_snapshot,
         has_overlapping_other_booking,
+        get_max_booking_days_ahead,
         load_availability_config,
         load_working_hours,
         normalize_min_booking_notice_minutes,
@@ -204,6 +205,7 @@ except ImportError:
         booking_availability_error,
         booking_notification_snapshot,
         has_overlapping_other_booking,
+        get_max_booking_days_ahead,
         load_availability_config,
         load_working_hours,
         normalize_min_booking_notice_minutes,
@@ -624,7 +626,7 @@ def get_arrival_reschedule_slots(payload: ArrivalTokenInput, db: Session = Depen
 
     avail_loader = _dyn("load_availability_config", load_availability_config)
     avail_config = avail_loader() if callable(avail_loader) else {}
-    max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
+    max_days_ahead = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
     min_notice = normalize_min_booking_notice_minutes(
         avail_config.get("minBookingNoticeMinutes")
     )

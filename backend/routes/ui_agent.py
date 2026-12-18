@@ -57,6 +57,7 @@ try:
         save_rachel_memory,
     )
     from backend.services.settings_service import load_all_line_services, load_service_addons
+    from backend.services.booking_service import get_min_booking_notice_minutes
     from backend.services.user_service import load_user_app_config, redact_phone_numbers
 except ImportError:
     from core.database import db_session
@@ -96,6 +97,7 @@ except ImportError:
         save_rachel_memory,
     )
     from services.settings_service import load_all_line_services, load_service_addons
+    from services.booking_service import get_min_booking_notice_minutes
     from services.user_service import load_user_app_config, redact_phone_numbers
 
 logger = logging.getLogger(__name__)
@@ -1123,6 +1125,20 @@ def render_app_knowledge_for_role(
     playbooks_map = data["walkthrough_playbooks"]
 
     lines: List[str] = [f"APP KNOWLEDGE (v{data.get('version', 'unknown')} | TZ: {data.get('timezone', 'Australia/Hobart')}):"]
+    try:
+        min_booking_notice_minutes = int(get_min_booking_notice_minutes())
+    except Exception:
+        logger.exception("Failed to load live minimum booking advance notice setting")
+        lines.append(
+            "- Live booking setting: minimum booking advance notice is currently unavailable "
+            "or invalid from Settings. Do NOT guess or assume a number; advise checking Settings."
+        )
+    else:
+        lines.append(
+            "- Live booking setting: minimum booking advance notice is currently "
+            f"{max(0, min_booking_notice_minutes)} minutes, from Settings. "
+            "Treat this value as authoritative rather than assuming a default."
+        )
 
     # 1. User surface (visible to both user and admin)
     user_surface = surfaces["user"]

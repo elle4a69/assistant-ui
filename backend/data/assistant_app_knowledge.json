@@ -201,7 +201,7 @@
       {
         "topic": "Early Client Arrival & Check-In Window",
         "rules": [
-          "Minimum booking advance notice defaults to 30 minutes.",
+          "Minimum booking advance notice is controlled in Settings; use the live configured value supplied in the agent context.",
           "The client check-in window defaults to 30 minutes before through 30 minutes after booking start.",
           "Before the window opens, the client sees a 'Check-In Not Open Yet' modal and the 'I've arrived' button auto-unlocks on the exact second the window opens (now >= windowOpensAt). After the window closes, clients see 'Window Closed'.",
           "Client-initiated Reschedule and Cancel buttons live under Check-In with confirmation modals and send immediate SMS confirmations for client-initiated changes only."

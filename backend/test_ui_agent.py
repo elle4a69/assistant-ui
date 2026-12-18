@@ -665,6 +665,15 @@ def test_app_knowledge_loader_and_role_filtering(tmp_path):
         ui_agent_routes.load_assistant_app_knowledge(bad_file)
 
 
+def test_app_knowledge_injects_live_minimum_booking_notice(monkeypatch):
+    monkeypatch.setattr(ui_agent_routes, "get_min_booking_notice_minutes", lambda: 15)
+
+    prompt = ui_agent_routes.build_system_prompt("user")
+
+    assert "minimum booking advance notice is currently 15 minutes, from Settings" in prompt
+    assert "Minimum booking advance notice defaults to 30 minutes." not in prompt
+
+
 def test_sanitize_voice_text_and_page_state_strips_explicit_services(monkeypatch):
     monkeypatch.setattr(
         ui_agent_routes,

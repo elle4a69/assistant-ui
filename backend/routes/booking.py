@@ -39,6 +39,7 @@ try:
         BOOKING_PROVIDERS,
         load_working_hours,
         load_availability_config,
+        get_max_booking_days_ahead,
         normalize_min_booking_notice_minutes,
         _booking_reminder_parts,
         build_booking_time_tokens,
@@ -83,6 +84,7 @@ except ImportError:
         BOOKING_PROVIDERS,
         load_working_hours,
         load_availability_config,
+        get_max_booking_days_ahead,
         normalize_min_booking_notice_minutes,
         _booking_reminder_parts,
         build_booking_time_tokens,
@@ -575,7 +577,7 @@ def get_free_slots_endpoint(
 ):
     avail_loader = _dyn("load_availability_config", load_availability_config)
     avail_config = avail_loader() if callable(avail_loader) else {}
-    max_days_ahead = int(avail_config.get("maxDaysAhead", 14))
+    max_days_ahead = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
     min_notice = normalize_min_booking_notice_minutes(
         avail_config.get("minBookingNoticeMinutes")
     )

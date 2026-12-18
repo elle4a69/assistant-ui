@@ -76,8 +76,11 @@ try:
         save_daily_agent_note,
     )
     from backend.services.booking_service import (
+        DEFAULT_MAX_DAYS_AHEAD,
         DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
+        get_max_booking_days_ahead,
         load_working_hours,
+        normalize_max_days_ahead,
         normalize_min_booking_notice_minutes,
     )
     from backend.services.user_service import (
@@ -164,8 +167,11 @@ except ImportError:
         save_daily_agent_note,
     )
     from services.booking_service import (
+        DEFAULT_MAX_DAYS_AHEAD,
         DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
+        get_max_booking_days_ahead,
         load_working_hours,
+        normalize_max_days_ahead,
         normalize_min_booking_notice_minutes,
     )
     from services.user_service import (
@@ -772,7 +778,11 @@ def get_availability_settings():
                 data = json.load(f)
                 if isinstance(data, dict) and "weeklyHours" in data:
                     return {
-                        "maxDaysAhead": int(data.get("maxDaysAhead", 14)),
+                        "maxDaysAhead": (
+                            normalize_max_days_ahead(data["maxDaysAhead"])
+                            if "maxDaysAhead" in data
+                            else DEFAULT_MAX_DAYS_AHEAD
+                        ),
                         "minBookingNoticeMinutes": normalize_min_booking_notice_minutes(
                             data.get("minBookingNoticeMinutes")
                         ),
@@ -810,7 +820,7 @@ def get_availability_settings():
         })
 
     config = {
-        "maxDaysAhead": 14,
+        "maxDaysAhead": DEFAULT_MAX_DAYS_AHEAD,
         "minBookingNoticeMinutes": DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
         "weeklyHours": weekly_hours,
     }
@@ -902,7 +912,7 @@ def save_working_hours(payload: WorkingHoursInput):
         # updating each day's open, close, enabled, and expanding open..close
         # into 30-minute interval slots for that day, preserving maxDaysAhead
         # and minBookingNoticeMinutes.
-        max_days_ahead = 14
+        max_days_ahead = DEFAULT_MAX_DAYS_AHEAD
         min_notice_minutes = DEFAULT_MIN_BOOKING_NOTICE_MINUTES
         avail_path = AVAILABILITY_CONFIG_PATH
         if os.path.exists(avail_path):
@@ -910,7 +920,11 @@ def save_working_hours(payload: WorkingHoursInput):
                 with open(avail_path, "r", encoding="utf-8") as f:
                     existing_cfg = json.load(f)
                     if isinstance(existing_cfg, dict):
-                        max_days_ahead = int(existing_cfg.get("maxDaysAhead", 14))
+                        max_days_ahead = (
+                            normalize_max_days_ahead(existing_cfg["maxDaysAhead"])
+                            if "maxDaysAhead" in existing_cfg
+                            else DEFAULT_MAX_DAYS_AHEAD
+                        )
                         min_notice_minutes = normalize_min_booking_notice_minutes(
                             existing_cfg.get("minBookingNoticeMinutes")
                         )

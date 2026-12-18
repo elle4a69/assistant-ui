@@ -1,5 +1,6 @@
 import os
 import json
+import main as main_module
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -82,6 +83,14 @@ def test_legacy_style_examples_are_disabled_by_default():
     instructions = build_model_instructions("Be natural.", [])
     assert instructions.startswith("Be natural.")
     assert AVAILABILITY_REPLY_POLICY in instructions
+
+
+def test_model_instructions_use_live_minimum_booking_notice(monkeypatch):
+    monkeypatch.setattr(main_module, "get_min_booking_notice_minutes", lambda: 15)
+
+    instructions = build_model_instructions("Be natural.", [])
+
+    assert "minimum booking advance notice is currently 15 minutes, from Settings" in instructions
 
 
 def test_model_instructions_require_direct_context_answers_and_in_chat_booking():

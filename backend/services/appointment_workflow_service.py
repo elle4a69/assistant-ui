@@ -56,6 +56,7 @@ try:
         _write_sent_booking_reminders,
         booking_availability_error,
         current_business_time,
+        get_max_booking_days_ahead,
         has_overlapping_other_booking,
         load_availability_config,
         load_working_hours,
@@ -107,6 +108,7 @@ except ImportError:
         _write_sent_booking_reminders,
         booking_availability_error,
         current_business_time,
+        get_max_booking_days_ahead,
         has_overlapping_other_booking,
         load_availability_config,
         load_working_hours,
@@ -1194,8 +1196,9 @@ def _execute_reschedule_under_lock(
         if now_utc.tzinfo is None
         else now_utc.astimezone(TZ_HOBART)
     )
-    if new_start_hobart > now_hobart_aware + timedelta(days=180):
-        return False, "Requested reschedule time is more than 180 days in the future."
+    max_days = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
+    if new_start_hobart > now_hobart_aware + timedelta(days=max_days):
+        return False, f"Requested reschedule time is more than {max_days} days in the future."
 
     cal_lock = _dyn("CALENDAR_MUTATION_LOCK", CALENDAR_MUTATION_LOCK)
     account_key = booking.sms_account_key or case.sms_account_key or "primary"

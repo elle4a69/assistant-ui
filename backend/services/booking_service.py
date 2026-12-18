@@ -122,6 +122,9 @@ MIN_BOOKING_REMINDER_LEAD_TIME = timedelta(hours=2)
 DEFAULT_MIN_BOOKING_NOTICE_MINUTES = 30
 MIN_BOOKING_NOTICE_MINUTES_MIN = 0
 MIN_BOOKING_NOTICE_MINUTES_MAX = 10080
+DEFAULT_MAX_DAYS_AHEAD = 14
+MAX_DAYS_AHEAD_MIN = 1
+MAX_DAYS_AHEAD_MAX = 365
 
 
 def normalize_min_booking_notice_minutes(value: Any) -> int:
@@ -133,6 +136,21 @@ def normalize_min_booking_notice_minutes(value: Any) -> int:
     except (TypeError, ValueError):
         return DEFAULT_MIN_BOOKING_NOTICE_MINUTES
     return max(MIN_BOOKING_NOTICE_MINUTES_MIN, min(MIN_BOOKING_NOTICE_MINUTES_MAX, parsed))
+
+
+def normalize_max_days_ahead(value: Any) -> int:
+    """Validate maxDaysAhead (1..365). Raises ValueError on corrupt/unparseable values."""
+    if isinstance(value, bool) or isinstance(value, float):
+        raise ValueError(f"Invalid maxDaysAhead value: {value!r}")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid maxDaysAhead value: {value!r}") from exc
+    if parsed < MAX_DAYS_AHEAD_MIN or parsed > MAX_DAYS_AHEAD_MAX:
+        raise ValueError(
+            f"maxDaysAhead must be between {MAX_DAYS_AHEAD_MIN} and {MAX_DAYS_AHEAD_MAX}, got {parsed}"
+        )
+    return parsed
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -337,12 +355,18 @@ def load_availability_config() -> Dict[str, Any]:
                 data = json.load(f)
                 if isinstance(data, dict) and "weeklyHours" in data:
                     return {
-                        "maxDaysAhead": int(data.get("maxDaysAhead", 14)),
+                        "maxDaysAhead": (
+                            normalize_max_days_ahead(data["maxDaysAhead"])
+                            if "maxDaysAhead" in data
+                            else DEFAULT_MAX_DAYS_AHEAD
+                        ),
                         "minBookingNoticeMinutes": normalize_min_booking_notice_minutes(
                             data.get("minBookingNoticeMinutes")
                         ),
                         "weeklyHours": data["weeklyHours"],
                     }
+        except ValueError:
+            raise
         except Exception:
             pass
     wh_loader = _dyn("load_working_hours", load_working_hours)
@@ -373,7 +397,7 @@ def load_availability_config() -> Dict[str, Any]:
             "slots": slots,
         })
     return {
-        "maxDaysAhead": 14,
+        "maxDaysAhead": DEFAULT_MAX_DAYS_AHEAD,
         "minBookingNoticeMinutes": DEFAULT_MIN_BOOKING_NOTICE_MINUTES,
         "weeklyHours": weekly_hours,
     }
@@ -386,6 +410,15 @@ def get_min_booking_notice_minutes() -> int:
     if not isinstance(cfg, dict):
         return DEFAULT_MIN_BOOKING_NOTICE_MINUTES
     return normalize_min_booking_notice_minutes(cfg.get("minBookingNoticeMinutes"))
+
+
+def get_max_booking_days_ahead() -> int:
+    """Return the configured maximum booking horizon in days (single source of truth)."""
+    avail_loader = _dyn("load_availability_config", load_availability_config)
+    cfg = avail_loader() if callable(avail_loader) else {}
+    if not isinstance(cfg, dict) or "maxDaysAhead" not in cfg:
+        return DEFAULT_MAX_DAYS_AHEAD
+    return normalize_max_days_ahead(cfg["maxDaysAhead"])
 
 
 def load_booking_services() -> List[Dict[str, Any]]:
@@ -609,8 +642,9 @@ def booking_availability_error(
     lead_minutes = _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)()
     if lead_minutes > 0 and start < now + timedelta(minutes=lead_minutes):
         return f"Bookings must be made at least {lead_minutes} minutes in advance."
-    if start > now + timedelta(days=180):
-        return "Bookings can only be made up to 180 days ahead."
+    max_days = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
+    if start > now + timedelta(days=max_days):
+        return f"Bookings can only be made up to {max_days} days ahead."
 
     hours_loader = _dyn("load_working_hours", load_working_hours)
     working_hours = {
@@ -634,7 +668,14 @@ def booking_availability_error(
     if not day_config or not day_config.get("enabled", True):
         return "The business is closed at that time."
 
-    if start.date() != end.date():
+    ends_at_next_midnight = (
+        end.date() == start.date() + timedelta(days=1)
+        and end.hour == 0
+        and end.minute == 0
+        and end.second == 0
+        and end.microsecond == 0
+    )
+    if start.date() != end.date() and not ends_at_next_midnight:
         return "The full appointment does not fit within working hours."
 
     if day_config.get("slots") is not None:
@@ -642,7 +683,7 @@ def booking_availability_error(
         if not slots_list:
             return "The full appointment does not fit within working hours."
         start_min = start.hour * 60 + start.minute
-        end_min = end.hour * 60 + end.minute
+        end_min = 24 * 60 if ends_at_next_midnight else end.hour * 60 + end.minute
         k_min = start_min // 30
         k_max = (end_min - 1) // 30
         for k in range(k_min, k_max + 1):
@@ -658,7 +699,7 @@ def booking_availability_error(
             return "The working hours for that day are not configured correctly."
 
         start_minutes = start.hour * 60 + start.minute
-        end_minutes = end.hour * 60 + end.minute
+        end_minutes = 24 * 60 if ends_at_next_midnight else end.hour * 60 + end.minute
         if (
             start_minutes < open_hour * 60 + open_minute
             or end_minutes > close_hour * 60 + close_minute
@@ -1170,7 +1211,7 @@ def _availability_policy_inputs(local_date: Optional[str]) -> Dict[str, Any]:
         "lead_time_minutes": _dyn("get_min_booking_notice_minutes", get_min_booking_notice_minutes)(),
         "buffer_before_minutes": 0,
         "buffer_after_minutes": 0,
-        "booking_horizon_days": 180,
+        "booking_horizon_days": _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)(),
     }
 
 
@@ -1187,7 +1228,7 @@ def _availability_summary(result: Dict[str, Any], timezone_name: str) -> Dict[st
             "first_start": min(starts) if starts else None,
             "last_end": max(ends) if ends else None,
             "returned_count": len(slots),
-            "bounded": True,
+            "bounded": bool(result.get("truncated")),
         },
         "conflict": {
             "classification": "none_observed" if slots else "occupied_or_policy_limited",
@@ -1205,6 +1246,7 @@ def _add_decision_event(
     interpreted_slot: Optional[str],
     pending_before: bool,
     generated_reply_message_id: Optional[str],
+    extra_meta: Optional[Dict[str, Any]] = None,
 ) -> None:
     _add_structured_thread_event(
         db, thread, "booking_decision", audit,
@@ -1218,6 +1260,7 @@ def _add_decision_event(
                 if result_code in {"booking_created", "booking_already_confirmed"} else None,
         },
         generated_reply_message_id=generated_reply_message_id,
+        **(extra_meta or {}),
     )
 
 
@@ -1319,7 +1362,8 @@ def build_read_only_calendar_context(now: Optional[datetime] = None) -> str:
     else:
         local_now = now.astimezone(tz_hobart)
 
-    limit = local_now + timedelta(days=14)
+    max_days = _dyn("get_max_booking_days_ahead", get_max_booking_days_ahead)()
+    limit = local_now + timedelta(days=max_days)
     cs = _dyn("calendar_service", calendar_service)
     busy_slots = cs.get_busy_slots(local_now, limit)
     working_lines = []
@@ -1711,6 +1755,9 @@ def get_booking_tool_suite(account_key: str) -> Any:
         min_notice_minutes_loader=lambda: _dyn(
             "get_min_booking_notice_minutes", get_min_booking_notice_minutes
         )(),
+        max_days_ahead_loader=lambda: _dyn(
+            "get_max_booking_days_ahead", get_max_booking_days_ahead
+        )(),
     )
 
 
@@ -1928,6 +1975,11 @@ __all__ = [
     "DEFAULT_MIN_BOOKING_NOTICE_MINUTES",
     "normalize_min_booking_notice_minutes",
     "get_min_booking_notice_minutes",
+    "DEFAULT_MAX_DAYS_AHEAD",
+    "MAX_DAYS_AHEAD_MIN",
+    "MAX_DAYS_AHEAD_MAX",
+    "normalize_max_days_ahead",
+    "get_max_booking_days_ahead",
     "load_working_hours",
     "load_availability_config",
     "validate_booking_request",

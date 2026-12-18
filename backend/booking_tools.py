@@ -43,6 +43,7 @@ class BookingToolSuite:
         now_factory: Callable[[], datetime] | None = None,
         account_key: str | None = None,
         min_notice_minutes_loader: Callable[[], int] | None = None,
+        max_days_ahead_loader: Callable[[], int] | None = None,
     ) -> None:
         self.provider = provider
         if account_key is not None:
@@ -64,6 +65,7 @@ class BookingToolSuite:
 
         self.now_factory = now_factory or (lambda: datetime.now(self.timezone))
         self.min_notice_minutes_loader = min_notice_minutes_loader
+        self.max_days_ahead_loader = max_days_ahead_loader
 
     def current_time(self) -> dict[str, Any]:
         now = self._now()
@@ -96,7 +98,20 @@ class BookingToolSuite:
         horizon_days: int = 60,
     ) -> dict[str, Any]:
         start = self._parse_after(after)
-        end = start + timedelta(days=max(1, min(horizon_days, 180)))
+        max_days = self._max_days_ahead()
+        effective_horizon = max(1, min(horizon_days, max_days if max_days is not None else 180))
+        if max_days is not None:
+            horizon_end = self._now() + timedelta(days=max_days)
+            end = min(start + timedelta(days=effective_horizon), horizon_end)
+            if start >= end:
+                return {
+                    "status": "ok",
+                    "timezone": self.timezone_name,
+                    "service_id": service_id,
+                    "next_available": None,
+                }
+        else:
+            end = start + timedelta(days=effective_horizon)
         slots = self.provider.search_availability(service_id, start, end, 1)
         return {
             "status": "ok",
@@ -113,7 +128,9 @@ class BookingToolSuite:
         """
         start = self._parse_requested_start(start_time)
         earliest = self._earliest()
-        if start < earliest:
+        max_days = self._max_days_ahead()
+        outside_horizon = max_days is not None and start > self._now() + timedelta(days=max_days)
+        if start < earliest or outside_horizon:
             exact_slot = None
         else:
             checker = getattr(self.provider, "check_exact_time", None)
@@ -176,6 +193,20 @@ class BookingToolSuite:
             return max(0, int(self.min_notice_minutes_loader() or 0))
         except (TypeError, ValueError):
             return 0
+
+    def _max_days_ahead(self) -> int | None:
+        if self.max_days_ahead_loader is None:
+            return None
+        value = self.max_days_ahead_loader()
+        if isinstance(value, bool) or isinstance(value, float):
+            raise BookingToolError(f"Invalid maxDaysAhead configuration: {value!r}")
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise BookingToolError(f"Invalid maxDaysAhead configuration: {value!r}") from exc
+        if parsed < 1 or parsed > 365:
+            raise BookingToolError(f"maxDaysAhead out of range (1..365): {parsed}")
+        return parsed
 
     def _earliest(self) -> datetime:
         return self._now() + timedelta(minutes=self._min_notice_minutes())
@@ -240,28 +271,129 @@ class BookingToolSuite:
         except (TypeError, ValueError):
             return None
 
+    def _format_range_clock(self, dt: datetime, local_date: date) -> str:
+        if (
+            dt.date() > local_date
+            and dt.hour == 0
+            and dt.minute == 0
+            and dt.second == 0
+            and dt.microsecond == 0
+        ):
+            return "24:00"
+        return dt.strftime("%H:%M")
+
+    def _contiguous_ranges(
+        self,
+        slots: list[dict[str, Any]],
+        local_date: date,
+    ) -> list[dict[str, str]]:
+        intervals: list[tuple[datetime, datetime]] = []
+        for item in slots:
+            start_dt = self._slot_start(item)
+            try:
+                end_dt = self._parse_requested_start(str(item.get("end_time")))
+            except (TypeError, ValueError):
+                end_dt = None
+            if start_dt is None or end_dt is None or end_dt <= start_dt:
+                continue
+            intervals.append((start_dt, end_dt))
+        if not intervals:
+            return []
+        intervals.sort(key=lambda pair: (pair[0], pair[1]))
+        merged: list[list[datetime]] = [[intervals[0][0], intervals[0][1]]]
+        for start_dt, end_dt in intervals[1:]:
+            if start_dt <= merged[-1][1]:
+                if end_dt > merged[-1][1]:
+                    merged[-1][1] = end_dt
+            else:
+                merged.append([start_dt, end_dt])
+        return [
+            {
+                "start": self._format_range_clock(start_dt, local_date),
+                "end": self._format_range_clock(end_dt, local_date),
+            }
+            for start_dt, end_dt in merged
+        ]
+
+    def _sample_slots(
+        self,
+        all_slots: list[dict[str, Any]],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        effective_limit = max(1, min(limit, 24))
+        if len(all_slots) <= effective_limit:
+            return list(all_slots)
+        daytime = [
+            slot for slot in all_slots
+            if (dt := self._slot_start(slot)) is not None and 6 <= dt.hour < 23
+        ]
+        pool = daytime if len(daytime) >= effective_limit else all_slots
+        if len(pool) <= effective_limit:
+            return list(pool)
+        if effective_limit == 1:
+            return [pool[0]]
+        picked: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        last_idx = len(pool) - 1
+        for i in range(effective_limit):
+            idx = round(i * last_idx / (effective_limit - 1))
+            if idx not in seen:
+                seen.add(idx)
+                picked.append(pool[idx])
+        return picked
+
     def _times_for_date(
         self,
         service_id: str,
         local_date: date,
         limit: int,
     ) -> dict[str, Any]:
+        now = self._now()
+        max_days = self._max_days_ahead()
+        if max_days is not None and local_date > now.date() + timedelta(days=max_days):
+            return {
+                "status": "ok",
+                "timezone": self.timezone_name,
+                "service_id": service_id,
+                "date": local_date.isoformat(),
+                "weekday": local_date.strftime("%A"),
+                "available": False,
+                "reason": f"Outside booking window (up to {max_days} days ahead).",
+                "slots": [],
+                "count": 0,
+                "total_count": 0,
+                "contiguous_ranges": [],
+                "window_start": None,
+                "window_end": None,
+                "truncated": False,
+                "small_hours": bool(now.hour < 6),
+            }
         day_start = datetime.combine(local_date, time.min, self.timezone)
         day_end = day_start + timedelta(days=1)
         search_start = max(day_start, self._earliest())
-        slots = self.provider.search_availability(
+        all_slots = self.provider.search_availability(
             service_id,
             search_start,
             day_end,
-            max(1, min(limit, 24)),
+            96,
         )
+        contiguous_ranges = self._contiguous_ranges(all_slots, local_date)
+        sampled_slots = self._sample_slots(all_slots, limit)
         return {
             "status": "ok",
             "timezone": self.timezone_name,
             "service_id": service_id,
             "date": local_date.isoformat(),
-            "slots": slots,
-            "count": len(slots),
+            "weekday": local_date.strftime("%A"),
+            "available": bool(all_slots),
+            "slots": sampled_slots,
+            "count": len(sampled_slots),
+            "total_count": len(all_slots),
+            "contiguous_ranges": contiguous_ranges,
+            "window_start": contiguous_ranges[0]["start"] if contiguous_ranges else None,
+            "window_end": contiguous_ranges[-1]["end"] if contiguous_ranges else None,
+            "truncated": len(all_slots) > len(sampled_slots),
+            "small_hours": bool(now.hour < 6),
         }
 
 
@@ -341,9 +473,20 @@ class LegacyCalendarDiscoveryProvider:
                     allowed_slots = set(slots_list)
                     candidate = self._round_up(cursor)
                     candidate_end = candidate + duration
-                    if candidate.date() == candidate_end.date() and candidate_end <= end and allowed_slots:
+                    ends_at_next_midnight = (
+                        candidate_end.date() == candidate.date() + timedelta(days=1)
+                        and candidate_end.hour == 0
+                        and candidate_end.minute == 0
+                        and candidate_end.second == 0
+                        and candidate_end.microsecond == 0
+                    )
+                    if (
+                        (candidate.date() == candidate_end.date() or ends_at_next_midnight)
+                        and candidate_end <= end
+                        and allowed_slots
+                    ):
                         c_start_m = candidate.hour * 60 + candidate.minute
-                        c_end_m = candidate_end.hour * 60 + candidate_end.minute
+                        c_end_m = 24 * 60 if ends_at_next_midnight else candidate_end.hour * 60 + candidate_end.minute
                         k_min = c_start_m // 30
                         k_max = (c_end_m - 1) // 30
                         if all(
@@ -406,6 +549,13 @@ class LegacyCalendarDiscoveryProvider:
 
     def _at_local_time(self, value: datetime, clock: str) -> datetime:
         hour, minute = (int(part) for part in clock.split(":", 1))
+        if hour == 24 and minute == 0:
+            return value.astimezone(self.timezone).replace(
+                hour=0,
+                minute=0,
+                second=0,
+                microsecond=0,
+            ) + timedelta(days=1)
         return value.astimezone(self.timezone).replace(
             hour=hour,
             minute=minute,
@@ -594,6 +744,7 @@ def build_booking_tool_suite(
     now_factory: Callable[[], datetime] | None = None,
     timezone_name: str | None = None,
     min_notice_minutes_loader: Callable[[], int] | None = None,
+    max_days_ahead_loader: Callable[[], int] | None = None,
 ) -> BookingToolSuite:
     return BookingToolSuite(
         provider=provider,
@@ -601,5 +752,6 @@ def build_booking_tool_suite(
         now_factory=now_factory,
         timezone_name=timezone_name,
         min_notice_minutes_loader=min_notice_minutes_loader,
+        max_days_ahead_loader=max_days_ahead_loader,
     )
 
