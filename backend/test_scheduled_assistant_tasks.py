@@ -134,6 +134,8 @@ def sched_env(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "USER_APP_CONFIG_PATH", str(tmp_path / "user_app_config.json"))
     monkeypatch.setattr(main, "AVAILABILITY_CONFIG_PATH", str(tmp_path / "availability_config.json"))
     monkeypatch.setattr(main, "WORKING_HOURS_PATH", str(tmp_path / "working_hours.json"))
+    monkeypatch.setattr(main, "AUTH_USERNAME", "admin")
+    monkeypatch.setattr(main, "AUTH_PASSWORD", "test-admin-secret-pw")
 
     save_user_app_config({
         "userEnabled": True,

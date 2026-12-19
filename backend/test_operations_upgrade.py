@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -120,6 +121,16 @@ def _override_db_and_auth(monkeypatch, SessionFactory):
     monkeypatch.setattr(main, "SessionLocal", SessionFactory)
     main.app.dependency_overrides[main.get_db] = _get_db
     monkeypatch.setattr(main, "AUTH_PASSWORD", "")
+
+    # These tests use one in-memory SQLite connection (StaticPool).  Starting
+    # production background workers would let unrelated worker transactions
+    # concurrently reuse that connection and intermittently roll back a task
+    # created by the request under test.
+    @contextlib.asynccontextmanager
+    async def _isolated_lifespan(_app):
+        yield
+
+    monkeypatch.setattr(main.app.router, "lifespan_context", _isolated_lifespan)
 
 
 def test_immediate_dispatch_passes_task_and_kind_inputs(monkeypatch):
@@ -733,4 +744,3 @@ def test_agent_model_step_uses_8000_max_completion_tokens(monkeypatch):
     assert parse_calls[0]["max_completion_tokens"] == 8000
     assert parse_calls[0]["messages"] == messages
     assert parse_calls[0]["response_format"] is ops.AgentStep
-

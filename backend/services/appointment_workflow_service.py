@@ -1326,6 +1326,23 @@ def _execute_reschedule_under_lock(
         case.updated_at = now_utc
         case.context_json = json.dumps(ctx, ensure_ascii=False)
 
+        # Any pending decision prompt (including a prior customer-cancellation
+        # prompt) has been superseded by this completed reschedule.  Keep it in
+        # history, but remove it from active notifications/actions.
+        stale_alerts = (
+            db.query(AppointmentAssistantMessage)
+            .filter(
+                AppointmentAssistantMessage.case_id == case.id,
+                AppointmentAssistantMessage.requires_alert.is_(True),
+                AppointmentAssistantMessage.alert_acked_at.is_(None),
+            )
+            .all()
+        )
+        for alert in stale_alerts:
+            alert.alert_acked_at = now_utc
+        if stale_alerts:
+            case.user_alert_acked_at = now_utc
+
         db.commit()
         db.refresh(booking)
         db.refresh(case)
@@ -2987,6 +3004,52 @@ def handle_client_workflow_reply(
 
     thread = db.query(Thread).filter(Thread.id == thread_id).first()
     label = _scrub_text(booking.summary or f"Booking {booking.id}")
+
+    # A cancellation recorded outside this workflow can leave an otherwise-active
+    # case behind.  Never let a later ETA/time-change reply revive that booking via
+    # _execute_reschedule_under_lock (which intentionally marks valid reschedules as
+    # scheduled).  Reconcile the stale case and its actionable prompts instead.
+    if str(booking.status or "").strip().lower() in {"cancelled", "canceled"}:
+        case.state = "resolved_cancelled"
+        case.requires_user_attention = False
+        case.next_followup_at = None
+        case.proposed_start_time = None
+        case.proposed_end_time = None
+        case.closed_at = case.closed_at or now_utc
+        case.updated_at = now_utc
+        stale_alerts = (
+            db.query(AppointmentAssistantMessage)
+            .filter(
+                AppointmentAssistantMessage.case_id == case.id,
+                AppointmentAssistantMessage.requires_alert.is_(True),
+                AppointmentAssistantMessage.alert_acked_at.is_(None),
+            )
+            .all()
+        )
+        for alert in stale_alerts:
+            alert.alert_acked_at = now_utc
+        case.user_alert_acked_at = now_utc
+        record_audit_log(
+            db,
+            booking_id=booking.id,
+            case_id=case.id,
+            event_type="client_reply_after_cancellation",
+            actor="client",
+            summary=f"Received a client reply for cancelled {label}; no reschedule or automated SMS was sent.",
+            created_at=now_utc,
+        )
+        post_assistant_message(
+            db,
+            sender="assistant",
+            text_body=f"{label} remains cancelled. A later client reply was recorded without rescheduling or sending an automated confirmation.",
+            case_id=case.id,
+            booking_id=booking.id,
+            metadata={"caseState": "resolved_cancelled", "replyOutcome": "booking_already_cancelled"},
+            requires_alert=False,
+            created_at=now_utc,
+        )
+        db.commit()
+        return {"handled": True, "outcome": "booking_already_cancelled", "caseId": case.id}
 
     # 1. Arrival check first!
     if is_clear_customer_arrival(body or ""):

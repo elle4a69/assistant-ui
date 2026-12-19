@@ -76,7 +76,12 @@ def _setup_admin_and_user_clients():
         headers={"User-Agent": "okhttp/4.12.0"},
     )
     assert login_resp.status_code == 200
-    assert login_resp.json() == {"authenticated": True, "role": "user"}
+    assert login_resp.json() == {
+        "authenticated": True,
+        "role": "user",
+        "username": "staff",
+        "canLogout": False,
+    }
     return admin_client, user_client
 
 
@@ -168,7 +173,12 @@ def test_admin_user_diagnostics_filtering_and_rbac_403_for_user(isolated_env):
     logout_res = user_client.post("/api/auth/logout")
     assert logout_res.status_code == 403
     assert logout_res.json()["detail"] == "User logout is disabled."
-    assert user_client.get("/api/auth/status").json() == {"authenticated": True, "role": "user"}
+    assert user_client.get("/api/auth/status").json() == {
+        "authenticated": True,
+        "role": "user",
+        "username": "staff",
+        "canLogout": False,
+    }
     record_user_logout("staff", "okhttp/4.12.0")
 
     all_res = admin_client.get("/api/admin/user-diagnostics?category=all")

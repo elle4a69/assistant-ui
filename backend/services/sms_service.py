@@ -2421,9 +2421,20 @@ def run_sms_reply_logic(
         now_local,
     )
     style_store = _dyn("STYLE_PROFILE_STORE", STYLE_PROFILE_STORE)
+    def _is_upcoming_booking(candidate: dict) -> bool:
+        end = candidate.get("end")
+        if not isinstance(end, datetime):
+            return False
+        # Calendar adapters historically returned both naive Hobart wall times
+        # and timezone-aware values.  Compare like with like at this boundary.
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=now_local.tzinfo)
+        else:
+            end = end.astimezone(now_local.tzinfo)
+        return end >= now_local
+
     has_upcoming_booking = any(
-        isinstance(b.get("end"), datetime) and b["end"] >= now_local
-        for b in (customer_bookings or [])
+        _is_upcoming_booking(b) for b in (customer_bookings or [])
     )
     instructions, user_prompt_rendered, business_variables, _ = build_sms_prompt_bundle(
         effective_body,

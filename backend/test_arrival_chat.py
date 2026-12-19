@@ -32,7 +32,12 @@ def admin_and_public_clients(monkeypatch):
         json={"username": "admin", "password": "test-admin-secret-pw"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "admin"}
+    assert login_res.json() == {
+        "authenticated": True,
+        "role": "admin",
+        "username": "admin",
+        "canLogout": True,
+    }
     public_client = TestClient(app)
     return admin_client, public_client
 

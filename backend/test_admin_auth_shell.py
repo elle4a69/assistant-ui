@@ -29,6 +29,7 @@ def test_portal_pages_can_load_the_login_shell_without_an_admin_cookie():
         "/chat",
         "/settings",
         "/sim",
+        "/tally",
     }
 
     assert main.PORTAL_SPA_PATHS == expected_paths

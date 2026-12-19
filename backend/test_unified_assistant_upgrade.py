@@ -295,6 +295,170 @@ def test_multi_turn_date_context_moves_to_tomorrow_not_today(upg_env, monkeypatc
     db.close()
 
 
+def test_later_time_change_supersedes_pending_cancellation_prompt(upg_env, monkeypatch):
+    TestingSession, _, stub_sms, _ = upg_env
+    now_hobart = datetime(2026, 12, 10, 14, 10, 0, tzinfo=TZ_HOBART)
+    now_utc = now_hobart.astimezone(timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    booking, thread = _seed_booking(
+        db,
+        booking_id="bk-cancel-then-time",
+        start_hobart=datetime(2026, 12, 10, 15, 0, 0),
+        summary="Mia - 30min",
+    )
+    case = AppointmentWorkflowCase(
+        id="case-cancel-then-time",
+        booking_id=booking.id,
+        thread_id=thread.id,
+        sms_account_key="primary",
+        state="awaiting_client_reply",
+        monitored_start_time=booking.start_time,
+        followup_count=1,
+    )
+    db.add(case)
+    db.commit()
+
+    responses = iter([
+        {
+            "intent": "cancel",
+            "eta_minutes_from_now": None,
+            "requested_start_iso": None,
+            "summary_for_staff": "Mia asked to cancel.",
+            "reply_to_client": "",
+        },
+        {
+            "intent": "reschedule",
+            "eta_minutes_from_now": None,
+            "requested_start_iso": "2026-12-10T16:00:00+11:00",
+            "summary_for_staff": "Mia instead requested 4:00 PM.",
+            "reply_to_client": "No worries, I've moved you to 4pm.",
+        },
+    ])
+    monkeypatch.setattr(
+        main,
+        "openai_client",
+        _StubOpenAIClient(lambda _kw: json.dumps(next(responses))),
+    )
+
+    cancel_result = handle_client_workflow_reply(
+        db, thread_id=thread.id, body="Please cancel", received_at_utc=now_utc
+    )
+    assert cancel_result["outcome"] == "awaiting_user_decision"
+    cancellation_prompt = (
+        db.query(AppointmentAssistantMessage)
+        .filter_by(case_id=case.id, requires_alert=True)
+        .one()
+    )
+    assert cancellation_prompt.alert_acked_at is None
+    assert "cancel" in cancellation_prompt.text.lower()
+
+    reschedule_result = handle_client_workflow_reply(
+        db,
+        thread_id=thread.id,
+        body="Actually, can we make it 4pm?",
+        received_at_utc=now_utc + timedelta(minutes=1),
+    )
+    assert reschedule_result["outcome"] == "auto_rescheduled"
+
+    db.refresh(booking)
+    db.refresh(case)
+    db.refresh(cancellation_prompt)
+    assert booking.status == "scheduled"
+    assert booking.start_time == datetime(2026, 12, 10, 16, 0, 0)
+    assert case.state == "monitoring"
+    assert case.requires_user_attention is False
+    assert cancellation_prompt.alert_acked_at == now_utc + timedelta(minutes=1)
+    assert db.query(AppointmentAssistantMessage).filter(
+        AppointmentAssistantMessage.case_id == case.id,
+        AppointmentAssistantMessage.requires_alert.is_(True),
+        AppointmentAssistantMessage.alert_acked_at.is_(None),
+    ).count() == 0
+    assert len(stub_sms.sent) == 1
+    assert "moved" in stub_sms.sent[0]["text"].lower()
+    assert "cancel" not in stub_sms.sent[0]["text"].lower()
+    db.close()
+
+
+def test_eta_reply_cannot_revive_booking_cancelled_outside_workflow(upg_env, monkeypatch):
+    TestingSession, _, stub_sms, _ = upg_env
+    now_hobart = datetime(2026, 12, 10, 14, 10, 0, tzinfo=TZ_HOBART)
+    now_utc = now_hobart.astimezone(timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(main, "appointment_workflow_now_utc", lambda: now_utc, raising=False)
+
+    db = TestingSession()
+    booking, thread = _seed_booking(
+        db,
+        booking_id="bk-cancelled-then-eta",
+        start_hobart=datetime(2026, 12, 10, 15, 0, 0),
+        summary="Noah - 30min",
+    )
+    case = AppointmentWorkflowCase(
+        id="case-cancelled-then-eta",
+        booking_id=booking.id,
+        thread_id=thread.id,
+        sms_account_key="primary",
+        state="awaiting_client_reply",
+        monitored_start_time=booking.start_time,
+        followup_count=1,
+    )
+    db.add(case)
+    db.commit()
+
+    ai_calls = {"count": 0}
+
+    def _cancel_classifier(_kw):
+        ai_calls["count"] += 1
+        return json.dumps({
+            "intent": "cancel",
+            "eta_minutes_from_now": None,
+            "requested_start_iso": None,
+            "summary_for_staff": "Noah asked to cancel.",
+            "reply_to_client": "",
+        })
+
+    monkeypatch.setattr(main, "openai_client", _StubOpenAIClient(_cancel_classifier))
+    first = handle_client_workflow_reply(
+        db, thread_id=thread.id, body="I need to cancel", received_at_utc=now_utc
+    )
+    assert first["outcome"] == "awaiting_user_decision"
+
+    # Simulate a cancellation recorded by another booking surface while the
+    # workflow's decision prompt is still open.
+    booking.status = "cancelled"
+    db.commit()
+    later = handle_client_workflow_reply(
+        db,
+        thread_id=thread.id,
+        body="ETA 15 minutes, can we start then?",
+        received_at_utc=now_utc + timedelta(minutes=2),
+    )
+    assert later["outcome"] == "booking_already_cancelled"
+    assert ai_calls["count"] == 1
+
+    db.refresh(booking)
+    db.refresh(case)
+    assert booking.status == "cancelled"
+    assert booking.start_time == datetime(2026, 12, 10, 15, 0, 0)
+    assert case.state == "resolved_cancelled"
+    assert case.closed_at == now_utc + timedelta(minutes=2)
+    assert db.query(AppointmentAssistantMessage).filter(
+        AppointmentAssistantMessage.case_id == case.id,
+        AppointmentAssistantMessage.requires_alert.is_(True),
+        AppointmentAssistantMessage.alert_acked_at.is_(None),
+    ).count() == 0
+    latest = (
+        db.query(AppointmentAssistantMessage)
+        .filter(AppointmentAssistantMessage.case_id == case.id)
+        .order_by(AppointmentAssistantMessage.created_at.desc())
+        .first()
+    )
+    assert "remains cancelled" in latest.text.lower()
+    assert stub_sms.sent == []
+    db.close()
+
+
 # ---------------------------------------------------------------------------
 # 2. Autonomous Client A late move: <15m physical overlap does not touch Client B
 # ---------------------------------------------------------------------------

@@ -10,8 +10,8 @@ os.environ["SQLITE_TMPDIR"] = "f:/Projects/assistant-ui/backend/tmp"
 os.makedirs("f:/Projects/assistant-ui/backend/tmp", exist_ok=True)
 
 from fastapi.testclient import TestClient
-import main
-from main import app, engine, Base, DATA_DIR, PROMPTS_DIR
+import backend.main as main
+from backend.main import app, engine, Base, DATA_DIR, PROMPTS_DIR
 
 # Backup operational files before test run
 services_real_path = os.path.join(DATA_DIR, "services.json")

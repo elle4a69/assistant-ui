@@ -34,7 +34,12 @@ def _login_admin(client: TestClient) -> None:
         json={"username": "admin", "password": "super-secret-admin"},
     )
     assert res.status_code == 200
-    assert res.json() == {"authenticated": True, "role": "admin"}
+    assert res.json() == {
+        "authenticated": True,
+        "role": "admin",
+        "username": "admin",
+        "canLogout": True,
+    }
 
 
 def _setup_and_login_user(tmp_path: Path) -> TestClient:
@@ -56,7 +61,12 @@ def _setup_and_login_user(tmp_path: Path) -> TestClient:
         json={"username": "staff", "password": "staff-password-999"},
     )
     assert login_res.status_code == 200
-    assert login_res.json() == {"authenticated": True, "role": "user"}
+    assert login_res.json() == {
+        "authenticated": True,
+        "role": "user",
+        "username": "staff",
+        "canLogout": False,
+    }
     return emp
 
 

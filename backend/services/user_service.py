@@ -1924,28 +1924,32 @@ def build_user_active_snapshot() -> Dict[str, Any]:
             )
             is not None
         )
-        active_sessions = (
-            []
-            if suppress_arrival_audio
-            else (
-                db.query(ArrivalSession)
-                .filter(
-                    ArrivalSession.status == "active",
-                    ~ArrivalSession.id.like("demo-sandbox-%"),
-                    or_(
-                        ArrivalSession.acknowledged_at.is_(None),
-                        ArrivalSession.followup_alert_active.is_(True),
-                    ),
-                    or_(
-                        ArrivalSession.deferred_loud_alert_at.is_(None),
-                        ArrivalSession.deferred_loud_alert_at <= now_utc,
-                    ),
-                    ArrivalSession.expires_at > now_utc,
-                )
-                .order_by(ArrivalSession.activated_at.asc())
-                .limit(50)
-                .all()
+        active_session_query = db.query(ArrivalSession).filter(
+            ArrivalSession.status == "active",
+            ~ArrivalSession.id.like("demo-sandbox-%"),
+            or_(
+                ArrivalSession.acknowledged_at.is_(None),
+                ArrivalSession.followup_alert_active.is_(True),
+            ),
+            or_(
+                ArrivalSession.deferred_loud_alert_at.is_(None),
+                ArrivalSession.deferred_loud_alert_at <= now_utc,
+            ),
+            ArrivalSession.expires_at > now_utc,
+        )
+        if suppress_arrival_audio:
+            # The quiet policy hides ordinary arrival alarms while staff are
+            # with a client.  A follow-up is different: it is raised only after
+            # an arrival was acknowledged but the client still needs a message,
+            # so dropping it from reconnect snapshots would lose required work.
+            active_session_query = active_session_query.filter(
+                ArrivalSession.followup_alert_active.is_(True)
             )
+        active_sessions = (
+            active_session_query
+            .order_by(ArrivalSession.activated_at.asc())
+            .limit(50)
+            .all()
         )
         active_arrivals: List[Dict[str, Any]] = []
         for sess in active_sessions:

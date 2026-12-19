@@ -1370,6 +1370,10 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
         publish_user_event(
             event_type="customer_arrival_deferred",
             alert_id=f"arrival_deferred:{session.id}",
+            # This intentionally quiet burst exists specifically while another
+            # client is in-room, so the general active-booking audio guard must
+            # not discard it.  Its payload remains non-audible/max-volume false.
+            bypass_quiet_rules=True,
             payload={
                 "category": "customer_arrival_deferred",
                 "behavior": "burst",
@@ -1405,6 +1409,9 @@ def emit_arrival_alarm_event(db: Session, session: ArrivalSession) -> None:
     publish_user_event(
         event_type="customer_arrival",
         alert_id=f"arrival:{session.id}",
+        # Arrival alarms have their own acknowledgement/defer state machine.
+        # Suppressing the event here loses the alarm entirely after promotion.
+        bypass_quiet_rules=True,
         payload={
             "category": "customer_arrival",
             "behavior": "continuous_until_ack",
