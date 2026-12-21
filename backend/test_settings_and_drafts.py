@@ -57,11 +57,33 @@ def test_avatar_setting_can_be_saved_as_false(monkeypatch, tmp_path):
     assert main.load_message_ui_settings() == {
         "showMessageAvatars": False,
         "catchUpLookbackDays": main.DEFAULT_CATCH_UP_LOOKBACK_DAYS,
+        "routineCodeDeploymentPreAuthorised": False,
     }
     assert json.loads(settings_path.read_text(encoding="utf-8")) == {
         "showMessageAvatars": False,
         "catchUpLookbackDays": main.DEFAULT_CATCH_UP_LOOKBACK_DAYS,
+        "routineCodeDeploymentPreAuthorised": False,
     }
+
+
+def test_release_pre_authorisation_is_persisted_and_defaults_off(monkeypatch, tmp_path):
+    settings_path = tmp_path / "message_ui_settings.json"
+    monkeypatch.setattr(main, "MESSAGE_UI_SETTINGS_PATH", str(settings_path))
+
+    assert main.load_message_ui_settings()["routineCodeDeploymentPreAuthorised"] is False
+
+    main.update_settings(SettingsUpdateInput(routineCodeDeploymentPreAuthorised=True))
+
+    assert main.load_message_ui_settings()["routineCodeDeploymentPreAuthorised"] is True
+
+
+@pytest.mark.parametrize("invalid_value", [0, 31, 1.5, True, "not-a-day"])
+def test_invalid_persisted_catch_up_days_use_default(monkeypatch, tmp_path, invalid_value):
+    settings_path = tmp_path / "message_ui_settings.json"
+    settings_path.write_text(json.dumps({"catchUpLookbackDays": invalid_value}), encoding="utf-8")
+    monkeypatch.setattr(main, "MESSAGE_UI_SETTINGS_PATH", str(settings_path))
+
+    assert main.load_message_ui_settings()["catchUpLookbackDays"] == main.DEFAULT_CATCH_UP_LOOKBACK_DAYS
 
 
 def test_legacy_first_contact_settings_migrate_to_tori_only(monkeypatch, tmp_path):

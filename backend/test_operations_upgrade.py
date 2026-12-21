@@ -40,7 +40,7 @@ def _make_session_factory():
     return engine, sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def _setup_github_and_oidc(monkeypatch, *, allow_deploy: bool = True):
+def _setup_github_and_oidc(monkeypatch, *, allow_deploy: bool = True, pre_authorised: bool = False):
     dispatched = []
 
     class FakeGitHub:
@@ -100,6 +100,7 @@ def _setup_github_and_oidc(monkeypatch, *, allow_deploy: bool = True):
     verifier = FakeVerifier()
     monkeypatch.setattr(ops, "operations_code_access_available", lambda: True)
     monkeypatch.setattr(ops, "operations_deployment_enabled", lambda: allow_deploy)
+    monkeypatch.setattr(ops, "operations_release_pre_authorised", lambda: pre_authorised)
     monkeypatch.setattr(ops, "operations_github_client", gh)
     monkeypatch.setattr(ops, "operations_github_oidc_verifier", verifier)
     monkeypatch.setattr(main, "operations_code_access_available", lambda: True)
@@ -385,7 +386,7 @@ def test_business_assistant_respects_pre_approved_false():
 
 def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):
     _engine, SessionFactory = _make_session_factory()
-    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True)
+    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True, pre_authorised=True)
     _override_db_and_auth(monkeypatch, SessionFactory)
     try:
         with TestClient(main.app) as client:
@@ -424,7 +425,7 @@ def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):
 
             updated = client.get("/api/settings/coding-tasks").json()["tasks"][0]
             assert updated["lifecycleState"] == "deploying"
-            assert updated["deploymentApprovedBy"] == "turbo_watchdog"
+            assert updated["deploymentApprovedBy"] == "preauthorised_watchdog"
             dep_id = updated["deploymentActionId"]
             assert dep_id
             assert dispatched == [{"task_id": dep_id, "kind": "deployment"}]
@@ -433,7 +434,7 @@ def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):
             try:
                 msgs = db.query(main.OperationsChatMessage).order_by(main.OperationsChatMessage.id.asc()).all()
                 assert any(
-                    m.role == "assistant" and "Turbo Mode: automated checks passed — deploying to production now." in m.content
+                    m.role == "assistant" and "routine release pre-authorisation applied" in m.content
                     for m in msgs
                 )
             finally:
@@ -461,7 +462,7 @@ def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):
 
 def test_turbo_mode_handles_deployment_busy_and_retries_on_watchdog_tick(monkeypatch):
     _engine, SessionFactory = _make_session_factory()
-    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True)
+    dispatched, _gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True, pre_authorised=True)
     _override_db_and_auth(monkeypatch, SessionFactory)
     monkeypatch.setattr(ops, "SessionLocal", SessionFactory)
     try:
@@ -525,13 +526,13 @@ def test_turbo_mode_handles_deployment_busy_and_retries_on_watchdog_tick(monkeyp
 
             task_after = client.get("/api/settings/coding-tasks").json()["tasks"][0]
             assert task_after["lifecycleState"] == "deploying"
-            assert task_after["deploymentApprovedBy"] == "turbo_watchdog"
+            assert task_after["deploymentApprovedBy"] == "preauthorised_watchdog"
             assert len(dispatched) == 1 and dispatched[0]["kind"] == "deployment"
     finally:
         main.app.dependency_overrides.clear()
 
 
-def test_non_turbo_auto_prepares_release_and_posts_chat_summary_with_deploy_gate(monkeypatch):
+def test_pre_authorisation_off_keeps_requested_auto_deploy_behind_release_gate(monkeypatch):
     _engine, SessionFactory = _make_session_factory()
     _setup_github_and_oidc(monkeypatch, allow_deploy=True)
     _override_db_and_auth(monkeypatch, SessionFactory)
@@ -541,8 +542,9 @@ def test_non_turbo_auto_prepares_release_and_posts_chat_summary_with_deploy_gate
                 "title": "Standard review task",
                 "instructions": "Update validation and keep manual deploy gate.",
                 "conflictKey": "non-turbo",
+                "turboMode": True,
             }).json()["task"]
-            assert created["turboMode"] is False
+            assert created["turboMode"] is True
             task_id = created["id"]
 
             client.post(
@@ -577,6 +579,61 @@ def test_non_turbo_auto_prepares_release_and_posts_chat_summary_with_deploy_gate
                 assert any(m.role == "assistant" and phrase in m.content for m in msgs)
             finally:
                 db.close()
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_pre_authorisation_never_auto_deploys_protected_workflow_change(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    dispatched, gh = _setup_github_and_oidc(monkeypatch, allow_deploy=True, pre_authorised=True)
+    original_compare = gh.compare
+
+    def protected_compare(base, head):
+        result = original_compare(base, head)
+        result["files"] = [{
+            "filename": ".github/workflows/fly.yml",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "changes": 2,
+        }]
+        return result
+
+    monkeypatch.setattr(gh, "compare", protected_compare)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    try:
+        with TestClient(main.app) as client:
+            task = client.post("/api/settings/coding-tasks", json={
+                "title": "Protected workflow update",
+                "instructions": "Update the production deployment workflow after verification.",
+                "conflictKey": "protected-workflow",
+                "turboMode": True,
+            }).json()["task"]
+            task_id = task["id"]
+            client.post(
+                f"/api/internal/operations/worker-claim?task_id={task_id}&kind=coding",
+                headers={"Authorization": "Bearer oidc-token-1"},
+            )
+            dispatched.clear()
+
+            response = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={
+                    "actionId": task_id,
+                    "outcome": "review_ready",
+                    "branch": f"ops/task-{task_id}",
+                    "commitSha": COMMIT_SHA,
+                    "baseSha": MAIN_SHA,
+                    "verification": {"checks": "passed"},
+                },
+            )
+
+            assert response.status_code == 200
+            updated = client.get("/api/settings/coding-tasks").json()["tasks"][0]
+            assert updated["lifecycleState"] == "deployment_awaiting_approval"
+            assert updated["deploymentApprovedBy"] is None
+            assert dispatched == []
     finally:
         main.app.dependency_overrides.clear()
 

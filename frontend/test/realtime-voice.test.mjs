@@ -95,6 +95,6 @@ test('Coding Agent and Operations settings share persistent full-duplex voice co
   assert.match(apiSource, /operations-chat\/realtime\/turns/);
   assert.doesNotMatch(settingsSource, /Voice is not added to persistent text history/);
   assert.match(settingsSource, /has no coding or deployment capability/);
-  assert.match(agentSource, /proposal remains pending until you type its exact confirmation phrase in a later message/);
-  assert.match(agentSource, /release is never automatic/);
+  assert.match(agentSource, /persistently pre-authorised in Settings/);
+  assert.match(agentSource, /protected changes always stop for owner-controlled approval/);
 });

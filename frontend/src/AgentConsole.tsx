@@ -110,7 +110,7 @@ export default function AgentConsole() {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [consoleEnabled, setConsoleEnabled] = useState(true);
   const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(true);
-  const [turboModeTask, setTurboModeTask] = useState(true);
+  const [turboModeTask, setTurboModeTask] = useState(false);
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [quickTaskInstructions, setQuickTaskInstructions] = useState('');
   const [quickTaskLaunching, setQuickTaskLaunching] = useState(false);
@@ -563,7 +563,7 @@ export default function AgentConsole() {
                     data-testid="turbo-mode-toggle"
                     className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500"
                   />
-                  <span>Turbo Mode (Auto-deploy if tests pass)</span>
+                  <span>Request auto-deploy (requires Settings pre-authorisation)</span>
                 </label>
               </div>
             </div>
@@ -718,7 +718,7 @@ export default function AgentConsole() {
           <div ref={terminalHostRef} className="h-[300px] min-h-[240px] w-full bg-slate-950 p-2" aria-label="Live coding agent work log" />
           <div className="flex items-start gap-2 border-t border-slate-800 bg-slate-900 px-4 py-3 text-[10px] leading-relaxed text-slate-400">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            <p>The work log is monitor-only. Coding runs on an isolated review branch. Safe bounded changes are independently retested, promoted to main, deployed and health-checked automatically; protected changes still stop for owner-controlled approval.</p>
+            <p>The work log is monitor-only. Coding runs on an isolated review branch. Routine verified tasks deploy automatically only when requested and persistently pre-authorised in Settings; protected changes always stop for owner-controlled approval.</p>
           </div>
         </section>
 

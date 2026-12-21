@@ -522,6 +522,13 @@ def operations_deployment_enabled() -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+def operations_release_pre_authorised() -> bool:
+    """Return the persisted owner opt-in for routine verified code releases."""
+    settings_fn = _dyn("load_message_ui_settings", lambda: {})
+    settings = settings_fn() if callable(settings_fn) else {}
+    return isinstance(settings, dict) and settings.get("routineCodeDeploymentPreAuthorised") is True
+
+
 def operations_code_access_available() -> bool:
     auth_pass = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
     return bool(auth_pass) and _gh_client().configured and operations_code_mode() == "github"
@@ -3625,6 +3632,56 @@ def _operations_change_summary(comparison: Dict[str, Any]) -> str:
     return "\n".join(parts)[:10_000]
 
 
+_OPERATIONS_PROTECTED_RELEASE_PARTS = {
+    ".github", "deploy", "deployment", "infra", "infrastructure", "k8s",
+    "migrations", "terraform",
+}
+_OPERATIONS_PROTECTED_RELEASE_NAMES = {
+    ".dockerignore", "docker-compose.yml", "docker-compose.yaml", "dockerfile",
+    "deploy.bat", "fly.toml", "procfile",
+}
+_OPERATIONS_PROTECTED_RELEASE_TERMS = {"credential", "secret"}
+
+
+def _operations_routine_deployment_eligible(task_action: OperationsAction) -> tuple[bool, str]:
+    """Fail closed unless the reviewed commit is an ordinary, verified code-only change."""
+    payload = _operations_action_payload(task_action)
+    branch = str(payload.get("branch") or "").strip()
+    commit_sha = str(payload.get("commit_sha") or "").casefold()
+    if not payload.get("verification") or not branch or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        return False, "verification evidence or review commit is missing"
+    try:
+        comparison = _gh_client().compare("main", branch)
+        if (
+            str(comparison.get("status") or "").casefold() != "ahead"
+            or int(comparison.get("ahead_by") or 0) != 1
+            or _operations_comparison_head_sha(comparison) != commit_sha
+        ):
+            return False, "the review branch is stale or is not a single verified commit"
+        files = comparison.get("files")
+        if not isinstance(files, list) or not files:
+            return False, "the review commit has no code changes"
+        for item in files:
+            if not isinstance(item, dict):
+                return False, "the reviewed file list is invalid"
+            path = _operations_validate_change_path(str(item.get("filename") or ""))
+            parts = [part.casefold() for part in path.split("/")]
+            filename = parts[-1]
+            if str(item.get("status") or "").casefold() in {"removed", "deleted"}:
+                return False, "file deletion requires explicit release approval"
+            if (
+                any(part in _OPERATIONS_PROTECTED_RELEASE_PARTS for part in parts[:-1])
+                or filename in _OPERATIONS_PROTECTED_RELEASE_NAMES
+                or filename.startswith(".env")
+                or Path(filename).suffix.casefold() == ".sql"
+                or any(term in filename for term in _OPERATIONS_PROTECTED_RELEASE_TERMS)
+            ):
+                return False, f"protected change '{path}' requires explicit release approval"
+    except (OperationsGitHubError, TypeError, ValueError) as exc:
+        return False, redact_sensitive_text(str(exc), limit=300)
+    return True, "ordinary verified code change"
+
+
 def _operations_comparison_head_sha(comparison: Dict[str, Any]) -> str:
     head_commit = comparison.get("head_commit", {})
     if isinstance(head_commit, dict) and head_commit.get("sha"):
@@ -4543,23 +4600,25 @@ def _operations_auto_advance_task(db: Session, task_action: OperationsAction) ->
         title = str(payload.get("title") or "Coding task")
         turbo_mode = bool(payload.get("turbo_mode", False))
         deploy_enabled_fn = _dyn("operations_deployment_enabled", operations_deployment_enabled)
+        pre_authorised_fn = _dyn("operations_release_pre_authorised", operations_release_pre_authorised)
 
         if effective_state == "review_ready":
-            if turbo_mode and deploy_enabled_fn():
+            routine_eligible, eligibility_reason = _operations_routine_deployment_eligible(task_action)
+            if turbo_mode and pre_authorised_fn() and routine_eligible and deploy_enabled_fn():
                 try:
-                    prop_res = propose_coding_task_release(db, task_action.id, actor="turbo_watchdog")
+                    prop_res = propose_coding_task_release(db, task_action.id, actor="preauthorised_watchdog")
                     dep_id = str(prop_res.get("deploymentActionId") or "")
                     if dep_id:
                         deploy_coding_task(
                             db,
                             task_action.id,
                             confirmation=f"deploy {dep_id}",
-                            actor="turbo_watchdog",
+                            actor="preauthorised_watchdog",
                         )
                 except HTTPException as exc:
                     if _is_deployment_busy_http_exception(exc):
                         return
-                    logger.warning("Turbo Mode auto-deploy failed for task %s: %s", task_action.id, exc.detail)
+                    logger.warning("Pre-authorised auto-deploy failed for task %s: %s", task_action.id, exc.detail)
                     db.refresh(task_action)
                     payload = _operations_action_payload(task_action)
                     notified = list(payload.get("watchdog_notified_states") or [])
@@ -4570,7 +4629,7 @@ def _operations_auto_advance_task(db: Session, task_action: OperationsAction) ->
                     safe_err = redact_sensitive_text(str(exc.detail or "Auto-deploy failed."), limit=800)
                     db.add(OperationsChatMessage(
                         role="assistant",
-                        content=f"Coding task '{title}' passed review, but Turbo Mode could not deploy automatically: {safe_err}",
+                        content=f"Coding task '{title}' passed review, but its pre-authorised release could not deploy automatically: {safe_err}",
                     ))
                     db.commit()
                     return
@@ -4585,10 +4644,13 @@ def _operations_auto_advance_task(db: Session, task_action: OperationsAction) ->
                 details = _format_task_review_details(payload)
                 db.add(OperationsChatMessage(
                     role="assistant",
-                    content=f"Coding task '{title}' ({details}) — Turbo Mode: automated checks passed — deploying to production now.",
+                    content=f"Coding task '{title}' ({details}) — routine release pre-authorisation applied after checks passed; deploying now.",
                 ))
                 db.commit()
                 return
+
+            if turbo_mode and pre_authorised_fn() and not routine_eligible:
+                logger.info("Task %s remains approval-gated: %s", task_action.id, eligibility_reason)
 
             if deploy_enabled_fn() and not payload.get("skip_auto_propose"):
                 try:

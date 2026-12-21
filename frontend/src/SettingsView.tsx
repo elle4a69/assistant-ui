@@ -164,6 +164,7 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   getIncomingAlarmSettings,
@@ -241,6 +242,8 @@ export default function SettingsView() {
   const [clearingReviewTags, setClearingReviewTags] = useState(false);
   const [catchUpLookbackDays, setCatchUpLookbackDays] = useState(3);
   const [savingCatchUpWindow, setSavingCatchUpWindow] = useState(false);
+  const [routineCodeDeploymentPreAuthorised, setRoutineCodeDeploymentPreAuthorised] = useState(false);
+  const [savingReleasePreAuthorisation, setSavingReleasePreAuthorisation] = useState(false);
   const [incomingAlarmEnabled, setIncomingAlarmEnabledState] = useState(() => getIncomingAlarmSettings().enabled);
   const [incomingAlarmVolume, setIncomingAlarmVolumeState] = useState(() => getIncomingAlarmSettings().volume);
   const [testingIncomingAlarm, setTestingIncomingAlarm] = useState(false);
@@ -673,6 +676,7 @@ export default function SettingsView() {
       setHasGoogleCreds(settingsData.hasGoogleCredentials);
       setShowMessageAvatars(settingsData.showMessageAvatars !== false);
       setCatchUpLookbackDays(settingsData.catchUpLookbackDays ?? 3);
+      setRoutineCodeDeploymentPreAuthorised(settingsData.routineCodeDeploymentPreAuthorised === true);
       setPublicWebpageEnabled(settingsData.publicWebpageEnabled !== false);
       setProviderAvatarUrl(settingsData.providerAvatarUrl || '/api/public/provider-avatar');
       setHasCustomProviderAvatar(Boolean(settingsData.hasCustomProviderAvatar));
@@ -1032,7 +1036,11 @@ export default function SettingsView() {
   };
 
   const handleSaveCatchUpWindow = async () => {
-    const nextValue = Math.min(30, Math.max(1, Math.round(catchUpLookbackDays || 1)));
+    if (!Number.isInteger(catchUpLookbackDays) || catchUpLookbackDays < 1 || catchUpLookbackDays > 30) {
+      triggerBanner('error', 'Catch-up window must be a whole number from 1 to 30 days.');
+      return;
+    }
+    const nextValue = catchUpLookbackDays;
     setCatchUpLookbackDays(nextValue);
     setSavingCatchUpWindow(true);
     try {
@@ -1043,6 +1051,22 @@ export default function SettingsView() {
       triggerBanner('error', 'Failed to save the catch-up window.');
     } finally {
       setSavingCatchUpWindow(false);
+    }
+  };
+
+  const handleReleasePreAuthorisationToggle = async () => {
+    const nextValue = !routineCodeDeploymentPreAuthorised;
+    setRoutineCodeDeploymentPreAuthorised(nextValue);
+    setSavingReleasePreAuthorisation(true);
+    try {
+      await updateSettings({ routineCodeDeploymentPreAuthorised: nextValue });
+      triggerBanner('success', `Routine code deployment pre-authorisation ${nextValue ? 'enabled' : 'disabled'}.`);
+    } catch (err) {
+      console.error(err);
+      setRoutineCodeDeploymentPreAuthorised(!nextValue);
+      triggerBanner('error', 'Failed to update release pre-authorisation.');
+    } finally {
+      setSavingReleasePreAuthorisation(false);
     }
   };
 
@@ -2633,6 +2657,30 @@ export default function SettingsView() {
                   <p className="text-[10px] text-slate-500 mt-0.5">Onboarding, business rules, curator questions, customer-agent refinements and general help.</p>
                 </div>
               </summary>
+              <div className="flex items-start justify-between gap-4 border-b border-slate-100 p-4">
+                <div className="flex min-w-0 items-start gap-3">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-800">Pre-authorise routine code deployments</p>
+                    <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+                      When enabled, successfully verified ordinary coding tasks may deploy automatically. Failed checks,
+                      protected workflows, file deletions, and infrastructure, runtime or credential changes still require
+                      the existing explicit approval safeguards. This setting is stored for this application and defaults off.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={routineCodeDeploymentPreAuthorised}
+                  aria-label="Pre-authorise routine code deployments"
+                  disabled={savingReleasePreAuthorisation}
+                  onClick={handleReleasePreAuthorisationToggle}
+                  className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer ${routineCodeDeploymentPreAuthorised ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${routineCodeDeploymentPreAuthorised ? 'left-6' : 'left-1'}`} />
+                </button>
+              </div>
               <div className="p-2 sm:p-3">
                 <OperationsAIChat />
               </div>
@@ -2712,7 +2760,7 @@ export default function SettingsView() {
                   <RefreshCw className="w-4 h-4 text-indigo-600 mt-0.5 shrink-0" />
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-slate-800">Catch-up window</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Refresh only considers unanswered messages from this many days ago. Older messages are skipped and create no drafts.</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">Refresh processes every unanswered message received within this rolling number of days. Older messages are skipped and create no drafts.</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

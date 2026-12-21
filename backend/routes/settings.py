@@ -577,6 +577,7 @@ def get_settings():
     )
     
     has_custom_provider_avatar, provider_avatar_url, _, _ = _provider_avatar_state()
+    message_ui_settings = load_message_ui_settings()
 
     return {
         "openaiApiKey": obfuscated_api_key,
@@ -585,8 +586,9 @@ def get_settings():
         "hasGoogleCredentials": has_google_credentials,
         "autoReplyGlobalEnabled": _dyn("AUTO_REPLY_GLOBAL_ENABLED", AUTO_REPLY_GLOBAL_ENABLED),
         "trainingModeEnabled": _dyn("TRAINING_MODE_ENABLED", TRAINING_MODE_ENABLED),
-        "showMessageAvatars": load_message_ui_settings()["showMessageAvatars"],
-        "catchUpLookbackDays": load_message_ui_settings()["catchUpLookbackDays"],
+        "showMessageAvatars": message_ui_settings["showMessageAvatars"],
+        "catchUpLookbackDays": message_ui_settings["catchUpLookbackDays"],
+        "routineCodeDeploymentPreAuthorised": message_ui_settings["routineCodeDeploymentPreAuthorised"],
         "publicWebpageEnabled": _dyn("load_public_webpage_enabled", load_public_webpage_enabled)(),
         "providerAvatarUrl": provider_avatar_url,
         "hasCustomProviderAvatar": has_custom_provider_avatar,
@@ -639,7 +641,11 @@ def update_settings(payload: SettingsUpdateInput):
             save_fn(payload.publicWebpageEnabled)
         _set_dyn("PUBLIC_WEBPAGE_ENABLED", payload.publicWebpageEnabled)
 
-    if payload.showMessageAvatars is not None or payload.catchUpLookbackDays is not None:
+    if (
+        payload.showMessageAvatars is not None
+        or payload.catchUpLookbackDays is not None
+        or payload.routineCodeDeploymentPreAuthorised is not None
+    ):
         ui_path = _dyn("MESSAGE_UI_SETTINGS_PATH", MESSAGE_UI_SETTINGS_PATH)
         try:
             os.makedirs(os.path.dirname(ui_path), exist_ok=True)
@@ -648,6 +654,8 @@ def update_settings(payload: SettingsUpdateInput):
                 message_ui_settings["showMessageAvatars"] = payload.showMessageAvatars
             if payload.catchUpLookbackDays is not None:
                 message_ui_settings["catchUpLookbackDays"] = payload.catchUpLookbackDays
+            if payload.routineCodeDeploymentPreAuthorised is not None:
+                message_ui_settings["routineCodeDeploymentPreAuthorised"] = payload.routineCodeDeploymentPreAuthorised
             with open(ui_path, "w", encoding="utf-8") as handle:
                 json.dump(message_ui_settings, handle, indent=2)
         except Exception as exc:
