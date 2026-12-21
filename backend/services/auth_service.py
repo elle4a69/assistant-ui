@@ -102,6 +102,7 @@ _USER_ARRIVAL_ROUTE_PATTERNS = (
 
 _PUBLIC_QUICK_REPLY_IMAGE_RE = re.compile(r"^/api/public/arrival-quick-reply-image/[0-5]$")
 _PUBLIC_ARRIVAL_CHAT_IMAGE_RE = re.compile(r"^/api/public/arrival-chat-image/[0-9a-fA-F-]{36}$")
+_PUBLIC_LANDING_MEDIA_RE = re.compile(r"^/api/public/landing-media/(hero|gallery_[1-6]|video_[12])$")
 
 
 def _is_public_arrival_image_path(path: str) -> bool:
@@ -109,6 +110,10 @@ def _is_public_arrival_image_path(path: str) -> bool:
         _PUBLIC_QUICK_REPLY_IMAGE_RE.fullmatch(path)
         or _PUBLIC_ARRIVAL_CHAT_IMAGE_RE.fullmatch(path)
     )
+
+
+def _is_public_landing_media_path(path: str) -> bool:
+    return bool(_PUBLIC_LANDING_MEDIA_RE.fullmatch(path))
 
 
 def _dyn(name: str, fallback: Any = None) -> Any:
@@ -463,6 +468,7 @@ def is_user_allowed_request(request: Request) -> bool:
     if method in {"GET", "HEAD"} and (
         path in {"/api/public/provider-avatar", "/api/public/parking-image"}
         or _is_public_arrival_image_path(path)
+        or _is_public_landing_media_path(path)
     ):
         return True
 
@@ -532,6 +538,7 @@ def is_public_request(request: Request) -> bool:
     if method in {"GET", "HEAD"} and (
         path in {"/api/public/provider-avatar", "/api/public/parking-image"}
         or _is_public_arrival_image_path(path)
+        or _is_public_landing_media_path(path)
     ):
         return True
 

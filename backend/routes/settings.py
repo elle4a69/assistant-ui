@@ -102,12 +102,20 @@ try:
     from backend.services.media_asset_service import (
         ImageTooLargeError,
         MAX_IMAGE_ASSET_BYTES,
+        MAX_VIDEO_ASSET_BYTES,
+        MediaTooLargeError,
+        MediaValidationError,
         SUPPORTED_IMAGE_EXTENSIONS,
         UnsupportedImageError,
+        delete_landing_media_asset,
         delete_parking_image as delete_parking_image_asset,
         detect_image_asset,
+        get_landing_media_slot,
         get_parking_image_state,
+        list_landing_media_items,
         load_image_asset_meta,
+        resolve_landing_media_file,
+        save_landing_media_asset,
         save_parking_image as save_parking_image_asset,
         write_bytes_atomic,
         write_json_atomic,
@@ -193,12 +201,20 @@ except ImportError:
     from services.media_asset_service import (
         ImageTooLargeError,
         MAX_IMAGE_ASSET_BYTES,
+        MAX_VIDEO_ASSET_BYTES,
+        MediaTooLargeError,
+        MediaValidationError,
         SUPPORTED_IMAGE_EXTENSIONS,
         UnsupportedImageError,
+        delete_landing_media_asset,
         delete_parking_image as delete_parking_image_asset,
         detect_image_asset,
+        get_landing_media_slot,
         get_parking_image_state,
+        list_landing_media_items,
         load_image_asset_meta,
+        resolve_landing_media_file,
+        save_landing_media_asset,
         save_parking_image as save_parking_image_asset,
         write_bytes_atomic,
         write_json_atomic,
@@ -1174,6 +1190,70 @@ def get_public_parking_image():
     raise HTTPException(status_code=404, detail="Parking image not found")
 
 
+@router.get("/api/settings/landing-media")
+def get_landing_media():
+    return {"items": list_landing_media_items()}
+
+
+@router.post("/api/settings/landing-media/{slot_id}")
+async def upload_landing_media(slot_id: str, file: UploadFile = File(...)):
+    try:
+        slot = get_landing_media_slot(slot_id)
+    except ValueError as exc:
+        await file.close()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    max_bytes = MAX_VIDEO_ASSET_BYTES if slot["kind"] == "video" else MAX_IMAGE_ASSET_BYTES
+    try:
+        data = await file.read(max_bytes + 1)
+    finally:
+        await file.close()
+
+    if len(data) > max_bytes:
+        limit_mb = 25 if slot["kind"] == "video" else 5
+        raise HTTPException(
+            status_code=413,
+            detail=f"Landing page {slot['kind']} must be no larger than {limit_mb} MB.",
+        )
+
+    try:
+        item = save_landing_media_asset(slot_id, data, file.filename or "")
+    except MediaTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not save landing media asset.") from exc
+
+    return {"status": "ok", "item": item}
+
+
+@router.delete("/api/settings/landing-media/{slot_id}")
+def delete_landing_media(slot_id: str):
+    try:
+        item = delete_landing_media_asset(slot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not reset landing media asset.") from exc
+    return {"status": "ok", "item": item}
+
+
+@router.api_route("/api/public/landing-media/{slot_id}", methods=["GET", "HEAD"])
+def get_public_landing_media(slot_id: str):
+    try:
+        file_path, media_type, _ = resolve_landing_media_file(slot_id)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Landing media not found") from exc
+    return FileResponse(
+        file_path,
+        media_type=media_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/api/settings/user-app")
 @router.get("/api/settings/employee-app")
 def get_user_app_settings():
@@ -1311,6 +1391,10 @@ __all__ = [
     "upload_parking_image",
     "delete_parking_image",
     "get_public_parking_image",
+    "get_landing_media",
+    "upload_landing_media",
+    "delete_landing_media",
+    "get_public_landing_media",
     "list_ai_photos",
     "upload_ai_photo",
     "update_ai_photo_endpoint",

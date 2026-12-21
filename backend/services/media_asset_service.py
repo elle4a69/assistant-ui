@@ -13,18 +13,67 @@ import uuid
 from PIL import Image, ImageOps
 
 try:
-    from backend.core.config import DATA_DIR
+    from backend.core.config import BASE_DIR, DATA_DIR
     from backend.core.utils import _dyn
 except ImportError:
-    from core.config import DATA_DIR
+    from core.config import BASE_DIR, DATA_DIR
     from core.utils import _dyn
 
 MAX_IMAGE_ASSET_BYTES = 5 * 1024 * 1024
+MAX_VIDEO_ASSET_BYTES = 25 * 1024 * 1024
 MMS_MAX_TOTAL_IMAGE_BYTES = 280 * 1024
 SUPPORTED_IMAGE_EXTENSIONS = ("jpg", "png", "webp")
+SUPPORTED_VIDEO_EXTENSIONS = ("mp4", "webm")
 _IMAGE_SIGNATURES: Dict[bytes, Tuple[str, str]] = {
     b"\xff\xd8\xff": ("jpg", "image/jpeg"),
     b"\x89PNG\r\n\x1a\n": ("png", "image/png"),
+}
+LANDING_MEDIA_SLOTS: Dict[str, Dict[str, str]] = {
+    "hero": {
+        "label": "Hero Photo",
+        "kind": "image",
+        "default_file": "1000026189.jpg",
+    },
+    "gallery_1": {
+        "label": "Gallery Photo 1",
+        "kind": "image",
+        "default_file": "1000026141.jpg",
+    },
+    "gallery_2": {
+        "label": "Gallery Photo 2",
+        "kind": "image",
+        "default_file": "1000026142.jpg",
+    },
+    "gallery_3": {
+        "label": "Gallery Photo 3",
+        "kind": "image",
+        "default_file": "1000026180.jpg",
+    },
+    "video_1": {
+        "label": "Gallery Video 1",
+        "kind": "video",
+        "default_file": "intro-video-2.mp4",
+    },
+    "gallery_4": {
+        "label": "Gallery Photo 4",
+        "kind": "image",
+        "default_file": "1000026192.jpg",
+    },
+    "gallery_5": {
+        "label": "Gallery Photo 5",
+        "kind": "image",
+        "default_file": "1000026143.jpg",
+    },
+    "gallery_6": {
+        "label": "Gallery Photo 6",
+        "kind": "image",
+        "default_file": "me.jpg",
+    },
+    "video_2": {
+        "label": "Gallery Video 2",
+        "kind": "video",
+        "default_file": "intro-video.mp4",
+    },
 }
 _PARKING_FILENAME_RE = re.compile(r"parking_image\.(jpg|png|webp)")
 _QUICK_REPLY_SLOT_COUNT = 6
@@ -40,6 +89,14 @@ class UnsupportedImageError(ValueError):
     """Raised when uploaded bytes do not match JPEG, PNG, or WebP magic bytes."""
 
 
+class MediaTooLargeError(ValueError):
+    """Raised when an uploaded landing media file exceeds its slot size limit."""
+
+
+class MediaValidationError(ValueError):
+    """Raised when an uploaded landing media file fails magic-byte or kind validation."""
+
+
 def detect_image_asset(data: bytes) -> Optional[Tuple[str, str]]:
     """Detect JPEG, PNG, or WebP from magic bytes only."""
     for signature, image_type in _IMAGE_SIGNATURES.items():
@@ -47,6 +104,15 @@ def detect_image_asset(data: bytes) -> Optional[Tuple[str, str]]:
             return image_type
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp", "image/webp"
+    return None
+
+
+def detect_video_asset(data: bytes) -> Optional[Tuple[str, str]]:
+    """Detect MP4 or WebM from magic bytes only."""
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "mp4", "video/mp4"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "webm", "video/webm"
     return None
 
 
@@ -538,13 +604,227 @@ def optimize_mms_image_attachment(
     )
 
 
+def get_landing_media_slot(slot_id: str) -> Dict[str, str]:
+    """Validate and return slot metadata from the fixed LANDING_MEDIA_SLOTS allowlist."""
+    slot = LANDING_MEDIA_SLOTS.get(str(slot_id or ""))
+    if slot is None:
+        raise ValueError(f"Unknown landing media slot: {slot_id}")
+    return slot
+
+
+def _landing_media_dir() -> str:
+    data_dir = str(_dyn("DATA_DIR", DATA_DIR))
+    return os.path.join(data_dir, "static", "landing")
+
+
+def _landing_media_meta_path(slot_id: str) -> str:
+    get_landing_media_slot(slot_id)
+    return os.path.join(_landing_media_dir(), f"{slot_id}.json")
+
+
+def _default_media_type_for_file(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith(".png"):
+        return "image/png"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    if lower.endswith(".mp4"):
+        return "video/mp4"
+    if lower.endswith(".webm"):
+        return "video/webm"
+    return "image/jpeg"
+
+
+def _allowed_extensions_for_kind(kind: str) -> Tuple[str, ...]:
+    if kind == "video":
+        return SUPPORTED_VIDEO_EXTENSIONS
+    return SUPPORTED_IMAGE_EXTENSIONS
+
+
+def _landing_media_default_path(default_file: str) -> Optional[str]:
+    base_dir = str(_dyn("BASE_DIR", BASE_DIR))
+    repo_root = os.path.dirname(base_dir)
+    for candidate in (
+        os.path.join(repo_root, "frontend", "dist", "images", default_file),
+        os.path.join(repo_root, "frontend", "public", "images", default_file),
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _build_landing_media_item(slot_id: str) -> Dict[str, Any]:
+    slot = get_landing_media_slot(slot_id)
+    default_file = slot["default_file"]
+    default_url = f"/images/{default_file}"
+    landing_dir = _landing_media_dir()
+    meta_path = os.path.join(landing_dir, f"{slot_id}.json")
+    meta = load_image_asset_meta(meta_path)
+    allowed_exts = _allowed_extensions_for_kind(slot["kind"])
+
+    if meta:
+        filename = str(meta.get("filename") or "")
+        ext_pattern = "|".join(re.escape(ext) for ext in allowed_exts)
+        if re.fullmatch(rf"{re.escape(slot_id)}\.({ext_pattern})", filename):
+            file_path = os.path.join(landing_dir, filename)
+            if os.path.isfile(file_path):
+                updated_at = str(meta.get("updatedAt") or "").strip() or None
+                content_type = str(meta.get("mediaType") or "").strip() or _default_media_type_for_file(filename)
+                raw_size = meta.get("sizeBytes")
+                size_bytes = int(raw_size) if isinstance(raw_size, int) and raw_size >= 0 else os.path.getsize(file_path)
+                url = (
+                    f"/api/public/landing-media/{slot_id}?v={updated_at}"
+                    if updated_at
+                    else f"/api/public/landing-media/{slot_id}"
+                )
+                return {
+                    "slotId": slot_id,
+                    "label": slot["label"],
+                    "kind": slot["kind"],
+                    "defaultUrl": default_url,
+                    "url": url,
+                    "isCustom": True,
+                    "updatedAt": updated_at,
+                    "contentType": content_type,
+                    "sizeBytes": size_bytes,
+                }
+
+    return {
+        "slotId": slot_id,
+        "label": slot["label"],
+        "kind": slot["kind"],
+        "defaultUrl": default_url,
+        "url": f"/api/public/landing-media/{slot_id}",
+        "isCustom": False,
+        "updatedAt": None,
+        "contentType": _default_media_type_for_file(default_file),
+        "sizeBytes": None,
+    }
+
+
+def list_landing_media_items() -> list[Dict[str, Any]]:
+    """Return ordered metadata for all 9 landing page media slots."""
+    return [_build_landing_media_item(slot_id) for slot_id in LANDING_MEDIA_SLOTS]
+
+
+def save_landing_media_asset(slot_id: str, data: bytes, filename: str = "") -> Dict[str, Any]:
+    """Validate and atomically persist a custom landing page image or video asset."""
+    slot = get_landing_media_slot(slot_id)
+    kind = slot["kind"]
+    if not data:
+        raise MediaValidationError("Uploaded file is empty.")
+
+    if kind == "image":
+        if len(data) > MAX_IMAGE_ASSET_BYTES:
+            raise MediaTooLargeError("Landing page image must be no larger than 5 MB.")
+        detected = detect_image_asset(data)
+        if not detected:
+            raise MediaValidationError("Use a JPEG, PNG, or WebP image for this slot.")
+    elif kind == "video":
+        if len(data) > MAX_VIDEO_ASSET_BYTES:
+            raise MediaTooLargeError("Landing page video must be no larger than 25 MB.")
+        detected = detect_video_asset(data)
+        if not detected:
+            raise MediaValidationError("Use an MP4 or WebM video for this slot.")
+    else:
+        raise ValueError(f"Unsupported landing media kind: {kind}")
+
+    ext, media_type = detected
+    landing_dir = _landing_media_dir()
+    meta_path = _landing_media_meta_path(slot_id)
+    stored_filename = f"{slot_id}.{ext}"
+    dest_path = os.path.join(landing_dir, stored_filename)
+    previous_meta = load_image_asset_meta(meta_path)
+    previous_filename = str(previous_meta.get("filename") or "") if previous_meta else ""
+    updated_at = str(int(datetime.now(timezone.utc).timestamp() * 1000))
+
+    write_bytes_atomic(dest_path, data)
+    try:
+        write_json_atomic(
+            meta_path,
+            {
+                "filename": stored_filename,
+                "mediaType": media_type,
+                "updatedAt": updated_at,
+                "sizeBytes": len(data),
+                "originalFilename": os.path.basename(filename or ""),
+            },
+        )
+    except OSError:
+        if previous_filename != stored_filename and os.path.isfile(dest_path):
+            try:
+                os.unlink(dest_path)
+            except OSError:
+                pass
+        raise
+
+    for old_ext in SUPPORTED_IMAGE_EXTENSIONS + SUPPORTED_VIDEO_EXTENSIONS:
+        if old_ext == ext:
+            continue
+        old_path = os.path.join(landing_dir, f"{slot_id}.{old_ext}")
+        if os.path.isfile(old_path):
+            try:
+                os.unlink(old_path)
+            except OSError:
+                pass
+
+    return _build_landing_media_item(slot_id)
+
+
+def delete_landing_media_asset(slot_id: str) -> Dict[str, Any]:
+    """Idempotently remove any custom asset and metadata for a landing media slot."""
+    get_landing_media_slot(slot_id)
+    landing_dir = _landing_media_dir()
+    meta_path = _landing_media_meta_path(slot_id)
+
+    for ext in SUPPORTED_IMAGE_EXTENSIONS + SUPPORTED_VIDEO_EXTENSIONS:
+        candidate = os.path.join(landing_dir, f"{slot_id}.{ext}")
+        if os.path.isfile(candidate):
+            os.unlink(candidate)
+    if os.path.isfile(meta_path):
+        os.unlink(meta_path)
+
+    return _build_landing_media_item(slot_id)
+
+
+def resolve_landing_media_file(slot_id: str) -> Tuple[str, str, bool]:
+    """Resolve (file_path, media_type, is_custom) for a landing media slot."""
+    slot = get_landing_media_slot(slot_id)
+    landing_dir = _landing_media_dir()
+    meta_path = _landing_media_meta_path(slot_id)
+    meta = load_image_asset_meta(meta_path)
+    allowed_exts = _allowed_extensions_for_kind(slot["kind"])
+
+    if meta:
+        filename = str(meta.get("filename") or "")
+        ext_pattern = "|".join(re.escape(ext) for ext in allowed_exts)
+        if re.fullmatch(rf"{re.escape(slot_id)}\.({ext_pattern})", filename):
+            file_path = os.path.join(landing_dir, filename)
+            if os.path.isfile(file_path):
+                media_type = str(meta.get("mediaType") or "").strip() or _default_media_type_for_file(filename)
+                return file_path, media_type, True
+
+    default_file = slot["default_file"]
+    default_path = _landing_media_default_path(default_file)
+    if default_path:
+        return default_path, _default_media_type_for_file(default_file), False
+
+    raise FileNotFoundError(f"Landing media file not found for slot '{slot_id}'.")
+
+
 __all__ = [
     "MAX_IMAGE_ASSET_BYTES",
+    "MAX_VIDEO_ASSET_BYTES",
     "MMS_MAX_TOTAL_IMAGE_BYTES",
     "SUPPORTED_IMAGE_EXTENSIONS",
+    "SUPPORTED_VIDEO_EXTENSIONS",
+    "LANDING_MEDIA_SLOTS",
     "ImageTooLargeError",
     "UnsupportedImageError",
+    "MediaTooLargeError",
+    "MediaValidationError",
     "detect_image_asset",
+    "detect_video_asset",
     "optimize_mms_image_attachment",
     "write_bytes_atomic",
     "write_json_atomic",
@@ -560,4 +840,9 @@ __all__ = [
     "get_arrival_chat_image_state",
     "save_thread_mms_image",
     "get_thread_mms_image_state",
+    "get_landing_media_slot",
+    "list_landing_media_items",
+    "save_landing_media_asset",
+    "delete_landing_media_asset",
+    "resolve_landing_media_file",
 ]

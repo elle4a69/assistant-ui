@@ -2078,6 +2078,51 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/landing-media",
+    "name": "get_landing_media",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_landing_media",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/landing-media/{slot_id}",
+    "name": "upload_landing_media",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "upload_landing_media",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/landing-media/{slot_id}",
+    "name": "delete_landing_media",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_landing_media",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/public/landing-media/{slot_id}",
+    "name": "get_public_landing_media",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
+    "endpoint": "get_public_landing_media",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/employee-app",
     "name": "get_user_app_settings",
     "route_type": "APIRoute",

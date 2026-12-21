@@ -15,6 +15,10 @@ import {
   updateAiPhoto,
   deleteAiPhoto,
   AiPhotoItem,
+  getLandingMedia,
+  uploadLandingMedia,
+  deleteLandingMedia,
+  LandingMediaItem,
   downloadMessagesCsv,
   updateSettings,
   getBusinessVariables,
@@ -173,7 +177,7 @@ import {
   stopIncomingAlarm,
   unlockIncomingAlarmAudio
 } from './incomingMessageAlarm';
-import OperationsAIChat from './OperationsAIChat';
+import SupportTicketQueue from './SupportTicketQueue';
 
 const BUILT_IN_TEMPLATE_VARIABLES = [
   { key: 'current_time', token: '{current_time}', label: 'Current business time', scope: 'AI prompts', description: 'Current business time', required: false, required_status: 'optional' },
@@ -510,6 +514,14 @@ export default function SettingsView() {
   const [deletingAiPhotoId, setDeletingAiPhotoId] = useState<string | null>(null);
   const aiPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Landing Page Photos & Videos state
+  const [landingMedia, setLandingMedia] = useState<LandingMediaItem[]>([]);
+  const [landingMediaLoadError, setLandingMediaLoadError] = useState<string | null>(null);
+  const [uploadingLandingSlotId, setUploadingLandingSlotId] = useState<string | null>(null);
+  const [deletingLandingSlotId, setDeletingLandingSlotId] = useState<string | null>(null);
+  const [landingMediaErrors, setLandingMediaErrors] = useState<Record<string, string>>({});
+  const landingMediaInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
   useEffect(() => {
     setAiPhotoDraftLabels(prev => {
       const next: Record<string, string> = {};
@@ -662,6 +674,50 @@ export default function SettingsView() {
     }
   };
 
+  const handleLandingMediaUpload = async (item: LandingMediaItem, event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploadingLandingSlotId(item.slotId);
+    setLandingMediaErrors(prev => {
+      const next = { ...prev };
+      delete next[item.slotId];
+      return next;
+    });
+    try {
+      const updated = await uploadLandingMedia(item.slotId, file);
+      setLandingMedia(prev => prev.map(entry => (entry.slotId === item.slotId ? updated : entry)));
+      triggerBanner('success', `${item.label} updated.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Failed to upload ${item.label}.`;
+      setLandingMediaErrors(prev => ({ ...prev, [item.slotId]: message }));
+      triggerBanner('error', message);
+    } finally {
+      setUploadingLandingSlotId(null);
+      event.target.value = '';
+    }
+  };
+
+  const handleLandingMediaReset = async (item: LandingMediaItem) => {
+    if (deletingLandingSlotId) return;
+    setDeletingLandingSlotId(item.slotId);
+    setLandingMediaErrors(prev => {
+      const next = { ...prev };
+      delete next[item.slotId];
+      return next;
+    });
+    try {
+      const updated = await deleteLandingMedia(item.slotId);
+      setLandingMedia(prev => prev.map(entry => (entry.slotId === item.slotId ? updated : entry)));
+      triggerBanner('success', `${item.label} reset to default.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Failed to reset ${item.label}.`;
+      setLandingMediaErrors(prev => ({ ...prev, [item.slotId]: message }));
+      triggerBanner('error', message);
+    } finally {
+      setDeletingLandingSlotId(null);
+    }
+  };
+
   // Fetch initial data — load independently so one failure doesn't blank everything
   const loadAllSettings = useCallback(async () => {
     setLoadingSettings(true);
@@ -694,6 +750,14 @@ export default function SettingsView() {
       setAiPhotos(loadedPhotos);
       setAiPhotoDraftLabels(Object.fromEntries(loadedPhotos.map(photo => [photo.id, photo.label ?? ''])));
     } catch (e) { console.error('AI photos fetch failed:', e); }
+    try {
+      const loadedLandingMedia = await retryOnce(getLandingMedia);
+      setLandingMedia(loadedLandingMedia);
+      setLandingMediaLoadError(null);
+    } catch (e) {
+      console.error('landing media fetch failed:', e);
+      setLandingMediaLoadError(e instanceof Error ? e.message : 'Failed to load landing page media.');
+    }
     try { setSmsTemplate((await retryOnce(getSmsTemplate)).template); } catch (e) { console.error('sms template fetch failed:', e); }
     try { setBookingReminder(await retryOnce(getBookingReminderConfig)); } catch (e) { console.error('booking reminder settings fetch failed:', e); }
     try {
@@ -2629,12 +2693,12 @@ export default function SettingsView() {
                   <Cpu className="w-4.5 h-4.5" />
                 </div>
                 <div>
-                  <h2 className="font-bold text-slate-800 text-sm">Business Assistant</h2>
-                  <p className="text-[10px] text-slate-500 mt-0.5">Onboarding, business rules, curator questions, customer-agent refinements and general help.</p>
+                  <h2 className="font-bold text-slate-800 text-sm">Support tickets</h2>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Requests Rachel has logged for the separate Coding Agent.</p>
                 </div>
               </summary>
               <div className="p-2 sm:p-3">
-                <OperationsAIChat />
+                <SupportTicketQueue />
               </div>
             </details>
             <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
@@ -2937,7 +3001,7 @@ export default function SettingsView() {
                   <Image className="w-5 h-5 text-indigo-600" />
                   <div>
                     <h2 className="font-bold text-slate-800 text-sm">Photos &amp; Media</h2>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Manage your provider avatar and AI photos available for MMS.</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">Manage your provider avatar, AI photos available for MMS, and landing page photos &amp; videos.</p>
                   </div>
                 </div>
               </summary>
@@ -3114,6 +3178,143 @@ export default function SettingsView() {
                                 />
                                 <span>OK to share</span>
                               </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:p-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold text-slate-800">Landing Page Photos &amp; Videos</h3>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Replace the hero image, 6 gallery photos (JPG, PNG, or WebP, max 5 MB), and 2 gallery videos (MP4 or WebM, max 25 MB) without redeploying.
+                      </p>
+                    </div>
+                  </div>
+
+                  {landingMediaLoadError && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      {landingMediaLoadError}
+                    </div>
+                  )}
+
+                  {landingMedia.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                      {landingMedia.map(item => {
+                        const isUploading = uploadingLandingSlotId === item.slotId;
+                        const isResetting = deletingLandingSlotId === item.slotId;
+                        const isBusy = isUploading || isResetting;
+                        const slotError = landingMediaErrors[item.slotId];
+                        const accept =
+                          item.kind === 'video'
+                            ? 'video/mp4,video/webm'
+                            : 'image/jpeg,image/png,image/webp';
+                        const mediaSrc = `${API_BASE}${item.url}`;
+
+                        return (
+                          <div
+                            key={item.slotId}
+                            data-testid={`landing-media-card-${item.slotId}`}
+                            className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs flex flex-col"
+                          >
+                            <div className="relative aspect-[4/3] w-full bg-slate-100 overflow-hidden">
+                              {item.kind === 'video' ? (
+                                <video
+                                  key={item.url}
+                                  src={mediaSrc}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <img
+                                  key={item.url}
+                                  src={mediaSrc}
+                                  alt={item.label}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                              {isUploading && (
+                                <div className="absolute inset-0 bg-slate-900/50 flex flex-col items-center justify-center gap-1.5 text-white">
+                                  <RefreshCw className="w-5 h-5 animate-spin" />
+                                  <span className="text-[11px] font-bold">Uploading...</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col gap-2 p-2.5 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-800 truncate">{item.label}</span>
+                                <span
+                                  className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    item.isCustom
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                  }`}
+                                >
+                                  {item.isCustom ? 'Custom' : 'Default'}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between text-[10px] text-slate-500">
+                                <span>{item.kind === 'video' ? 'MP4 / WebM · max 25 MB' : 'JPG / PNG / WebP · max 5 MB'}</span>
+                                {item.sizeBytes != null && (
+                                  <span>
+                                    {item.sizeBytes >= 1024 * 1024
+                                      ? `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                                      : `${Math.max(1, Math.round(item.sizeBytes / 1024))} KB`}
+                                  </span>
+                                )}
+                              </div>
+
+                              {slotError && (
+                                <div className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] text-rose-700">
+                                  {slotError}
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-2 mt-auto pt-1">
+                                <input
+                                  ref={el => {
+                                    landingMediaInputRefs.current[item.slotId] = el;
+                                  }}
+                                  type="file"
+                                  accept={accept}
+                                  onChange={event => void handleLandingMediaUpload(item, event)}
+                                  className="hidden"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`replace-landing-media-${item.slotId}`}
+                                  disabled={isBusy}
+                                  onClick={() => landingMediaInputRefs.current[item.slotId]?.click()}
+                                  className="flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                                >
+                                  {isUploading ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <UploadCloud className="w-3.5 h-3.5" />
+                                  )}
+                                  {isUploading ? 'Uploading...' : 'Replace'}
+                                </button>
+                                {item.isCustom && (
+                                  <button
+                                    type="button"
+                                    data-testid={`reset-landing-media-${item.slotId}`}
+                                    disabled={isBusy}
+                                    onClick={() => void handleLandingMediaReset(item)}
+                                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                                    {isResetting ? 'Resetting...' : 'Reset to Default'}
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         );

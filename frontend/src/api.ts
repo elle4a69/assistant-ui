@@ -237,11 +237,20 @@ export interface ThreadSLA {
 
 
 
+export interface ThreadReview {
+  queue?: 'action' | 'issues' | 'history';
+  label: string;
+  reason: string;
+  requestId?: string;
+}
+
 export interface ThreadListItem {
+  review?: ThreadReview | null;
 
   id: string;
 
   customerPhone: string;
+  clientId?: string | null;
 
   smsAccountKey: 'primary';
 
@@ -327,10 +336,12 @@ export interface ThreadEvent {
 
 
 export interface ThreadDetail {
+  review?: ThreadReview | null;
 
   id: string;
 
   customerPhone: string;
+  clientId?: string | null;
 
   smsAccountKey: 'primary';
 
@@ -375,6 +386,9 @@ export type ArrivalWindowState = 'too_early' | 'open' | 'expired' | 'closed';
 export interface CalendarBooking {
   id: string;
   customerPhone: string;
+  providerOutcome?: 'confirmed' | 'local_only' | 'not_attempted';
+  clientId?: string | null;
+  clientIdentityConflict?: boolean;
   summary: string;
   clientName?: string;
   serviceName?: string;
@@ -718,6 +732,7 @@ export interface ArrivalClientBookingSummary {
   serviceName?: string | null;
   providerName?: string | null;
   customerPhone?: string | null;
+  clientId?: string | null;
   startTime: string | null;
   endTime: string | null;
   status?: string | null;
@@ -788,10 +803,30 @@ export function formatArrivalExpiryLabel(
 
 export function redactPhoneText(text: string | null | undefined): string {
   if (!text) return '';
-  return String(text)
+  const preserved: string[] = [];
+  const protectedText = String(text).replace(
+    /(?:\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b|\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b|\/[ac]\/[0-9A-Za-z]{6,17}\b)/g,
+    (value) => `\u0000STAFF_KEEP_${preserved.push(value) - 1}\u0000`,
+  );
+  const numericScrubbed = protectedText
     .replace(/(?<![A-Za-z0-9_])\+[1-9](?:[\s().-]*\d){6,14}(?![A-Za-z0-9_])/g, '[redacted-phone]')
     .replace(/(?<![A-Za-z0-9_])61[\s().-]*0?[23478](?:[\s().-]*\d){8}(?![A-Za-z0-9_])/g, '[redacted-phone]')
-    .replace(/(?<![A-Za-z0-9_])\(?0[23478]\)?(?:[\s().-]*\d){8}(?![A-Za-z0-9_])/g, '[redacted-phone]');
+    .replace(/(?<![A-Za-z0-9_])\(?0[23478]\)?(?:[\s().-]*\d){8}(?![A-Za-z0-9_])/g, '[redacted-phone]')
+    .replace(/(?<![A-Za-z0-9+/=_-])(?:\(\d{2,4}\)[\s.-]*)?\d(?:[\s.-]?\d){7,14}(?![A-Za-z0-9+/=_-])/g, '[redacted-phone]');
+  // Staff chat can also receive a number written as digit words. Keep this
+  // display-only: the original speech path and customer messages are untouched.
+  const redacted = numericScrubbed.replace(
+    /(?<![A-Za-z0-9_])(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)(?:[ \t,()./\-]+(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)){1,20}(?![A-Za-z0-9_])/gi,
+    (candidate) => {
+      const tokens = candidate.match(/zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+/gi) || [];
+      const isDigitWord = (token: string) => /^(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)$/i.test(token);
+      if (!tokens.some(isDigitWord)) return candidate;
+      const digits = tokens.reduce((count, token) => count + (isDigitWord(token) ? 1 : token.length), 0);
+      // Consecutive numbers may be one candidate; long candidates are not safe to restore.
+      return digits >= 8 ? '[redacted-phone]' : candidate;
+    },
+  );
+  return redacted.replace(/\u0000STAFF_KEEP_(\d+)\u0000/g, (_match, index: string) => preserved[Number(index)] ?? '');
 }
 
 export function parseBookingSummaryParts(
@@ -1645,6 +1680,13 @@ export async function listBookings(options: { includePast?: boolean; signal?: Ab
 
 
 
+export class BookingUpdateError extends Error {
+  constructor(message: string, readonly localSaved: boolean) {
+    super(message);
+    this.name = 'BookingUpdateError';
+  }
+}
+
 export async function updateBooking(id: string, payload: Partial<CalendarBooking>): Promise<CalendarBooking> {
 
   const response = await apiFetch(`${API_BASE}/api/calendar/bookings/${id}`, {
@@ -1659,7 +1701,9 @@ export async function updateBooking(id: string, payload: Partial<CalendarBooking
 
   if (!response.ok) {
     const errorPayload = await response.json().catch(() => null);
-    throw new Error(extractApiErrorMessage(errorPayload, `Failed to update booking: ${response.statusText}`));
+    const detail = errorPayload && typeof errorPayload === 'object' ? errorPayload.detail : null;
+    const localSaved = !!detail && typeof detail === 'object' && detail.code === 'calendar_update_unknown';
+    throw new BookingUpdateError(extractApiErrorMessage(errorPayload, `Failed to update booking: ${response.statusText}`), localSaved);
   }
 
   return response.json();
@@ -3628,6 +3672,57 @@ export async function deleteParkingImage(): Promise<ParkingImageResponse> {
   return response.json();
 }
 
+export interface LandingMediaItem {
+  slotId: string;
+  label: string;
+  kind: 'image' | 'video';
+  defaultUrl: string;
+  url: string;
+  isCustom: boolean;
+  updatedAt: string | null;
+  contentType: string;
+  sizeBytes: number | null;
+}
+
+export async function getLandingMedia(): Promise<LandingMediaItem[]> {
+  const response = await apiFetch(`${API_BASE}/api/settings/landing-media`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to load landing media (${response.status})`));
+  }
+  const data = await response.json();
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function uploadLandingMedia(slotId: string, file: File): Promise<LandingMediaItem> {
+  const formData = new FormData();
+  formData.append('file', file, file.name?.trim() ? file.name : 'upload');
+  const response = await apiFetch(`${API_BASE}/api/settings/landing-media/${encodeURIComponent(slotId)}`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to upload landing media (${response.status})`));
+  }
+  const data = await response.json();
+  return data?.item ?? data;
+}
+
+export async function deleteLandingMedia(slotId: string): Promise<LandingMediaItem> {
+  const response = await apiFetch(`${API_BASE}/api/settings/landing-media/${encodeURIComponent(slotId)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(extractApiErrorMessage(payload, `Failed to reset landing media (${response.status})`));
+  }
+  const data = await response.json();
+  return data?.item ?? data;
+}
+
 export interface AiPhotoItem {
   id: string;
   label: string;
@@ -5030,6 +5125,15 @@ export async function getOperationsChatMessages(): Promise<{ messages: Operation
 
   return response.json();
 
+}
+
+export async function clearOperationsChatMessages(): Promise<{ status: string; deleted: number }> {
+  const response = await apiFetch(`${API_BASE}/api/settings/operations-chat/messages`, { method: 'DELETE' });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.detail || `Could not clear conversation history: ${response.statusText}`);
+  }
+  return response.json();
 }
 
 
