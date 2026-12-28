@@ -827,6 +827,19 @@
     "response_model": null
   },
   {
+    "path": "/api/admin/sms/retry-failures",
+    "name": "retry_recent_sms_failures",
+    "route_type": "APIRoute",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "retry_recent_sms_failures",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/webhooks/sms",
     "name": "webhook_sms",
     "route_type": "APIRoute",

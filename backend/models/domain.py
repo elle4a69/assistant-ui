@@ -83,6 +83,22 @@ class Message(Base):
     thread = relationship("Thread", back_populates="messages")
 
 
+class OutboundSmsRetry(Base):
+    """Durable, one-shot claim and outcome for an operator SMS retry."""
+    __tablename__ = "outbound_sms_retries"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    source_message_id = Column(String, nullable=False, unique=True, index=True)
+    retry_message_id = Column(String, nullable=False, unique=True)
+    thread_id = Column(String, nullable=False, index=True)
+    sms_account_key = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="claimed", index=True)
+    error = Column(Text, nullable=True)
+    gateway_message_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+
 class InboundWebhookReceipt(Base):
     """Atomic claim preventing a provider webhook from being processed twice."""
     __tablename__ = "inbound_webhook_receipts"

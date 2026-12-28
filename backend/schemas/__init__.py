@@ -9,6 +9,7 @@ try:
     from backend.schemas.domain import (
         AdminLoginInput,
         AdminSmsSimulationInput,
+        RetryFailedOutboundSmsInput,
         ArrivalActivateInput,
         ArrivalInviteInput,
         ArrivalMessageInput,
@@ -90,6 +91,7 @@ except ImportError:
     from schemas.domain import (
         AdminLoginInput,
         AdminSmsSimulationInput,
+        RetryFailedOutboundSmsInput,
         ArrivalActivateInput,
         ArrivalInviteInput,
         ArrivalMessageInput,
@@ -171,6 +173,7 @@ except ImportError:
 __all__ = [
     "WebhookSMSInput",
     "AdminSmsSimulationInput",
+    "RetryFailedOutboundSmsInput",
     "TakeoverInput",
     "ReplyInput",
     "DraftUpdateInput",

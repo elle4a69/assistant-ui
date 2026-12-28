@@ -28,6 +28,7 @@ try:
     from backend.models.domain import Thread, Message, OutboundQueueMessage, DeviceTelemetry, EmergencyEvent
     from backend.schemas.domain import (
         WebhookSMSInput, AdminSmsSimulationInput, SmsConfirmationInput,
+        RetryFailedOutboundSmsInput,
     )
     from backend.services.arrival_service import normalize_simulator_customer_phone
     from backend.services.sms_service import (
@@ -37,6 +38,7 @@ try:
         run_sms_reply_logic,
     )
     from backend.services.relay_service import trigger_gateway_wakeup
+    from backend.services.sms_retry_service import retry_failed_outbound_sms
 except ImportError:
     from core.config import PROMPTS_DIR
     from core.database import get_db, init_db
@@ -45,6 +47,7 @@ except ImportError:
     from models.domain import Thread, Message, OutboundQueueMessage, DeviceTelemetry, EmergencyEvent
     from schemas.domain import (
         WebhookSMSInput, AdminSmsSimulationInput, SmsConfirmationInput,
+        RetryFailedOutboundSmsInput,
     )
     from services.arrival_service import normalize_simulator_customer_phone
     from services.sms_service import (
@@ -57,8 +60,32 @@ except ImportError:
         from backend.services.relay_service import trigger_gateway_wakeup
     except ImportError:
         from services.relay_service import trigger_gateway_wakeup
+    from services.sms_retry_service import retry_failed_outbound_sms
 
 router = APIRouter()
+
+
+def _require_admin_role(request: Request) -> None:
+    if getattr(getattr(request, "state", None), "auth_role", None) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+
+@router.post("/api/admin/sms/retry-failures")
+def retry_recent_sms_failures(
+    request: Request,
+    payload: RetryFailedOutboundSmsInput,
+    db: Session = Depends(get_db),
+):
+    """Dry-run or execute a bounded, one-shot retry for an incident window."""
+    _require_admin_role(request)
+    return retry_failed_outbound_sms(
+        db,
+        _dyn("mobilemessage_service", mobilemessage_service),
+        incident_start=payload.incidentStart,
+        incident_end=payload.incidentEnd,
+        limit=payload.limit,
+        dry_run=payload.dryRun,
+    )
 
 @router.post("/webhooks/sms")
 def webhook_sms(payload: WebhookSMSInput, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):

@@ -20,6 +20,7 @@ from .bootcamp_service import *
 from .relay_service import *
 from .appointment_workflow_service import *
 from .bulk_sms_service import *
+from .sms_retry_service import *
 from . import (
     auth_service,
     user_service,
@@ -36,6 +37,7 @@ from . import (
     relay_service,
     appointment_workflow_service,
     bulk_sms_service,
+    sms_retry_service,
 )
 
 __all__ = [
@@ -54,4 +56,5 @@ __all__ = [
     *relay_service.__all__,
     *appointment_workflow_service.__all__,
     *bulk_sms_service.__all__,
+    *sms_retry_service.__all__,
 ]

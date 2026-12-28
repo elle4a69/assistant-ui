@@ -6,7 +6,7 @@ This module MUST NOT import anything from `backend.main`, `main`, or any route m
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
@@ -79,6 +79,34 @@ class AdminSmsSimulationInput(BaseModel):
     customer_phone: str
     body: str
     sms_account_key: Literal["primary", "secondary"] = "primary"
+
+
+class RetryFailedOutboundSmsInput(BaseModel):
+    """A bounded, explicit incident window for one-shot SMS recovery."""
+
+    incidentStart: datetime
+    incidentEnd: datetime
+    limit: int = Field(default=25, ge=1, le=100)
+    dryRun: bool = True
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        start = self.incidentStart
+        end = self.incidentEnd
+        if start.tzinfo is not None:
+            start = start.astimezone(timezone.utc).replace(tzinfo=None)
+        if end.tzinfo is not None:
+            end = end.astimezone(timezone.utc).replace(tzinfo=None)
+        if end <= start:
+            raise ValueError("incidentEnd must be after incidentStart.")
+        if end - start > timedelta(hours=24):
+            raise ValueError("Incident window cannot exceed 24 hours.")
+        now = datetime.utcnow()
+        if start < now - timedelta(days=7) or end > now + timedelta(minutes=5):
+            raise ValueError("Incident window must be within the last 7 days.")
+        self.incidentStart = start
+        self.incidentEnd = end
+        return self
 
 
 class BulkSmsSendInput(BaseModel):
@@ -922,6 +950,7 @@ class AppointmentInformationRequestRespondInput(BaseModel):
 __all__ = [
     "WebhookSMSInput",
     "AdminSmsSimulationInput",
+    "RetryFailedOutboundSmsInput",
     "TakeoverInput",
     "ReplyInput",
     "DraftUpdateInput",
