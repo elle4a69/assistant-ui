@@ -177,7 +177,7 @@ import {
   stopIncomingAlarm,
   unlockIncomingAlarmAudio
 } from './incomingMessageAlarm';
-import SupportTicketQueue from './SupportTicketQueue';
+import OperationsAIChat from './OperationsAIChat';
 
 const BUILT_IN_TEMPLATE_VARIABLES = [
   { key: 'current_time', token: '{current_time}', label: 'Current business time', scope: 'AI prompts', description: 'Current business time', required: false, required_status: 'optional' },
@@ -2693,12 +2693,12 @@ export default function SettingsView() {
                   <Cpu className="w-4.5 h-4.5" />
                 </div>
                 <div>
-                  <h2 className="font-bold text-slate-800 text-sm">Support tickets</h2>
-                  <p className="text-[10px] text-slate-500 mt-0.5">Requests Rachel has logged for the separate Coding Agent.</p>
+                  <h2 className="font-bold text-slate-800 text-sm">Business Assistant</h2>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Onboarding, business rules, curator questions, customer-agent refinements and general help.</p>
                 </div>
               </summary>
               <div className="p-2 sm:p-3">
-                <SupportTicketQueue />
+                <OperationsAIChat />
               </div>
             </details>
             <details name="settings-sections" className="settings-section bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
