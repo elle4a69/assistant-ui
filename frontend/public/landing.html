@@ -178,6 +178,7 @@
       margin: 0;
       color: var(--muted);
       font-size: clamp(1rem, 2vw, 1.15rem);
+      white-space: pre-line;
     }
 
     .copy + .copy { margin-top: 18px; }
@@ -336,49 +337,47 @@
 
 <body>
   <!-- HERO: Replace this image URL with your own wide 16:9 photo. -->
-  <header class="hero">
+  <header class="hero" data-landing-slot="hero">
     <img
       class="hero__image"
       src="/api/public/landing-media/hero"
       alt="Tori — hero banner"
     >
     <div class="hero__content">
-      <p class="eyebrow">Welcome to my world</p>
-      <h1>Tori</h1>
-      <p class="tagline">Indulge yourself in your next addiction.</p>
+      <p class="eyebrow" data-landing-field="heroEyebrow">Welcome to my world</p>
+      <h1 data-landing-field="heroTitle">Tori</h1>
+      <p class="tagline" data-landing-field="heroTagline">Indulge yourself in your next addiction.</p>
     </div>
   </header>
 
   <main>
     <section class="section shell reveal">
       <div class="intro">
-        <h2 class="section-heading">A little about me.</h2>
+        <h2 class="section-heading" data-landing-field="aboutHeading">A little about me.</h2>
         <div>
-          <p class="copy">I'm a 32-year-old brunette with a slim, toned figure and the kind of natural curves that feel as good as they look. I’m here for the full spectrum of experiences: the soft, affectionate girlfriend experience where we laugh, connect, and take our time… or the uninhibited porn-star energy when you want things raw, filthy, and completely unrestrained.
-            Whether you’re craving slow, sensual intimacy or something more adventurous and high-energy, I adapt to whatever mood you’re in. Think of me as your private playground — affectionate when you need sweetness, wild when you want intensity, and always ready to explore whatever fantasy is on your mind.
-            No pressure, no judgment, just honest chemistry and the freedom to enjoy each other exactly the way you want.</p>
-          <p class="copy">I believe in creating a comfortable, unhurried space where you can completely let go of the outside world. Explore my services and schedule a time below.</p>
+          <p class="copy" data-landing-field="aboutParagraph1">I'm a 32-year-old brunette with a slim, toned figure and the kind of natural curves that feel as good as they look. I’m here for the full spectrum of experiences: the soft, affectionate girlfriend experience where we laugh, connect, and take our time… or the uninhibited porn-star energy when you want things raw, filthy, and completely unrestrained. Whether you’re craving slow, sensual intimacy or something more adventurous and high-energy, I adapt to whatever mood you’re in. Think of me as your private playground — affectionate when you need sweetness, wild when you want intensity, and always ready to explore whatever fantasy is on your mind. No pressure, no judgment, just honest chemistry and the freedom to enjoy each other exactly the way you want.</p>
+          <p class="copy" data-landing-field="aboutParagraph2">I believe in creating a comfortable, unhurried space where you can completely let go of the outside world. Explore my services and schedule a time below.</p>
         </div>
       </div>
     </section>
 
     <section class="section section--compact shell reveal" aria-labelledby="gallery-title">
       <div class="gallery-header">
-        <h2 class="section-heading" id="gallery-title">Selected moments.</h2>
-        <p class="gallery-note">Photos &amp; film</p>
+        <h2 class="section-heading" id="gallery-title" data-landing-field="galleryHeading">Selected moments.</h2>
+        <p class="gallery-note" data-landing-field="galleryNote">Photos &amp; film</p>
       </div>
 
       <div class="gallery">
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_1" alt="Portrait gallery image 1"></figure>
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_2" alt="Portrait gallery image 2"></figure>
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_3" alt="Portrait gallery image 3"></figure>
-        <figure class="portrait portrait--video">
+        <figure class="portrait" data-landing-slot="gallery_1"><img loading="lazy" src="/api/public/landing-media/gallery_1" alt="Portrait gallery image 1"></figure>
+        <figure class="portrait" data-landing-slot="gallery_2"><img loading="lazy" src="/api/public/landing-media/gallery_2" alt="Portrait gallery image 2"></figure>
+        <figure class="portrait" data-landing-slot="gallery_3"><img loading="lazy" src="/api/public/landing-media/gallery_3" alt="Portrait gallery image 3"></figure>
+        <figure class="portrait portrait--video" data-landing-slot="video_1">
           <video id="gallery-video-2" src="/api/public/landing-media/video_1" autoplay loop muted playsinline preload="auto"></video>
         </figure>
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_4" alt="Portrait gallery image 5"></figure>
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_5" alt="Portrait gallery image 6"></figure>
-        <figure class="portrait"><img loading="lazy" src="/api/public/landing-media/gallery_6" alt="Portrait gallery image 7"></figure>
-        <figure class="portrait portrait--video">
+        <figure class="portrait" data-landing-slot="gallery_4"><img loading="lazy" src="/api/public/landing-media/gallery_4" alt="Portrait gallery image 5"></figure>
+        <figure class="portrait" data-landing-slot="gallery_5"><img loading="lazy" src="/api/public/landing-media/gallery_5" alt="Portrait gallery image 6"></figure>
+        <figure class="portrait" data-landing-slot="gallery_6"><img loading="lazy" src="/api/public/landing-media/gallery_6" alt="Portrait gallery image 7"></figure>
+        <figure class="portrait portrait--video" data-landing-slot="video_2">
           <video id="gallery-video" src="/api/public/landing-media/video_2" autoplay loop muted playsinline preload="auto"></video>
         </figure>
       </div>
@@ -387,9 +386,9 @@
     <section class="section section--bookings shell reveal" aria-labelledby="booking-title">
       <div class="booking-card">
         <div class="booking-copy">
-          <p class="eyebrow">Bookings</p>
-          <h2 class="section-heading" id="booking-title">Ready when you are.</h2>
-        <p class="copy">Select the service you would like and pick a time. I host From a very discreet, private, secure apartment in the Box Hill area.
+          <p class="eyebrow" data-landing-field="bookingEyebrow">Bookings</p>
+          <h2 class="section-heading" id="booking-title" data-landing-field="bookingHeading">Ready when you are.</h2>
+          <p class="copy" data-landing-field="bookingIntro">Select the service you would like and pick a time. I host from a very discreet, private, secure apartment in the Box Hill area.</p>
         </div>
 
         <div class="booking-frame">
@@ -400,11 +399,12 @@
   </main>
 
   <footer>
-    <div class="shell">&copy; <span id="year"></span> Tori. All rights reserved.</div>
+    <div class="shell">&copy; <span id="year"></span> <span data-landing-field="footerText">Tori. All rights reserved.</span></div>
   </footer>
 
   <script>
-    document.getElementById("year").textContent = new Date().getFullYear();
+    const yearEl = document.getElementById("year");
+    if (yearEl) yearEl.textContent = new Date().getFullYear();
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const revealItems = document.querySelectorAll(".reveal");

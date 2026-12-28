@@ -13,14 +13,16 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 try:
     from backend.core.config import (
         BASE_DIR, DATA_DIR, STYLE_PROFILE_STORE, PROMPTS_DIR, FIRST_CONTACT_ACCOUNT_KEYS,
-        AUTO_REPLY_GLOBAL_ENABLED,
+        AUTO_REPLY_GLOBAL_ENABLED, AUTH_PASSWORD,
     )
     from backend.core.constants import DAY_NAMES
     from backend.core.database import get_db
@@ -72,10 +74,14 @@ try:
     from backend.services.learning_service import curate_message_learning, save_ai_response_correction_learning, save_edited_draft_learning
     from backend.services.auth_service import is_admin_request
     from backend.services.settings_service import load_public_webpage_enabled
+    from backend.services.landing_content_service import (
+        load_landing_content_state,
+        render_landing_html,
+    )
 except ImportError:
     from core.config import (
         BASE_DIR, DATA_DIR, STYLE_PROFILE_STORE, PROMPTS_DIR, FIRST_CONTACT_ACCOUNT_KEYS,
-        AUTO_REPLY_GLOBAL_ENABLED,
+        AUTO_REPLY_GLOBAL_ENABLED, AUTH_PASSWORD,
     )
     from core.constants import DAY_NAMES
     from core.database import get_db
@@ -127,6 +133,10 @@ except ImportError:
     from services.learning_service import curate_message_learning, save_ai_response_correction_learning, save_edited_draft_learning
     from services.auth_service import is_admin_request
     from services.settings_service import load_public_webpage_enabled
+    from services.landing_content_service import (
+        load_landing_content_state,
+        render_landing_html,
+    )
 
 router = APIRouter()
 
@@ -1148,8 +1158,8 @@ async def serve_spa(full_path: str, request: Request):
         or clean_path.startswith("v2/")
     )
 
+    admin_check_fn = _dyn("is_admin_request", is_admin_request)
     if not webpage_enabled and is_public_landing:
-        admin_check_fn = _dyn("is_admin_request", is_admin_request)
         if not (callable(admin_check_fn) and admin_check_fn(request)):
             return Response("Website is currently offline.", status_code=503, media_type="text/plain")
 
@@ -1159,11 +1169,26 @@ async def serve_spa(full_path: str, request: Request):
         "Expires": "0",
     }
 
-    # Public landing page served at root "/"
-    if not full_path or full_path == "":
+    # Public landing page served at root "/" and "/landing.html" via SSR
+    if clean_path in ("", "landing.html"):
         landing_path = os.path.join(frontend_dist, "landing.html")
         if os.path.exists(landing_path):
-            return FileResponse(landing_path, headers=no_store_headers)
+            try:
+                with open(landing_path, "r", encoding="utf-8") as handle:
+                    template_html = handle.read()
+                state = load_landing_content_state()
+            except (RuntimeError, OSError) as exc:
+                logger.exception("Failed to render landing page")
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            role = getattr(request.state, "auth_role", None)
+            auth_password = _dyn("AUTH_PASSWORD", AUTH_PASSWORD)
+            is_admin = (
+                role == "admin"
+                or bool(callable(admin_check_fn) and admin_check_fn(request))
+                or (not auth_password and role != "user")
+            )
+            rendered = render_landing_html(template_html, state["content"], is_admin=is_admin)
+            return HTMLResponse(content=rendered, headers=no_store_headers)
 
     file_path = os.path.join(frontend_dist, full_path)
     if os.path.exists(file_path) and os.path.isfile(file_path):

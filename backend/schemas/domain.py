@@ -876,6 +876,32 @@ class DailyAgentNoteInput(BaseModel):
     expiresPreset: Optional[str] = None
 
 
+class LandingContentInput(BaseModel):
+    """Editable plain-text copy fields for the public landing page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    heroEyebrow: str = Field(min_length=1, max_length=120)
+    heroTitle: str = Field(min_length=1, max_length=120)
+    heroTagline: str = Field(min_length=1, max_length=300)
+    aboutHeading: str = Field(min_length=1, max_length=120)
+    aboutParagraph1: str = Field(min_length=1, max_length=2500)
+    aboutParagraph2: str = Field(min_length=1, max_length=2500)
+    galleryHeading: str = Field(min_length=1, max_length=120)
+    galleryNote: str = Field(min_length=1, max_length=120)
+    bookingEyebrow: str = Field(min_length=1, max_length=120)
+    bookingHeading: str = Field(min_length=1, max_length=120)
+    bookingIntro: str = Field(min_length=1, max_length=2500)
+    footerText: str = Field(min_length=1, max_length=120)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def normalize_landing_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.replace("\r\n", "\n").replace("\r", "\n").strip()
+        return value
+
+
 class AppointmentAlertAckInput(BaseModel):
     alertId: Optional[str] = None
     caseId: Optional[str] = None
@@ -980,4 +1006,5 @@ __all__ = [
     "AppointmentAlertAckInput",
     "AppointmentInformationRequestRespondInput",
     "DailyAgentNoteInput",
+    "LandingContentInput",
 ]

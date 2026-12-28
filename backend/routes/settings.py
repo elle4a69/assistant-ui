@@ -46,7 +46,7 @@ try:
         BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
-        AiPhotoUpdateInput, DailyAgentNoteInput,
+        AiPhotoUpdateInput, DailyAgentNoteInput, LandingContentInput,
     )
     from backend.services.bulk_sms_service import (
         cancel_bulk_sms_campaign,
@@ -120,6 +120,11 @@ try:
         write_bytes_atomic,
         write_json_atomic,
     )
+    from backend.services.landing_content_service import (
+        load_landing_content_state,
+        reset_landing_content,
+        save_landing_content,
+    )
 except ImportError:
     from core.config import (
         BUSINESS_VARIABLES_PATH, LINE_PROFILES_PATH,
@@ -145,7 +150,7 @@ except ImportError:
         BulkSmsOptOutInput,
         WorkingHoursInput, MobileMessageConfigInput, FirstContactAutoresponderInput,
         AvailabilityConfigInput, AvailabilitySlotDay, UserAppSettingsInput,
-        AiPhotoUpdateInput, DailyAgentNoteInput,
+        AiPhotoUpdateInput, DailyAgentNoteInput, LandingContentInput,
     )
     from services.bulk_sms_service import (
         cancel_bulk_sms_campaign,
@@ -218,6 +223,11 @@ except ImportError:
         save_parking_image as save_parking_image_asset,
         write_bytes_atomic,
         write_json_atomic,
+    )
+    from services.landing_content_service import (
+        load_landing_content_state,
+        reset_landing_content,
+        save_landing_content,
     )
 
 import sys
@@ -1254,6 +1264,35 @@ def get_public_landing_media(slot_id: str):
     )
 
 
+@router.get("/api/settings/landing-content")
+def get_landing_content():
+    try:
+        return load_landing_content_state()
+    except (RuntimeError, OSError) as exc:
+        logger.exception("Failed to load landing content state")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.put("/api/settings/landing-content")
+def update_landing_content(payload: LandingContentInput):
+    try:
+        return save_landing_content(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        logger.exception("Failed to save landing content")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.delete("/api/settings/landing-content")
+def delete_landing_content():
+    try:
+        return reset_landing_content()
+    except (RuntimeError, OSError) as exc:
+        logger.exception("Failed to reset landing content")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @router.get("/api/settings/user-app")
 @router.get("/api/settings/employee-app")
 def get_user_app_settings():
@@ -1395,6 +1434,9 @@ __all__ = [
     "upload_landing_media",
     "delete_landing_media",
     "get_public_landing_media",
+    "get_landing_content",
+    "update_landing_content",
+    "delete_landing_content",
     "list_ai_photos",
     "upload_ai_photo",
     "update_ai_photo_endpoint",

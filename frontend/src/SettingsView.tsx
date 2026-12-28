@@ -3194,6 +3194,15 @@ export default function SettingsView() {
                         Replace the hero image, 6 gallery photos (JPG, PNG, or WebP, max 5 MB), and 2 gallery videos (MP4 or WebM, max 25 MB) without redeploying.
                       </p>
                     </div>
+                    <a
+                      href="/?edit=1"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 transition-colors"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      Edit Website Directly
+                    </a>
                   </div>
 
                   {landingMediaLoadError && (
@@ -4443,17 +4452,28 @@ export default function SettingsView() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={publicWebpageEnabled}
-                    aria-label="Public Webpage"
-                    disabled={savingPublicWebpage}
-                    onClick={handlePublicWebpageToggle}
-                    className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer disabled:opacity-50 ${publicWebpageEnabled ? 'bg-indigo-600' : 'bg-slate-300'}`}
-                  >
-                    <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${publicWebpageEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
-                  </button>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <a
+                      href="/?edit=1"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 transition-colors"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      Edit Website Directly
+                    </a>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={publicWebpageEnabled}
+                      aria-label="Public Webpage"
+                      disabled={savingPublicWebpage}
+                      onClick={handlePublicWebpageToggle}
+                      className={`relative h-6 w-11 shrink-0 rounded-full border-none p-0 transition-colors cursor-pointer disabled:opacity-50 ${publicWebpageEnabled ? 'bg-indigo-600' : 'bg-slate-300'}`}
+                    >
+                      <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${publicWebpageEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                    </button>
+                  </div>
                 </div>
 
                 {/* SMS Template Section */}

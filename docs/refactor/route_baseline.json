@@ -2123,6 +2123,39 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/landing-content",
+    "name": "get_landing_content",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_landing_content",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/landing-content",
+    "name": "update_landing_content",
+    "route_type": "APIRoute",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "update_landing_content",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
+    "path": "/api/settings/landing-content",
+    "name": "delete_landing_content",
+    "route_type": "APIRoute",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "delete_landing_content",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/employee-app",
     "name": "get_user_app_settings",
     "route_type": "APIRoute",
