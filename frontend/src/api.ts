@@ -1886,6 +1886,8 @@ export interface SystemSettings {
 
   catchUpLookbackDays?: number;
 
+  routineCodeDeploymentPreAuthorised?: boolean;
+
   publicWebpageEnabled?: boolean;
   providerAvatarUrl?: string;
   hasCustomProviderAvatar?: boolean;
@@ -3097,7 +3099,7 @@ export async function downloadMessagesCsv(
 
 
 
-export async function updateSettings(settings: { openaiApiKey?: string; systemPrompt?: string; userPrompt?: string; autoReplyGlobalEnabled?: boolean; trainingModeEnabled?: boolean; showMessageAvatars?: boolean; catchUpLookbackDays?: number; publicWebpageEnabled?: boolean }): Promise<{ status: string }> {
+export async function updateSettings(settings: { openaiApiKey?: string; systemPrompt?: string; userPrompt?: string; autoReplyGlobalEnabled?: boolean; trainingModeEnabled?: boolean; showMessageAvatars?: boolean; catchUpLookbackDays?: number; routineCodeDeploymentPreAuthorised?: boolean; publicWebpageEnabled?: boolean }): Promise<{ status: string }> {
 
   const response = await apiFetch(`${API_BASE}/api/settings`, {
 

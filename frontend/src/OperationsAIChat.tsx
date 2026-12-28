@@ -32,7 +32,7 @@ export default function OperationsAIChat() {
   const [curatorQuestionCount, setCuratorQuestionCount] = useState(0);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [preApprovedForImplementation, setPreApprovedForImplementation] = useState(true);
-  const [turboMode, setTurboMode] = useState(true);
+  const [turboMode, setTurboMode] = useState(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadMessages = async (silent = false) => {
@@ -344,11 +344,11 @@ export default function OperationsAIChat() {
                 data-testid="turbo-mode-toggle"
                 className="h-3.5 w-3.5 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
               />
-              <span>Turbo Mode (Auto-deploy if tests pass)</span>
+              <span>Request auto-deploy (requires Settings pre-authorisation)</span>
             </label>
           </div>
           <span className="text-[10px] text-slate-500">
-            Production release still requires separate approval.
+            Protected changes always require separate approval.
           </span>
         </div>
         <div className="mt-2 flex items-center justify-between gap-3 text-[9px] text-slate-400">

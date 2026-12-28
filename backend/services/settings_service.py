@@ -517,6 +517,7 @@ def load_message_ui_settings() -> Dict[str, Any]:
     defaults = {
         "showMessageAvatars": True,
         "catchUpLookbackDays": DEFAULT_CATCH_UP_LOOKBACK_DAYS,
+        "routineCodeDeploymentPreAuthorised": False,
     }
     if not os.path.exists(ui_path):
         return defaults
@@ -525,12 +526,20 @@ def load_message_ui_settings() -> Dict[str, Any]:
             saved = json.load(handle)
         if isinstance(saved, dict):
             try:
-                lookback_days = int(saved.get("catchUpLookbackDays", DEFAULT_CATCH_UP_LOOKBACK_DAYS))
+                raw_lookback_days = saved.get("catchUpLookbackDays", DEFAULT_CATCH_UP_LOOKBACK_DAYS)
+                if isinstance(raw_lookback_days, bool):
+                    raise ValueError
+                if isinstance(raw_lookback_days, float) and not raw_lookback_days.is_integer():
+                    raise ValueError
+                lookback_days = int(raw_lookback_days)
+                if not 1 <= lookback_days <= 30:
+                    raise ValueError
             except (TypeError, ValueError):
                 lookback_days = DEFAULT_CATCH_UP_LOOKBACK_DAYS
             return {
                 "showMessageAvatars": bool(saved.get("showMessageAvatars", True)),
-                "catchUpLookbackDays": min(30, max(1, lookback_days)),
+                "catchUpLookbackDays": lookback_days,
+                "routineCodeDeploymentPreAuthorised": saved.get("routineCodeDeploymentPreAuthorised") is True,
             }
     except Exception:
         pass

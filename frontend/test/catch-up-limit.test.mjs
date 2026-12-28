@@ -7,7 +7,8 @@ const mobileInboxSource = await readFile(
   'utf8',
 );
 
-test('manual catch-up processes no more than 50 conversations per run', () => {
-  assert.match(mobileInboxSource, /const safetyLimit = 50\b/);
-  assert.doesNotMatch(mobileInboxSource, /const safetyLimit = 250\b/);
+test('manual catch-up processes the complete server-selected day window', () => {
+  assert.match(mobileInboxSource, /while \(true\)/);
+  assert.doesNotMatch(mobileInboxSource, /(?:batch|safety)Limit\s*=/);
+  assert.doesNotMatch(mobileInboxSource, /Catch-up paused after/);
 });

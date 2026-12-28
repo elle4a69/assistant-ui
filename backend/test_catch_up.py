@@ -182,6 +182,24 @@ def test_catch_up_skips_messages_older_than_configured_lookback(monkeypatch):
     db.close()
 
 
+def test_catch_up_day_boundary_includes_only_messages_inside_configured_duration(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    now = datetime.utcnow()
+    make_thread(db, "inside-boundary", "+2013")
+    add_message(db, "inside-message", "inside-boundary", "customer", now - timedelta(days=2) + timedelta(seconds=2))
+    make_thread(db, "outside-boundary", "+2014")
+    add_message(db, "outside-message", "outside-boundary", "customer", now - timedelta(days=2) - timedelta(seconds=2))
+    db.commit()
+    monkeypatch.setattr(main, "load_message_ui_settings", lambda: {
+        "showMessageAvatars": True, "catchUpLookbackDays": 2,
+    })
+
+    assert [thread.id for thread, _ in main.list_catch_up_candidates(db)] == ["inside-boundary"]
+    db.close()
+
+
 def test_new_inbound_restores_only_automatic_taken_over_state(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
