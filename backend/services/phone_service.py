@@ -220,6 +220,10 @@ def list_catch_up_candidates(db: Session) -> List[tuple[Thread, Message]]:
     received a sent agent or AI reply. Drafts and stale workflow labels are not
     replies and must not hide the conversation from manual Catch-up.
     """
+    settings_fn = _dyn("load_message_ui_settings", load_message_ui_settings)
+    catch_up_after = datetime.utcnow() - timedelta(
+        days=settings_fn()["catchUpLookbackDays"]
+    )
     ranked_customer_messages = db.query(
         Message.id.label("message_id"),
         Message.thread_id.label("thread_id"),
@@ -227,7 +231,10 @@ def list_catch_up_candidates(db: Session) -> List[tuple[Thread, Message]]:
             partition_by=Message.thread_id,
             order_by=(Message.at.desc(), Message.id.desc()),
         ).label("row_number"),
-    ).filter(Message.role == "customer").subquery()
+    ).filter(
+        Message.role == "customer",
+        Message.at >= catch_up_after,
+    ).subquery()
     rows = db.query(Thread, Message).join(
         ranked_customer_messages,
         ranked_customer_messages.c.thread_id == Thread.id,
@@ -263,10 +270,6 @@ def list_catch_up_candidates(db: Session) -> List[tuple[Thread, Message]]:
             if current is None or (event_item.at, event_item.id) > (current.at, current.id):
                 latest_control_events[event_item.thread_id] = event_item
 
-    settings_fn = _dyn("load_message_ui_settings", load_message_ui_settings)
-    catch_up_after = datetime.utcnow() - timedelta(
-        days=settings_fn()["catchUpLookbackDays"]
-    )
     candidates = []
     account_ai_fn = _dyn(
         "account_allows_conversational_ai",
@@ -285,9 +288,6 @@ def list_catch_up_candidates(db: Session) -> List[tuple[Thread, Message]]:
         # repeatedly selected, cannot send, and prevents later eligible lines
         # from being reached.
         if not account_ai_fn(thread.sms_account_key):
-            continue
-        # Do not turn historical inbound messages into fresh catch-up work.
-        if latest.at < catch_up_after:
             continue
         # A draft is not a sent response. Only a real outbound agent or AI
         # message closes the customer's latest turn.

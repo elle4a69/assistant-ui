@@ -182,6 +182,47 @@ def test_catch_up_skips_messages_older_than_configured_lookback(monkeypatch):
     db.close()
 
 
+def test_catch_up_day_window_includes_more_than_thirty_conversations(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    now = datetime.utcnow()
+    monkeypatch.setattr(main, "load_message_ui_settings", lambda: {
+        "showMessageAvatars": True, "catchUpLookbackDays": 3,
+    })
+
+    for index in range(35):
+        thread_id = f"eligible-{index:02d}"
+        make_thread(db, thread_id, f"+3100{index:02d}")
+        add_message(
+            db,
+            f"eligible-message-{index:02d}",
+            thread_id,
+            "customer",
+            now - timedelta(days=2, minutes=index),
+        )
+
+    for index in range(2):
+        thread_id = f"outside-{index:02d}"
+        make_thread(db, thread_id, f"+3200{index:02d}")
+        add_message(
+            db,
+            f"outside-message-{index:02d}",
+            thread_id,
+            "customer",
+            now - timedelta(days=4, minutes=index),
+        )
+    db.commit()
+
+    candidates = main.list_catch_up_candidates(db)
+
+    assert len(candidates) == 35
+    assert {thread.id for thread, _message in candidates} == {
+        f"eligible-{index:02d}" for index in range(35)
+    }
+    db.close()
+
+
 def test_new_inbound_restores_only_automatic_taken_over_state(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

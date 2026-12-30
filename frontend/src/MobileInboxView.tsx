@@ -450,28 +450,23 @@ export default function MobileInboxView({ selectedId, setSelectedId }: MobileInb
     let sent = 0
     let informationRequests = 0
     try {
-      // Process one model request at a time and cap each run at thirty
-      // conversations so Catch-up does not flood the SMS gateway. The next
-      // tap continues with the remaining eligible conversations.
-      const batchLimit = 30
+      // Process one model request at a time so the SMS gateway is not flooded,
+      // but keep going until the server has exhausted the configured window.
+      let processed = 0
       let remaining = 0
-      let reachedBatchLimit = false
-      for (let processed = 0; processed < batchLimit; processed += 1) {
+      while (true) {
         const result = await catchUpMissedMessage()
         remaining = result.remaining
         if (!result.processed) break
+        processed += 1
         if (result.outcome === 'sent') sent += 1
         if (result.outcome === 'information-request') informationRequests += 1
         setNotice(`Catch-up: ${sent} sent, ${informationRequests} information request${informationRequests === 1 ? '' : 's'}, ${remaining} remaining`)
-        if ((processed + 1) % 5 === 0) await loadThreads()
+        if (processed % 5 === 0) await loadThreads()
+        if (remaining === 0) break
         await new Promise(resolve => window.setTimeout(resolve, 750))
-        reachedBatchLimit = processed === batchLimit - 1 && remaining > 0
       }
-      setNotice(
-        reachedBatchLimit
-          ? `Catch-up paused after ${batchLimit} conversations. ${remaining} remaining — tap refresh again to continue.`
-          : `Catch-up complete: ${sent} sent, ${informationRequests} information request${informationRequests === 1 ? '' : 's'}`,
-      )
+      setNotice(`Catch-up complete: ${sent} sent, ${informationRequests} information request${informationRequests === 1 ? '' : 's'}`)
       await loadThreads()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not catch up missed messages')
