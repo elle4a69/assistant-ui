@@ -41,6 +41,7 @@ try:
     from backend.core.database import SessionLocal
     from backend.core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from backend.models import (
+        AppointmentWorkflowCase,
         ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
@@ -70,6 +71,7 @@ except ImportError:
     from core.database import SessionLocal
     from core.state import OUTBOUND_SMS_SEND_LOCK, WEBRTC_SIGNAL_LOCK, _vapid_key_lock
     from models import (
+        AppointmentWorkflowCase,
         ArrivalCallSession,
         ArrivalChatMessage,
         ArrivalSession,
@@ -429,7 +431,7 @@ def compute_arrival_window_info(
         window_opens_utc = start_utc - timedelta(minutes=before_min)
         window_closes_utc = start_utc + timedelta(minutes=after_min)
 
-    if session.status == "closed" or booking_cancelled:
+    if booking is None or session.status == "closed" or booking_cancelled:
         window_state = "closed"
     elif session.expires_at <= now or session.status == "expired":
         window_state = "expired"
@@ -442,7 +444,12 @@ def compute_arrival_window_info(
     else:
         window_state = "open"
 
-    can_check_in = window_state == "open" and session.status in {"invited", "active"} and not booking_cancelled
+    can_check_in = bool(
+        booking is not None
+        and window_state == "open"
+        and session.status in {"invited", "active"}
+        and not booking_cancelled
+    )
     can_modify = bool(
         booking
         and not booking_cancelled
@@ -451,13 +458,15 @@ def compute_arrival_window_info(
         and now < (start_utc - timedelta(minutes=cutoff_min))
     )
     can_message = bool(
-        window_state == "open"
+        booking is not None
+        and window_state == "open"
         and chat_enabled
         and not booking_cancelled
         and session.status == "active"
     )
     can_voice_call = bool(
-        window_state == "open"
+        booking is not None
+        and window_state == "open"
         and voice_enabled
         and not booking_cancelled
         and session.status == "active"
@@ -609,6 +618,70 @@ def close_open_calls_for_session(db: Session, session_id: str, now_utc: Optional
             call.updated_at = now
             closed_ids.append(call.id)
     return closed_ids
+
+
+def close_arrival_sessions_for_booking(
+    db: Session,
+    booking_id: str,
+    now_utc: Optional[datetime] = None,
+) -> List[str]:
+    """Close non-closed ArrivalSessions and open AppointmentWorkflowCases for a booking.
+
+    Does not commit or emit SSE events; callers must commit first and then emit
+    ``emit_arrival_silence_event`` / ``emit_booking_end_silence_event`` for each
+    returned session ID to avoid SQLite self-deadlocks.
+    """
+    now = now_utc or datetime.utcnow()
+    sessions = (
+        db.query(ArrivalSession)
+        .filter(
+            ArrivalSession.booking_id == booking_id,
+            ArrivalSession.status != "closed",
+        )
+        .all()
+    )
+    closed_session_ids: List[str] = []
+    for session in sessions:
+        session.status = "closed"
+        session.closed_at = now
+        session.last_activity_at = now
+        session.next_alert_at = None
+        session.deferred_loud_alert_at = None
+        session.deferred_wait_msg_due_at = None
+        session.deferred_ai_reply_due_at = None
+        session.followup_alert_at = None
+        session.followup_reason = None
+        session.followup_alert_active = False
+        session.booking_end_alarm_at = None
+        session.booking_end_alarm_active = False
+        session.voice_guard_until = None
+        close_open_calls_for_session(db, session.id, now_utc=now)
+        closed_session_ids.append(session.id)
+
+    terminal_states = (
+        "resolved_arrived",
+        "resolved_no_show",
+        "resolved_cancelled",
+        "resolved_dismissed",
+    )
+    open_cases = (
+        db.query(AppointmentWorkflowCase)
+        .filter(
+            AppointmentWorkflowCase.booking_id == booking_id,
+            ~AppointmentWorkflowCase.state.in_(terminal_states),
+        )
+        .all()
+    )
+    for case in open_cases:
+        case.state = "resolved_cancelled"
+        case.requires_user_attention = False
+        case.next_followup_at = None
+        case.proposed_start_time = None
+        case.proposed_end_time = None
+        case.closed_at = case.closed_at or now
+        case.updated_at = now
+
+    return closed_session_ids
 
 
 def expire_arrival_sessions_if_due(
@@ -2786,6 +2859,7 @@ __all__ = [
     "serialize_arrival_call",
     "get_active_arrival_call",
     "close_open_calls_for_session",
+    "close_arrival_sessions_for_booking",
     "is_clear_customer_arrival",
     "customer_arrival_has_been_recorded",
     "record_customer_arrival_event",

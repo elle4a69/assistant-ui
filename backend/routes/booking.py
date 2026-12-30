@@ -57,7 +57,12 @@ try:
     )
     from backend.services.sms_service import find_thread_by_phone
     from backend.services.arrival_service import (
-        _issue_arrival_invite, _arrival_booking, _arrival_public_link,
+        _issue_arrival_invite,
+        _arrival_booking,
+        _arrival_public_link,
+        close_arrival_sessions_for_booking,
+        emit_arrival_silence_event,
+        emit_booking_end_silence_event,
     )
     from backend.knowledge import render_template_variables
 except ImportError:
@@ -102,7 +107,12 @@ except ImportError:
     )
     from services.sms_service import find_thread_by_phone
     from services.arrival_service import (
-        _issue_arrival_invite, _arrival_booking, _arrival_public_link,
+        _issue_arrival_invite,
+        _arrival_booking,
+        _arrival_public_link,
+        close_arrival_sessions_for_booking,
+        emit_arrival_silence_event,
+        emit_booking_end_silence_event,
     )
     from knowledge import render_template_variables
 
@@ -439,12 +449,15 @@ def update_booking_endpoint(
             pass
 
     cancelled = str(booking.status or "").casefold() in {"cancelled", "canceled"}
-    cleared_voice_guard = _clear_booking_voice_guard(db, booking_id) if cancelled else False
+    closed_session_ids = close_arrival_sessions_for_booking(db, booking_id) if cancelled else []
 
     db.commit()
     db.refresh(booking)
 
-    if cleared_voice_guard:
+    for sid in closed_session_ids:
+        emit_arrival_silence_event(sid, booking_id)
+        emit_booking_end_silence_event(sid, booking_id)
+    if closed_session_ids:
         publish_user_event(
             event_type="config_updated",
             payload=get_active_voice_guard_state(db),
@@ -525,10 +538,13 @@ def delete_booking_endpoint(
     if not success:
         booking = db.query(CalendarEvent).filter(CalendarEvent.id == booking_id).first()
         if booking:
-            cleared_voice_guard = _clear_booking_voice_guard(db, booking_id)
+            closed_session_ids = close_arrival_sessions_for_booking(db, booking_id)
             db.delete(booking)
             db.commit()
-            if cleared_voice_guard:
+            for sid in closed_session_ids:
+                emit_arrival_silence_event(sid, booking_id)
+                emit_booking_end_silence_event(sid, booking_id)
+            if closed_session_ids:
                 publish_user_event(
                     event_type="config_updated",
                     payload=get_active_voice_guard_state(db),
@@ -540,9 +556,12 @@ def delete_booking_endpoint(
             )
             return {"status": "success"}
         raise HTTPException(status_code=404, detail="Booking not found or could not be deleted.")
-    cleared_voice_guard = _clear_booking_voice_guard(db, booking_id)
-    if cleared_voice_guard:
-        db.commit()
+    closed_session_ids = close_arrival_sessions_for_booking(db, booking_id)
+    db.commit()
+    for sid in closed_session_ids:
+        emit_arrival_silence_event(sid, booking_id)
+        emit_booking_end_silence_event(sid, booking_id)
+    if closed_session_ids:
         publish_user_event(
             event_type="config_updated",
             payload=get_active_voice_guard_state(db),
