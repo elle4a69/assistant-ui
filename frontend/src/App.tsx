@@ -2859,12 +2859,12 @@ function App() {
 
   const handleLogout = () => {
     if (!canLogout) return;
-    try {
-      getUserNativeBridge()?.onWebLogout?.();
-    } catch {
-      // Ignore outside native shell
-    }
     void logoutAdmin().finally(() => {
+      try {
+        getUserNativeBridge()?.onWebLogout?.();
+      } catch {
+        // Ignore outside native shell
+      }
       setAuthenticated(false);
       setAuthRole(null);
       setAuthUsername(null);

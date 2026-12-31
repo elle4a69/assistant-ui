@@ -252,7 +252,7 @@ object AppDiagnosticsReporter {
             .put("severity", severity)
             .put("reason", reason.take(240))
             .put("detail", detail.take(MAX_DETAIL_CHARS))
-            .put("device", buildDeviceLabel())
+            .put("device", buildDeviceLabel(context))
             .put("appVersion", resolveAppVersion(context))
             .put("osVersion", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             .put("occurredAt", occurredAt)
@@ -276,14 +276,16 @@ object AppDiagnosticsReporter {
         }
     }
 
-    private fun buildDeviceLabel(): String {
+    internal fun buildDeviceLabel(context: Context): String {
         val manufacturer = Build.MANUFACTURER.orEmpty().trim()
         val model = Build.MODEL.orEmpty().trim()
         val combined = listOf(manufacturer, model).filter { it.isNotEmpty() }.joinToString(" ")
-        return if (combined.isNotEmpty()) "$combined (Android App)" else "Android App"
+        val base = if (combined.isNotEmpty()) "$combined (Android App)" else "Android App"
+        val installId = ConfigStore(context.applicationContext).getOrCreateInstallId()
+        return "$base · $installId"
     }
 
-    private fun resolveAppVersion(context: Context): String {
+    internal fun resolveAppVersion(context: Context): String {
         return try {
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(

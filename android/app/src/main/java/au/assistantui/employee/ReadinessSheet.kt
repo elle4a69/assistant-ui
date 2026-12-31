@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
@@ -276,7 +277,56 @@ class ReadinessSheet(
             }
         )
 
-        if (configStore.hasAuthenticatedSession()) {
+        if (configStore.authRole == "admin") {
+            val toggleCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#1E293B"))
+                    setStroke(dp(1), Color.parseColor("#334155"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+
+            val labelCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { rightMargin = dp(12) }
+            }
+            labelCol.addView(TextView(activity).apply {
+                text = "Audible Notifications"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            labelCol.addView(TextView(activity).apply {
+                text = "Admin device only. When off, visual notifications still appear without siren or vibration."
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, 0)
+            })
+            toggleCard.addView(labelCol)
+
+            val audibleSwitch = Switch(activity).apply {
+                isChecked = configStore.audibleNotificationsEnabled
+                setOnCheckedChangeListener { _, isChecked ->
+                    configStore.audibleNotificationsEnabled = isChecked
+                    if (!isChecked) {
+                        AlarmEngine.getInstance(activity).silence("*")
+                    }
+                }
+            }
+            toggleCard.addView(audibleSwitch)
+            root.addView(toggleCard)
+        }
+
+        if (configStore.hasAuthenticatedSession() && configStore.canLogout) {
             val logoutBtn = Button(activity).apply {
                 text = "Sign Out / Change Server URL"
                 isAllCaps = false

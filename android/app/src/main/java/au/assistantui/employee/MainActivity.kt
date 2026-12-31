@@ -224,8 +224,12 @@ class MainActivity : AppCompatActivity() {
             configStore = configStore,
             onRequestPermission = { perm -> generalPermissionLauncher.launch(perm) },
             onSwitchServerOrLogout = {
-                // Keep session and foreground service active; send app cleanly to background.
-                moveTaskToBack(true)
+                if (configStore.canLogout) {
+                    executeLogoutAndShowSetup("Signed out.")
+                } else {
+                    // Keep session and foreground service active; send app cleanly to background.
+                    moveTaskToBack(true)
+                }
             },
             onTriggerAppUpdate = { startAppUpdateFlow() }
         )
@@ -523,8 +527,14 @@ class MainActivity : AppCompatActivity() {
                     mainHandler.post { readinessSheet.show() }
                 },
                 onLogoutRequested = {
-                    // Keep session and foreground service active; send app cleanly to background.
-                    mainHandler.post { moveTaskToBack(true) }
+                    mainHandler.post {
+                        if (configStore.canLogout) {
+                            performLocalLogoutCleanup("Signed out.")
+                        } else {
+                            // Keep session and foreground service active; send app cleanly to background.
+                            moveTaskToBack(true)
+                        }
+                    }
                 },
                 onSetKeepScreenOn = { enabled ->
                     runOnUiThread {
@@ -838,9 +848,18 @@ class MainActivity : AppCompatActivity() {
 
         ioExecutor.execute {
             try {
+                val deviceLabel = AppDiagnosticsReporter.buildDeviceLabel(applicationContext)
+                val appVersion = AppDiagnosticsReporter.resolveAppVersion(applicationContext)
+                val osVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+                val installId = configStore.getOrCreateInstallId()
+
                 val loginPayload = JSONObject()
                     .put("username", username)
                     .put("password", password)
+                    .put("device", deviceLabel)
+                    .put("appVersion", appVersion)
+                    .put("osVersion", osVersion)
+                    .put("installId", installId)
                     .toString()
 
                 val loginReq = Request.Builder()
@@ -850,6 +869,8 @@ class MainActivity : AppCompatActivity() {
                     .build()
 
                 var extractedSessionToken = ""
+                var loginRole = ""
+                var loginCanLogout = false
                 val setCookieHeaders = mutableListOf<String>()
 
                 authHttpClient.newCall(loginReq).execute().use { resp ->
@@ -866,6 +887,8 @@ class MainActivity : AppCompatActivity() {
                         return@execute
                     }
 
+                    loginRole = bodyJson.optString("role", "").trim().lowercase()
+                    loginCanLogout = bodyJson.optBoolean("canLogout", loginRole == "admin")
                     val cookies = resp.headers("Set-Cookie")
                     setCookieHeaders.addAll(cookies)
                     extractedSessionToken = extractSessionCookieValueFromSetCookieHeaders(cookies)
@@ -901,6 +924,8 @@ class MainActivity : AppCompatActivity() {
                 configStore.serverOrigin = canonicalOrigin
                 configStore.userUsername = username
                 configStore.sessionCookieValue = extractedSessionToken
+                configStore.authRole = loginRole
+                configStore.canLogout = loginCanLogout
                 initialConfigJson?.let { configStore.syncFromAppConfigJson(it) }
 
                 mainHandler.post {
@@ -987,6 +1012,7 @@ class MainActivity : AppCompatActivity() {
             configStore.sessionCookieValue = webToken
             CookieManager.getInstance().flush()
             startMonitorSafely()
+            verifySessionAndBuildIdAsync()
         } else if (webToken.isEmpty() && allowLogoutIfMissing && configStore.hasAuthenticatedSession()) {
             performLocalLogoutCleanup("Signed out from User Workspace.")
         }
@@ -998,6 +1024,34 @@ class MainActivity : AppCompatActivity() {
         if (origin.isEmpty() || cookie.isEmpty()) return
 
         ioExecutor.execute {
+            val statusReq = Request.Builder()
+                .url("$origin/api/auth/status")
+                .header("Accept", "application/json")
+                .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$cookie")
+                .get()
+                .build()
+            try {
+                authHttpClient.newCall(statusReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val rawStatus = resp.body?.string().orEmpty()
+                        if (rawStatus.isNotBlank()) {
+                            val statusJson = JSONObject(rawStatus)
+                            if (statusJson.optBoolean("authenticated", false)) {
+                                val role = statusJson.optString("role", "").trim().lowercase()
+                                if (role.isNotEmpty()) {
+                                    configStore.authRole = role
+                                }
+                                if (statusJson.has("canLogout") && !statusJson.isNull("canLogout")) {
+                                    configStore.canLogout = statusJson.optBoolean("canLogout", false)
+                                }
+                                mainHandler.post { readinessSheet.refreshIfShowing() }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+
             val req = Request.Builder()
                 .url("$origin/api/user/app-config")
                 .header("Accept", "application/json")
@@ -1035,12 +1089,18 @@ class MainActivity : AppCompatActivity() {
         val origin = configStore.serverOrigin
         val cookie = configStore.sessionCookieValue
         if (origin.isNotEmpty() && cookie.isNotEmpty()) {
+            val logoutBody = JSONObject()
+                .put("device", AppDiagnosticsReporter.buildDeviceLabel(applicationContext))
+                .put("appVersion", AppDiagnosticsReporter.resolveAppVersion(applicationContext))
+                .put("osVersion", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                .put("installId", configStore.getOrCreateInstallId())
+                .toString()
             ioExecutor.execute {
                 try {
                     val req = Request.Builder()
                         .url("$origin/api/auth/logout")
                         .header("Cookie", "${ConfigStore.AUTH_COOKIE_NAME}=$cookie")
-                        .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .post(logoutBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
                     authHttpClient.newCall(req).execute().close()
                 } catch (_: Throwable) {

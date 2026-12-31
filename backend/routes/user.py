@@ -869,7 +869,9 @@ def report_user_app_diagnostic(
     if bool(getattr(getattr(request, "state", None), "is_test_user", False)):
         return {"recorded": False, "skipped": "test_user"}
     cfg = load_user_app_config()
-    username = str(cfg.get("userUsername") or "user").strip() or "user"
+    auth_username = str(getattr(getattr(request, "state", None), "auth_username", None) or "").strip()
+    auth_role = getattr(getattr(request, "state", None), "auth_role", None)
+    username = auth_username or str(cfg.get("userUsername") or "user").strip() or "user"
     device = (
         str(payload.device or "").strip()[:160]
         or _summarize_user_agent(request.headers.get("user-agent"))
@@ -897,7 +899,7 @@ def report_user_app_diagnostic(
         row.os_version or "-",
     )
     session_event = _DIAGNOSTIC_TO_SESSION_EVENT.get(row.event_type)
-    if session_event:
+    if session_event and auth_role != "admin":
         summary_detail = row.reason or (row.detail or "")[:160]
         try:
             record_user_session_event(

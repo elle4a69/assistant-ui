@@ -858,11 +858,29 @@ def list_user_diagnostic_events(
     return [serialize_user_diagnostic_event(row) for row in rows], total
 
 
+def build_auth_device_label(
+    user_agent: Optional[str] = None,
+    *,
+    device: Optional[str] = None,
+    install_id: Optional[str] = None,
+) -> str:
+    """Build a concise device label combining explicit metadata and stable install ID."""
+    base = str(device or "").strip()[:160] or _summarize_user_agent(user_agent)
+    clean_install_id = str(install_id or "").strip()[:40]
+    if clean_install_id and clean_install_id not in base:
+        return f"{base} · {clean_install_id}"[:160]
+    return base[:160]
+
+
 def _mirror_auth_diagnostic_event(
     event_type: str,
     username: str,
     device: str,
     occurred_at_iso: Optional[str] = None,
+    *,
+    app_version: Optional[str] = None,
+    os_version: Optional[str] = None,
+    detail: Optional[str] = None,
 ) -> None:
     """Mirror login/logout transitions into user_app_diagnostic_events for a unified Admin timeline."""
     try:
@@ -872,28 +890,58 @@ def _mirror_auth_diagnostic_event(
                 event_type=event_type,
                 severity="info",
                 reason="USER_LOGIN" if event_type == "login" else "USER_LOGOUT",
-                detail=f"User {username} {'logged in' if event_type == 'login' else 'logged out'} on {device}",
+                detail=detail or f"User {username} {'logged in' if event_type == 'login' else 'logged out'} on {device}",
                 username=username,
                 device=device,
+                app_version=app_version,
+                os_version=os_version,
                 occurred_at=occurred_at_iso,
             )
     except Exception:
         logger.exception("Failed to mirror %s event into user_app_diagnostic_events", event_type)
 
 
-def record_user_login(username: str, user_agent: Optional[str] = None) -> Dict[str, Any]:
+def record_user_login(
+    username: str,
+    user_agent: Optional[str] = None,
+    *,
+    device: Optional[str] = None,
+    app_version: Optional[str] = None,
+    os_version: Optional[str] = None,
+) -> Dict[str, Any]:
     """Record a User App login timestamp, device summary, and capped history entry."""
-    device = _summarize_user_agent(user_agent)
-    entry = record_user_session_event("login", username, device)
-    _mirror_auth_diagnostic_event("login", entry.get("username") or username or "user", device, entry.get("at"))
+    resolved_device = str(device or "").strip()[:160] or _summarize_user_agent(user_agent)
+    entry = record_user_session_event("login", username, resolved_device)
+    _mirror_auth_diagnostic_event(
+        "login",
+        entry.get("username") or username or "user",
+        resolved_device,
+        entry.get("at"),
+        app_version=app_version,
+        os_version=os_version,
+    )
     return entry
 
 
-def record_user_logout(username: Optional[str] = None, user_agent: Optional[str] = None) -> Dict[str, Any]:
+def record_user_logout(
+    username: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    *,
+    device: Optional[str] = None,
+    app_version: Optional[str] = None,
+    os_version: Optional[str] = None,
+) -> Dict[str, Any]:
     """Record a User App logout timestamp, device summary, and capped history entry."""
-    device = _summarize_user_agent(user_agent)
-    entry = record_user_session_event("logout", username or "", device)
-    _mirror_auth_diagnostic_event("logout", entry.get("username") or username or "user", device, entry.get("at"))
+    resolved_device = str(device or "").strip()[:160] or _summarize_user_agent(user_agent)
+    entry = record_user_session_event("logout", username or "", resolved_device)
+    _mirror_auth_diagnostic_event(
+        "logout",
+        entry.get("username") or username or "user",
+        resolved_device,
+        entry.get("at"),
+        app_version=app_version,
+        os_version=os_version,
+    )
     return entry
 
 
@@ -2202,6 +2250,7 @@ __all__ = [
     "verify_user_password",
     "load_user_app_config",
     "get_user_connection_count",
+    "build_auth_device_label",
     "record_user_session_event",
     "record_user_login",
     "record_user_logout",

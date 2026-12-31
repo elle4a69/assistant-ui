@@ -303,6 +303,15 @@ class AlarmEngine private constructor(context: Context) {
         message2: String,
         onComplete: () -> Unit
     ) {
+        if (isAdminAudioSuppressed()) {
+            try {
+                onComplete()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Voice deterrence onComplete callback error", t)
+            }
+            return
+        }
+
         val gen = playbackGeneration.incrementAndGet()
         synchronized(playbackLock) {
             stopAudioAndVibrationLocked()
@@ -343,103 +352,101 @@ class AlarmEngine private constructor(context: Context) {
 
                 routeToBuiltinSpeakerIfAvailable(track)
 
+                var shouldPlay = false
                 synchronized(playbackLock) {
-                    if (playbackGeneration.get() != gen) {
-                        return@Thread
+                    if (playbackGeneration.get() == gen) {
+                        activeTrack = track
+                        shouldPlay = true
                     }
-                    activeTrack = track
                 }
 
-                track.play()
+                if (shouldPlay && track.state == AudioTrack.STATE_INITIALIZED) {
+                    track.play()
 
-                // 1) 2-second sharp police siren
-                val siren2s = synthesizePoliceSirenPcm(sampleRate, 2000)
-                writeSamplesInterruptibly(track, siren2s, 2048, gen, System.currentTimeMillis(), null)
+                    // 1) 2-second sharp police siren
+                    val siren2s = synthesizePoliceSirenPcm(sampleRate, 2000)
+                    writeSamplesInterruptibly(track, siren2s, 2048, gen, System.currentTimeMillis(), null)
 
-                if (playbackGeneration.get() != gen) return@Thread
+                    // 2) Initialize TTS with strong loud male voice and speak message1
+                    val initStatus = AtomicInteger(TextToSpeech.ERROR)
+                    if (playbackGeneration.get() == gen) {
+                        val initLatch = CountDownLatch(1)
+                        tts = TextToSpeech(appContext) { status ->
+                            initStatus.set(status)
+                            initLatch.countDown()
+                        }
+                        initLatch.await(5_000L, TimeUnit.MILLISECONDS)
 
-                // 2) Initialize TTS with strong loud male voice and speak message1
-                val initLatch = CountDownLatch(1)
-                val initStatus = AtomicInteger(TextToSpeech.ERROR)
-                tts = TextToSpeech(appContext) { status ->
-                    initStatus.set(status)
-                    initLatch.countDown()
-                }
-                initLatch.await(5_000L, TimeUnit.MILLISECONDS)
-
-                if (initStatus.get() == TextToSpeech.SUCCESS && playbackGeneration.get() == gen) {
-                    tts.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    val preferredLocale = Locale.getDefault()
-                    tts.language = preferredLocale
-                    try {
-                        val availableVoices = tts.voices
-                        val candidates = availableVoices?.map { voice ->
-                            VoiceCandidate(
-                                name = voice.name,
-                                locale = voice.locale,
-                                isNetworkConnectionRequired = voice.isNetworkConnectionRequired,
-                                features = voice.features
+                        if (initStatus.get() == TextToSpeech.SUCCESS && playbackGeneration.get() == gen) {
+                            val activeTtsInstance = tts
+                            activeTtsInstance.setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ALARM)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
                             )
-                        }
-                        val selectedVoiceName = selectStrongMaleVoiceName(candidates, preferredLocale)
-                        if (selectedVoiceName != null) {
-                            val matchedVoice = availableVoices?.firstOrNull { it.name == selectedVoiceName }
-                            if (matchedVoice != null) {
-                                tts.voice = matchedVoice
-                                Log.i(TAG, "Selected strong male TTS voice: ${matchedVoice.name}")
+                            val preferredLocale = Locale.getDefault()
+                            activeTtsInstance.language = preferredLocale
+                            try {
+                                val availableVoices = activeTtsInstance.voices
+                                val candidates = availableVoices?.map { voice ->
+                                    VoiceCandidate(
+                                        name = voice.name,
+                                        locale = voice.locale,
+                                        isNetworkConnectionRequired = voice.isNetworkConnectionRequired,
+                                        features = voice.features
+                                    )
+                                }
+                                val selectedVoiceName = selectStrongMaleVoiceName(candidates, preferredLocale)
+                                if (selectedVoiceName != null) {
+                                    val matchedVoice = availableVoices?.firstOrNull { it.name == selectedVoiceName }
+                                    if (matchedVoice != null) {
+                                        activeTtsInstance.voice = matchedVoice
+                                        Log.i(TAG, "Selected strong male TTS voice: ${matchedVoice.name}")
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Unable to query or assign strong male TTS voice", t)
                             }
+                            activeTtsInstance.setPitch(0.82f)
+                            activeTtsInstance.setSpeechRate(0.95f)
+                            synchronized(playbackLock) {
+                                if (playbackGeneration.get() == gen) {
+                                    activeTts = activeTtsInstance
+                                }
+                            }
+                            speakAndAwait(activeTtsInstance, message1, "voice_deterrence_msg1_$gen", gen)
+                        } else {
+                            Log.w(TAG, "TTS init failed or timed out (status=${initStatus.get()})")
                         }
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Unable to query or assign strong male TTS voice", t)
                     }
-                    tts.setPitch(0.82f)
-                    tts.setSpeechRate(0.95f)
-                    synchronized(playbackLock) {
+
+                    // 3) Two sharp, short police siren bursts in between (850ms -> 220ms silence -> 850ms)
+                    if (playbackGeneration.get() == gen) {
+                        val burst850 = synthesizePoliceSirenPcm(sampleRate, 850)
+                        val silence220 = ShortArray((sampleRate * 220) / 1000)
+                        writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
                         if (playbackGeneration.get() == gen) {
-                            activeTts = tts
+                            writeSamplesInterruptibly(track, silence220, 2048, gen, System.currentTimeMillis(), null)
+                        }
+                        if (playbackGeneration.get() == gen) {
+                            writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
                         }
                     }
-                    speakAndAwait(tts, message1, "voice_deterrence_msg1_$gen", gen)
-                } else {
-                    Log.w(TAG, "TTS init failed or timed out (status=${initStatus.get()})")
-                }
 
-                if (playbackGeneration.get() != gen) return@Thread
-
-                // 3) Two sharp, short police siren bursts in between (850ms -> 220ms silence -> 850ms)
-                val burst850 = synthesizePoliceSirenPcm(sampleRate, 850)
-                val silence220 = ShortArray((sampleRate * 220) / 1000)
-                writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
-                if (playbackGeneration.get() != gen) return@Thread
-                writeSamplesInterruptibly(track, silence220, 2048, gen, System.currentTimeMillis(), null)
-                if (playbackGeneration.get() != gen) return@Thread
-                writeSamplesInterruptibly(track, burst850, 2048, gen, System.currentTimeMillis(), null)
-
-                if (playbackGeneration.get() != gen) return@Thread
-
-                // 4) Speak message2
-                if (initStatus.get() == TextToSpeech.SUCCESS) {
-                    speakAndAwait(tts, message2, "voice_deterrence_msg2_$gen", gen)
+                    // 4) Speak message2
+                    if (playbackGeneration.get() == gen && initStatus.get() == TextToSpeech.SUCCESS) {
+                        val activeTtsInstance = tts
+                        if (activeTtsInstance != null) {
+                            speakAndAwait(activeTtsInstance, message2, "voice_deterrence_msg2_$gen", gen)
+                        }
+                    }
+                } else if (shouldPlay) {
+                    Log.w(TAG, "Voice deterrence AudioTrack failed to initialize (state=${track.state})")
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Voice deterrence sequence error", t)
             } finally {
-                try {
-                    tts?.stop()
-                    tts?.shutdown()
-                } catch (_: Exception) {
-                }
-                try {
-                    track?.pause()
-                    track?.flush()
-                    track?.release()
-                } catch (_: Exception) {
-                }
                 synchronized(playbackLock) {
                     if (activeTrack === track) {
                         activeTrack = null
@@ -455,6 +462,12 @@ class AlarmEngine private constructor(context: Context) {
                         volumeTracker.restoreVolumeIfOverridden()
                     }
                 }
+                try {
+                    tts?.stop()
+                    tts?.shutdown()
+                } catch (_: Exception) {
+                }
+                safeReleaseTrack(track)
                 try {
                     onComplete()
                 } catch (t: Throwable) {
@@ -535,8 +548,24 @@ class AlarmEngine private constructor(context: Context) {
         stopPlaybackInternal(cancelNotification = true, dismissFullScreenUi = true)
     }
 
+    private fun isAdminAudioSuppressed(): Boolean =
+        configStore.authRole == "admin" && !configStore.audibleNotificationsEnabled
+
     private fun startPlayback(envelope: DeclarativeAlertEnvelope) {
         ensureAlertNotificationChannel()
+        if (isAdminAudioSuppressed()) {
+            synchronized(playbackLock) {
+                playbackGeneration.incrementAndGet()
+                currentlyPlaying.set(false)
+                activeAlertId = null
+                activeBehavior = null
+                stopAudioAndVibrationLocked()
+                volumeTracker.restoreVolumeIfOverridden()
+            }
+            postAlertNotification(envelope)
+            return
+        }
+
         val gen = playbackGeneration.incrementAndGet()
 
         synchronized(playbackLock) {
@@ -611,42 +640,39 @@ class AlarmEngine private constructor(context: Context) {
 
             routeToBuiltinSpeakerIfAvailable(track)
 
+            var shouldPlay = false
             synchronized(playbackLock) {
-                if (playbackGeneration.get() != generation) {
-                    track.release()
-                    return
+                if (playbackGeneration.get() == generation) {
+                    activeTrack = track
+                    shouldPlay = true
                 }
-                activeTrack = track
             }
 
-            track.play()
+            if (shouldPlay && track.state == AudioTrack.STATE_INITIALIZED) {
+                track.play()
 
-            val chunkSamples = 2048
-            val maxDurationMs = envelope.maxDurationMs?.takeIf { it > 0L }
-            val startedAtMs = System.currentTimeMillis()
-            if (envelope.behavior == AlertBehavior.BURST) {
-                val repeats = envelope.burstCount.coerceIn(1, 10)
-                for (iteration in 0 until repeats) {
-                    if (playbackGeneration.get() != generation) break
-                    if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
-                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
+                val chunkSamples = 2048
+                val maxDurationMs = envelope.maxDurationMs?.takeIf { it > 0L }
+                val startedAtMs = System.currentTimeMillis()
+                if (envelope.behavior == AlertBehavior.BURST) {
+                    val repeats = envelope.burstCount.coerceIn(1, 10)
+                    for (iteration in 0 until repeats) {
+                        if (playbackGeneration.get() != generation) break
+                        if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
+                        writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
+                    }
+                } else {
+                    while (playbackGeneration.get() == generation) {
+                        if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
+                        writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
+                    }
                 }
-            } else {
-                while (playbackGeneration.get() == generation) {
-                    if (maxDurationMs != null && System.currentTimeMillis() - startedAtMs >= maxDurationMs) break
-                    writeSamplesInterruptibly(track, cyclePcm, chunkSamples, generation, startedAtMs, maxDurationMs)
-                }
+            } else if (shouldPlay) {
+                Log.w(TAG, "Hardware AudioTrack failed to initialize for ${envelope.alertId} (state=${track.state})")
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Hardware AudioTrack alarm playback error for ${envelope.alertId}", t)
         } finally {
-            try {
-                track?.pause()
-                track?.flush()
-                track?.release()
-            } catch (_: Exception) {
-            }
-
             var completedNaturally = false
             synchronized(playbackLock) {
                 if (activeTrack === track) {
@@ -664,8 +690,29 @@ class AlarmEngine private constructor(context: Context) {
                     volumeTracker.restoreVolumeIfOverridden()
                 }
             }
+            safeReleaseTrack(track)
             if (completedNaturally && envelope.category == "test_alarm") {
                 NotificationManagerCompat.from(appContext).cancel(ALERT_NOTIFICATION_ID)
+            }
+        }
+    }
+
+    private fun safeReleaseTrack(track: AudioTrack?) {
+        if (track == null) return
+        if (track.state == AudioTrack.STATE_INITIALIZED && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            try {
+                track.pause()
+            } catch (_: Exception) {
+            }
+            try {
+                track.flush()
+            } catch (_: Exception) {
+            }
+        }
+        if (track.state != AudioTrack.STATE_UNINITIALIZED) {
+            try {
+                track.release()
+            } catch (_: Exception) {
             }
         }
     }
@@ -727,9 +774,15 @@ class AlarmEngine private constructor(context: Context) {
     private fun stopAudioAndVibrationLocked() {
         val track = activeTrack
         activeTrack = null
-        if (track != null) {
+        if (track != null &&
+            track.state == AudioTrack.STATE_INITIALIZED &&
+            track.playState == AudioTrack.PLAYSTATE_PLAYING
+        ) {
             try {
                 track.pause()
+            } catch (_: Exception) {
+            }
+            try {
                 track.flush()
             } catch (_: Exception) {
             }

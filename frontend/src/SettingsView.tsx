@@ -5396,10 +5396,18 @@ export default function SettingsView() {
                               : item.eventType === 'webview_unhandled_rejection'
                                 ? { label: 'Unhandled Promise', cls: 'bg-rose-100 text-rose-800 border-rose-300' }
                                 : item.eventType === 'logout'
-                                  ? { label: 'Logged Out', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
+                                  ? item.reason === 'ADMIN_LOGOUT'
+                                    ? { label: 'Admin Logged Out', cls: 'bg-indigo-100 text-indigo-800 border-indigo-200' }
+                                    : item.reason === 'USER_LOGOUT'
+                                      ? { label: 'User Logged Out', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
+                                      : { label: 'Logged Out', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
                                   : item.eventType === 'offline'
                                     ? { label: 'Offline', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
-                                    : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+                                    : item.reason === 'ADMIN_LOGIN'
+                                      ? { label: 'Admin Logged In', cls: 'bg-sky-100 text-sky-800 border-sky-200' }
+                                      : item.reason === 'USER_LOGIN'
+                                        ? { label: 'User Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' }
+                                        : { label: 'Logged In', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
                     const metaBits = [
                       item.device || 'Unknown device',
                       item.osVersion ? `OS ${item.osVersion}` : '',

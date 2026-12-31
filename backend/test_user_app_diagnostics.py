@@ -230,3 +230,85 @@ def test_fleeting_sse_offline_online_blips_collapsed_while_real_drops_preserved(
     cfg_after = load_user_app_config()
     history_after = cfg_after["userLoginHistory"]
     assert [entry["event"] for entry in history_after] == ["online", "offline", "crash", "online", "login"]
+
+
+def test_admin_auth_and_crash_diagnostics_isolated_from_user_history(isolated_env, monkeypatch):
+    TestingSession, _ = isolated_env
+    monkeypatch.setattr(main, "TEST_USER_USERNAME", "frank", raising=False)
+    monkeypatch.setattr(main, "TEST_USER_PASSWORD", "frank-secret-123", raising=False)
+
+    # Admin login with device metadata & installId
+    admin_client = TestClient(main.app)
+    login_res = admin_client.post(
+        "/api/auth/login",
+        json={
+            "username": "admin",
+            "password": "super-secret-admin",
+            "device": "Pixel 9 (Android App)",
+            "appVersion": "1.0.9 (109)",
+            "osVersion": "Android 15 (API 35)",
+            "installId": "ID-12345678",
+        },
+    )
+    assert login_res.status_code == 200
+    assert login_res.json()["canLogout"] is True
+
+    # Configure Tori user account
+    assert admin_client.post(
+        "/api/settings/user-app",
+        json={
+            "userEnabled": True,
+            "userUsername": "tori",
+            "userPassword": "tori-password-999",
+        },
+    ).status_code == 200
+
+    # Admin crash diagnostic must attribute to admin and NOT pollute Tori's userLoginHistory
+    crash_res = admin_client.post(
+        "/api/user/app-diagnostics",
+        json={
+            "eventType": "android_crash",
+            "severity": "error",
+            "reason": "IllegalStateException: AudioTrack test",
+            "detail": "java.lang.IllegalStateException",
+            "device": "Pixel 9 (Android App) · ID-12345678",
+            "appVersion": "1.0.9 (109)",
+            "osVersion": "Android 15 (API 35)",
+        },
+    )
+    assert crash_res.status_code == 200
+    assert crash_res.json()["item"]["username"] == "admin"
+
+    # Admin empty-body logout still works and records ADMIN_LOGOUT
+    logout_res = admin_client.post("/api/auth/logout")
+    assert logout_res.status_code == 200
+    assert logout_res.json()["authenticated"] is False
+
+    # Confirm user_app_config.json history was NOT touched by admin login/crash/logout
+    cfg = load_user_app_config()
+    assert cfg["userLoginHistory"] == []
+    assert cfg["lastUserLoginAt"] is None
+    assert cfg["lastUserLogoutAt"] is None
+
+    # Confirm frank (is_test_user) remains silent on login/logout
+    test_user_client = TestClient(main.app)
+    frank_login = test_user_client.post(
+        "/api/auth/login",
+        json={"username": "frank", "password": "frank-secret-123"},
+    )
+    if frank_login.status_code == 200:
+        assert test_user_client.post("/api/auth/logout").status_code == 200
+
+    # Verify DB diagnostic rows contain ADMIN_LOGIN (with unredacted ID-12345678), ADMIN_LOGOUT, and admin crash
+    with TestingSession() as db:
+        rows = db.query(UserAppDiagnosticEvent).all()
+        reasons = {r.reason for r in rows}
+        assert "ADMIN_LOGIN" in reasons
+        assert "ADMIN_LOGOUT" in reasons
+        login_row = next(r for r in rows if r.reason == "ADMIN_LOGIN")
+        assert "ID-12345678" in (login_row.device or "")
+        assert "[redacted-phone]" not in (login_row.device or "")
+        assert login_row.app_version == "1.0.9 (109)"
+        assert login_row.username == "admin"
+        # No frank events
+        assert all(r.username != "frank" for r in rows)

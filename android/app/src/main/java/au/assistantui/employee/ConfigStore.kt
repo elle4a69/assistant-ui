@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.time.Instant
 
 data class AppConfigSyncResult(
@@ -50,8 +51,40 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
     var lastEventId: Long
         get() = prefs.getLong(KEY_LAST_EVENT_ID, -1L)
         set(value) {
-            prefs.edit().putLong(KEY_LAST_EVENT_ID, value).apply()
+            prefs.edit().putLong(KEY_LAST_EVENT_ID, value).commit()
         }
+
+    var authRole: String
+        get() = prefs.getString(KEY_AUTH_ROLE, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_AUTH_ROLE, value.trim().lowercase()).commit()
+        }
+
+    var canLogout: Boolean
+        get() = prefs.getBoolean(KEY_CAN_LOGOUT, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CAN_LOGOUT, value).commit()
+        }
+
+    var audibleNotificationsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUDIBLE_NOTIFICATIONS_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUDIBLE_NOTIFICATIONS_ENABLED, value).commit()
+        }
+
+    @Synchronized
+    fun getOrCreateInstallId(): String {
+        val existing = prefs.getString(KEY_INSTALL_ID, "").orEmpty().trim()
+        if (existing.matches(INSTALL_ID_REGEX)) {
+            return existing
+        }
+        val bytes = ByteArray(4)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02X".format(it) }
+        val generated = "ID-$hex"
+        prefs.edit().putString(KEY_INSTALL_ID, generated).commit()
+        return generated
+    }
 
     var frontendBuildId: String
         get() = prefs.getString(KEY_FRONTEND_BUILD_ID, "").orEmpty()
@@ -256,6 +289,9 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
     fun clearSession() {
         prefs.edit()
             .remove(KEY_SESSION_COOKIE)
+            .remove(KEY_AUTH_ROLE)
+            .putBoolean(KEY_CAN_LOGOUT, false)
+            .putBoolean(KEY_AUDIBLE_NOTIFICATIONS_ENABLED, true)
             .putLong(KEY_LAST_EVENT_ID, -1L)
             .putBoolean(KEY_SSE_CONNECTED, false)
             .putLong(KEY_VOICE_GUARD_UNTIL_MS, 0L)
@@ -450,6 +486,11 @@ class ConfigStore(context: Context) : VolumePersistence, PendingAckPersistence {
         private const val KEY_USER_USERNAME = "user_username"
         private const val KEY_LEGACY_EMPLOYEE_USERNAME = "employee_username"
         private const val KEY_SESSION_COOKIE = "session_cookie"
+        private const val KEY_AUTH_ROLE = "auth_role"
+        private const val KEY_CAN_LOGOUT = "can_logout"
+        private const val KEY_AUDIBLE_NOTIFICATIONS_ENABLED = "audible_notifications_enabled"
+        private const val KEY_INSTALL_ID = "install_id"
+        private val INSTALL_ID_REGEX = Regex("^ID-[0-9A-F]{8}$")
         private const val KEY_LAST_EVENT_ID = "last_event_id"
         private const val KEY_FRONTEND_BUILD_ID = "frontend_build_id"
         private const val KEY_SMS_NUMBERS_JSON = "arrival_trigger_sms_numbers"

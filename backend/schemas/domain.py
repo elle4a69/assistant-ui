@@ -430,6 +430,17 @@ class PushSubscriptionInput(BaseModel):
 class AdminLoginInput(BaseModel):
     username: str
     password: str
+    device: Optional[str] = Field(default=None, max_length=160)
+    appVersion: Optional[str] = Field(default=None, max_length=80)
+    osVersion: Optional[str] = Field(default=None, max_length=80)
+    installId: Optional[str] = Field(default=None, max_length=40)
+
+
+class LogoutMetadataInput(BaseModel):
+    device: Optional[str] = Field(default=None, max_length=160)
+    appVersion: Optional[str] = Field(default=None, max_length=80)
+    osVersion: Optional[str] = Field(default=None, max_length=80)
+    installId: Optional[str] = Field(default=None, max_length=40)
 
 
 # --- Booking & Calendar Schemas ---
@@ -990,6 +1001,7 @@ __all__ = [
     "PushSubscriptionKeysInput",
     "PushSubscriptionInput",
     "AdminLoginInput",
+    "LogoutMetadataInput",
     "UpdateBookingInput",
     "ManualBookingInput",
     "BookingReminderInput",
