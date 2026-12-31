@@ -1476,11 +1476,15 @@ async def ui_agent_chat_stream(payload: UiAgentChatIn, request: Request):
             hop_limit_hit = False
             while True:
                 raw = ""
-                stream = await client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    stream=True,
-                )
+                ui_reasoning_effort = (os.getenv("UI_AGENT_REASONING_EFFORT") or "low").strip().lower()
+                create_kwargs: Dict[str, Any] = {
+                    "model": model_name,
+                    "messages": messages,
+                    "stream": True,
+                }
+                if ui_reasoning_effort in {"low", "medium", "high"}:
+                    create_kwargs["reasoning_effort"] = ui_reasoning_effort
+                stream = await client.chat.completions.create(**create_kwargs)
                 async for chunk in stream:
                     if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                         raw += chunk.choices[0].delta.content

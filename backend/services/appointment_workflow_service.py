@@ -612,13 +612,17 @@ def _call_workflow_openai(*, system_prompt: str, user_prompt: str, expect_json: 
     if ai_client is None:
         raise RuntimeError("OpenAI client is not configured.")
     model = os.getenv("APPOINTMENT_ASSISTANT_MODEL", "gpt-6-luna")
-    response = ai_client.responses.create(
-        model=model,
-        input=[
+    reasoning_effort = (os.getenv("APPOINTMENT_ASSISTANT_REASONING_EFFORT") or "low").strip().lower()
+    create_kwargs: Dict[str, Any] = {
+        "model": model,
+        "input": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-    )
+    }
+    if reasoning_effort in {"low", "medium", "high"}:
+        create_kwargs["reasoning"] = {"effort": reasoning_effort}
+    response = ai_client.responses.create(**create_kwargs)
     text_out = _extract_response_text(response)
     if expect_json:
         return _parse_json_object(text_out)

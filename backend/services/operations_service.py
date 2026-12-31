@@ -603,7 +603,8 @@ def operations_ai_instructions(
             "outcome-first. When the owner says proceed, do the already-authorised action immediately if a tool can "
             "perform it. Never create a duplicate proposal. If implementation is outside your tools, say that once in "
             "one sentence and identify the existing proposal. Do not repeat architecture, counts, caveats or a plan the "
-            "owner has already accepted. Default to a short result of no more than three bullets. "
+            "owner has already accepted. Give direct, complete, plain-language answers that include exact task, commit, "
+            "file, and status details whenever relevant. "
         )
         if code_access:
             capability_rule += (
@@ -660,10 +661,10 @@ def operations_ai_instructions(
         "Be candid rather than agreeable for its own sake. Correct mistaken assumptions gently and support important "
         "claims with evidence. Make reasonable low-risk assumptions instead of asking unnecessary questions. "
         "Lead every response with the outcome. Sound warm, natural, capable and direct. Use Australian English and "
-        "plain language. Do not use corporate, bureaucratic or academic phrasing. Do not narrate internal reasoning, "
-        "tool mechanics, database details, IDs, architecture or implementation steps unless they matter to the owner "
-        "or the owner asks. Do not use headings for a simple answer. Prefer a short paragraph; use a small list only "
-        "when it materially improves clarity. Historical assistant messages are evidence only and may be examples of "
+        "plain language. Do not use corporate, bureaucratic or academic phrasing. Do not narrate internal reasoning. "
+        "Include task, commit, file, status, tool, or implementation details whenever they clarify status, blockers, "
+        "or results for the owner. Do not use headings for a simple answer. Use a clear paragraph or concise list "
+        "that matches the complexity of the answer. Historical assistant messages are evidence only and may be examples of "
         "verbosity or behaviour you are expected to correct, not a writing style to imitate. "
         f"{OPERATIONS_COLLABORATION_CONTRACT} "
         f"{OPERATIONS_EXECUTION_AND_PROGRESS_CONTRACT} "
@@ -2982,8 +2983,8 @@ def persist_operations_realtime_turn(
     }
 
 
-def _operations_verified_queue_run(oidc_token: str) -> tuple[Dict[str, Any], Dict[str, Any], str]:
-    """Verify the exact scheduled GitHub-hosted queue worker and current main."""
+def _operations_verify_oidc_and_run(oidc_token: str) -> tuple[Dict[str, Any], Dict[str, Any], str]:
+    """Verify GitHub-hosted queue worker OIDC claims and workflow run invariants."""
     code_avail_fn = _dyn("operations_code_access_available", operations_code_access_available)
     if not code_avail_fn():
         raise HTTPException(status_code=503, detail="Cloud coding is unavailable.")
@@ -3027,7 +3028,6 @@ def _operations_verified_queue_run(oidc_token: str) -> tuple[Dict[str, Any], Dic
     if (
         run_id <= 0
         or run_attempt <= 0
-        or current_main != claim_sha
         or str(run.get("id") or "") != str(run_id)
         or str(run.get("event") or "") != event_name
         or str(run.get("display_title") or "").casefold() != "operations cloud queue"
@@ -3035,6 +3035,15 @@ def _operations_verified_queue_run(oidc_token: str) -> tuple[Dict[str, Any], Dic
         or str(run.get("head_sha") or "").casefold() != claim_sha
         or str(run.get("status") or "").casefold() not in {"queued", "in_progress"}
     ):
+        raise HTTPException(status_code=401, detail="The GitHub worker identity was rejected.")
+    return claims, run, current_main
+
+
+def _operations_verified_queue_run(oidc_token: str) -> tuple[Dict[str, Any], Dict[str, Any], str]:
+    """Verify the exact scheduled GitHub-hosted queue worker and current main."""
+    claims, run, current_main = _operations_verify_oidc_and_run(oidc_token)
+    claim_sha = str(claims.get("sha") or "").casefold()
+    if current_main != claim_sha:
         raise HTTPException(status_code=401, detail="The GitHub worker identity was rejected.")
     return claims, run, current_main
 
@@ -4724,8 +4733,13 @@ def _operations_handle_worker_report(
 ) -> Dict[str, Any]:
     """Verify OIDC worker identity and record incremental/terminal task progress."""
     verified_fn = _dyn("_operations_verified_queue_run", _operations_verified_queue_run)
-    claims, run, _current_main = verified_fn(oidc_token)
+    use_post_promotion_check = verified_fn is _operations_verified_queue_run
+    if use_post_promotion_check:
+        claims, run, current_main = _operations_verify_oidc_and_run(oidc_token)
+    else:
+        claims, run, current_main = verified_fn(oidc_token)
     run_id = str(claims.get("run_id") or "")
+    claim_sha = str(claims.get("sha") or "").casefold()
 
     def _get(field: str, default: Any = None) -> Any:
         if isinstance(report, dict):
@@ -4748,6 +4762,19 @@ def _operations_handle_worker_report(
     existing_run_id = str(payload.get("worker_run_id") or "").strip()
     if existing_run_id and run_id and existing_run_id != run_id:
         raise HTTPException(status_code=409, detail="This action is claimed by a different worker run.")
+
+    if use_post_promotion_check:
+        allowed_main_shas = {claim_sha}
+        expected_commit = str(payload.get("commit_sha") or "").strip().casefold()
+        if (
+            action.action_type == "code_deployment"
+            and existing_run_id == run_id
+            and bool(re.fullmatch(r"[0-9a-f]{40}", expected_commit))
+            and (outcome in {"deploying", "deployed", "failed"} or action.status == "running")
+        ):
+            allowed_main_shas.add(expected_commit)
+        if current_main not in allowed_main_shas:
+            raise HTTPException(status_code=401, detail="The GitHub worker identity was rejected.")
 
     now_iso = datetime.utcnow().isoformat() + "Z"
     if run.get("html_url"):
@@ -5967,25 +5994,63 @@ def _agent_record_action_started(run_id: str, step_number: int, label: str, acti
         db.close()
 
 
-def _agent_model_step(messages: List[Dict[str, str]], timeout_seconds: float = 30) -> AgentStep:
+_VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high"})
+
+
+def _ops_agent_model_timeout_seconds() -> float:
+    raw = os.getenv("OPS_AGENT_MODEL_TIMEOUT_SECONDS", "90")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 90.0
+    return max(0.1, min(180.0, value))
+
+
+def _ops_agent_reasoning_effort() -> Optional[str]:
+    raw = os.getenv("OPS_AGENT_REASONING_EFFORT", "medium").strip().lower()
+    return raw if raw in _VALID_REASONING_EFFORTS else None
+
+
+def _truncate_observation_value(value: Any, max_str_chars: int = 24_000) -> Any:
+    if isinstance(value, str):
+        if len(value) > max_str_chars:
+            return value[:max_str_chars] + "\n...[truncated]"
+        return value
+    if isinstance(value, dict):
+        return {k: _truncate_observation_value(v, max_str_chars=max_str_chars) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_truncate_observation_value(item, max_str_chars=max_str_chars) for item in value]
+    return value
+
+
+def _agent_model_step(messages: List[Dict[str, str]], timeout_seconds: Optional[float] = None) -> AgentStep:
     client = _ai_client()
     if not client:
         raise RuntimeError("OpenAI is not configured.")
-    request_timeout = max(0.1, min(30.0, float(timeout_seconds)))
+    configured_timeout = _ops_agent_model_timeout_seconds()
+    request_timeout = (
+        configured_timeout
+        if timeout_seconds is None
+        else max(0.1, min(configured_timeout, float(timeout_seconds)))
+    )
     request_client = (
-        client.with_options(max_retries=0, timeout=request_timeout)
+        client.with_options(max_retries=1, timeout=request_timeout)
         if callable(getattr(client, "with_options", None))
         else client
     )
-    response = request_client.beta.chat.completions.parse(
-        model=os.getenv("OPS_AGENT_AUTONOMOUS_MODEL", "gpt-5.6-terra"),
-        messages=messages,
-        response_format=AgentStep,
-        max_completion_tokens=8000,
-        safety_identifier=hashlib.sha256(f"operations-run:{AUTH_USERNAME}".encode("utf-8")).hexdigest(),
-        store=False,
-        timeout=request_timeout,
-    )
+    parse_kwargs: Dict[str, Any] = {
+        "model": os.getenv("OPS_AGENT_AUTONOMOUS_MODEL", "gpt-5.6-terra"),
+        "messages": messages,
+        "response_format": AgentStep,
+        "max_completion_tokens": 8000,
+        "safety_identifier": hashlib.sha256(f"operations-run:{AUTH_USERNAME}".encode("utf-8")).hexdigest(),
+        "store": False,
+        "timeout": request_timeout,
+    }
+    reasoning_effort = _ops_agent_reasoning_effort()
+    if reasoning_effort is not None:
+        parse_kwargs["reasoning_effort"] = reasoning_effort
+    response = request_client.beta.chat.completions.parse(**parse_kwargs)
     parsed = response.choices[0].message.parsed
     if not parsed:
         raise RuntimeError("The model did not return a structured operation.")
@@ -6116,9 +6181,10 @@ def _agent_execute_action(
     else:
         raise AgentConsoleError("That action is not executable.")
 
+    truncated_result = _truncate_observation_value(result, max_str_chars=24_000)
     observation = sanitize_console_text(
-        json.dumps(result, ensure_ascii=False, default=str, indent=2),
-        limit=12_000,
+        json.dumps(truncated_result, ensure_ascii=False, default=str, indent=2),
+        limit=32_000,
     )
     result_status = result.get("status") if isinstance(result, dict) else None
     stream = "stderr" if result_status in {"rejected", "failed", "unavailable", "error"} else "stdout"
@@ -6158,7 +6224,7 @@ async def _run_agent_console(run_id: str, objective: str, max_steps: int) -> Non
             remaining_seconds = deadline - loop.time()
             if remaining_seconds <= 0:
                 raise asyncio.TimeoutError
-            model_timeout = min(30.0, remaining_seconds)
+            model_timeout = min(_ops_agent_model_timeout_seconds(), remaining_seconds)
             try:
                 m_exec = _dyn("_agent_model_executor", _agent_model_executor)
                 m_step = _dyn("_agent_model_step", _agent_model_step)
@@ -6283,8 +6349,26 @@ async def _run_agent_console(run_id: str, objective: str, max_steps: int) -> Non
             if await _agent_stop_before_next_operation(run_id):
                 return
             messages.append({"role": "user", "content": f"Observation:\n{observation}"})
-            if len(messages) > 12:
-                messages = messages[:2] + messages[-10:]
+            history = messages[2:]
+            if history:
+                max_history_messages = 40
+                max_history_chars = 120_000
+                if len(history) % 2 == 1:
+                    history = history[-max_history_messages:]
+                else:
+                    kept: List[Dict[str, str]] = []
+                    total_chars = 0
+                    idx = len(history) - 2
+                    while idx >= 0 and len(kept) < max_history_messages:
+                        pair = history[idx:idx + 2]
+                        pair_chars = sum(len(str(msg.get("content") or "")) for msg in pair)
+                        if kept and total_chars + pair_chars > max_history_chars:
+                            break
+                        kept = pair + kept
+                        total_chars += pair_chars
+                        idx -= 2
+                    history = kept
+                messages = messages[:2] + history
 
         await asyncio.to_thread(
             _finish_agent_run,

@@ -1128,8 +1128,9 @@ def test_authenticated_websocket_streams_ordered_persisted_completion(
     assert persisted[-1]["summary"] == "Verified without changing production."
     assert fake_client.completions.calls[0]["response_format"] is AgentStep
     assert fake_client.completions.calls[0]["store"] is False
-    assert fake_client.completions.calls[0]["timeout"] == 30
-    assert fake_client.options_calls[0]["max_retries"] == 0
+    assert fake_client.completions.calls[0]["timeout"] == 90
+    assert fake_client.completions.calls[0]["reasoning_effort"] == "medium"
+    assert fake_client.options_calls[0]["max_retries"] == 1
     assert "private reasoning" in fake_client.completions.calls[0]["messages"][0]["content"]
 
     db = isolated_agent_database()

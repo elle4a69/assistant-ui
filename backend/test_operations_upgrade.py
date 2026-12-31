@@ -839,3 +839,50 @@ def test_agent_model_step_uses_8000_max_completion_tokens(monkeypatch):
     assert parse_calls[0]["max_completion_tokens"] == 8000
     assert parse_calls[0]["messages"] == messages
     assert parse_calls[0]["response_format"] is ops.AgentStep
+
+
+def test_worker_report_allows_expected_commit_after_promotion_and_rejects_unrelated_sha(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    _dispatched, gh = _setup_github_and_oidc(monkeypatch)
+    _override_db_and_auth(monkeypatch, SessionFactory)
+
+    current_main = {"sha": COMMIT_SHA}
+    monkeypatch.setattr(gh, "get_ref", lambda _ref: {"object": {"sha": current_main["sha"]}})
+
+    db = SessionFactory()
+    try:
+        action = OperationsAction(
+            id="deploy-action-post-promo",
+            action_type="code_deployment",
+            status="running",
+            reason="Deploy promoted commit",
+            payload=json.dumps({
+                "title": "Deploy fix",
+                "task_id": "task-1",
+                "worker_run_id": "9001",
+                "commit_sha": COMMIT_SHA,
+            }),
+        )
+        db.add(action)
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        with TestClient(main.app) as client:
+            ok_resp = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={"actionId": "deploy-action-post-promo", "outcome": "deployed"},
+            )
+            assert ok_resp.status_code == 200, ok_resp.text
+
+            current_main["sha"] = COMMIT_SHA_2
+            bad_resp = client.post(
+                "/api/internal/operations/worker-report",
+                headers={"Authorization": "Bearer oidc-token-1"},
+                json={"actionId": "deploy-action-post-promo", "outcome": "deployed"},
+            )
+            assert bad_resp.status_code == 401
+    finally:
+        main.app.dependency_overrides.clear()
