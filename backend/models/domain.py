@@ -361,6 +361,8 @@ class SupportTicket(Base):
     affected_area = Column(String, nullable=False)
     user_impact = Column(Text, nullable=False)
     evidence = Column(Text, nullable=False, default="")
+    # Nullable so tickets created before this field was persisted remain readable.
+    desired_outcome = Column(Text, nullable=True)
     status = Column(String, nullable=False, default="received", index=True)
     coding_task_id = Column(String, nullable=True, index=True)
     deployment_action_id = Column(String, nullable=True, index=True)

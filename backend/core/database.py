@@ -235,6 +235,11 @@ def ensure_additive_schema(target_engine=None) -> None:
                     "ON user_notification_test_runs (sequence_id)"
                 )
                 conn.commit()
+            ticket_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(support_tickets)").fetchall()}
+            if ticket_cols and "desired_outcome" not in ticket_cols:
+                # Legacy rows intentionally retain NULL: no outcome should be invented for them.
+                conn.exec_driver_sql('ALTER TABLE support_tickets ADD COLUMN "desired_outcome" TEXT')
+                conn.commit()
     except Exception:
         pass
 

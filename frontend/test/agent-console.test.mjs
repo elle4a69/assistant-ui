@@ -11,6 +11,7 @@ const protocol = await import(`data:text/javascript;base64,${Buffer.from(transpi
 const viewSource = await readFile(new URL('../src/AgentConsole.tsx', import.meta.url), 'utf8');
 const chatSource = await readFile(new URL('../src/OperationsAIChat.tsx', import.meta.url), 'utf8');
 const taskCenterSource = await readFile(new URL('../src/OperationsTaskCenter.tsx', import.meta.url), 'utf8');
+const ticketsSource = await readFile(new URL('../src/SupportTicketsPanel.tsx', import.meta.url), 'utf8');
 const apiSource = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const viteSource = await readFile(new URL('../vite.config.ts', import.meta.url), 'utf8');
@@ -182,4 +183,18 @@ test('OperationsTaskCenter and api.ts expose coding task lifecycle, durable noti
   assert.match(viewSource, /data-testid="turbo-mode-toggle"/);
   assert.match(viewSource, /createCodingTask/);
   assert.match(viewSource, /onTasksChanged=\{\(\) => void refreshConversation\(false\)\}/);
+});
+
+test('authorised coding-agent UI lists tickets and opens complete safe details', () => {
+  assert.match(viewSource, /<SupportTicketsPanel\s*\/>/);
+  assert.match(ticketsSource, /data-testid="support-tickets-panel"/);
+  assert.match(ticketsSource, /getSupportTickets/);
+  assert.match(ticketsSource, /getSupportTicket\(ticket\.id\)/);
+  assert.match(ticketsSource, /data-testid="support-ticket-detail"/);
+  for (const label of ['Observed behavior', 'Desired outcome', 'User impact', 'Evidence', 'Affected area', 'Source', 'Resolution', 'Created', 'Last updated']) {
+    assert.match(ticketsSource, new RegExp(label));
+  }
+  assert.match(ticketsSource, /Not recorded/);
+  assert.match(apiSource, /export interface SupportTicketDetail/);
+  assert.match(apiSource, /export async function getSupportTicket\b/);
 });

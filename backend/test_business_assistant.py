@@ -136,6 +136,11 @@ def test_technical_handoff_becomes_ticket_and_queues_safe_coding_work(monkeypatc
     ticket = db.get(main.SupportTicket, result["ticket_id"])
     assert ticket.coding_task_id == "coding-task-1"
     assert ticket.category == "bug"
+    assert ticket.observed_behavior == "The save control returns to the form without confirming the booking."
+    assert ticket.affected_area == "Booking form"
+    assert ticket.user_impact == "Customers cannot complete a booking."
+    assert ticket.evidence == "Reproduced in the customer simulator."
+    assert ticket.desired_outcome == "A valid booking is saved and a confirmation is shown."
     assert calls[0][1]["support_ticket_id"] == ticket.id
     assert calls[0][1]["auto_propose_deployment"] is True
     db.close()

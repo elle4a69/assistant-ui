@@ -5043,11 +5043,13 @@ export interface SupportTicket {
 
   id: string;
 
+  source?: string | null;
+
   category: 'bug' | 'feature_request' | 'upgrade' | 'access' | 'security';
 
   title: string;
 
-  affectedArea: string;
+  affectedArea: string | null;
 
   status: string;
 
@@ -5059,9 +5061,21 @@ export interface SupportTicket {
 
   deploymentState: string | null;
 
-  createdAt: string;
+  createdAt: string | null;
 
-  updatedAt: string;
+  updatedAt: string | null;
+
+}
+
+export interface SupportTicketDetail extends SupportTicket {
+
+  observedBehavior: string;
+
+  userImpact: string;
+
+  evidence: string;
+
+  desiredOutcome: string | null;
 
 }
 
@@ -5076,6 +5090,22 @@ export async function getSupportTickets(): Promise<{ tickets: SupportTicket[] }>
     const payload = await response.json().catch(() => null);
 
     throw new Error(payload?.detail || `Failed to load support tickets: ${response.statusText}`);
+
+  }
+
+  return response.json();
+
+}
+
+export async function getSupportTicket(ticketId: string): Promise<{ ticket: SupportTicketDetail }> {
+
+  const response = await apiFetch(`${API_BASE}/api/settings/support-tickets/${encodeURIComponent(ticketId)}`, { cache: 'no-store' });
+
+  if (!response.ok) {
+
+    const payload = await response.json().catch(() => null);
+
+    throw new Error(payload?.detail || `Failed to load support ticket: ${response.statusText}`);
 
   }
 

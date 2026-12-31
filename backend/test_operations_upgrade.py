@@ -379,8 +379,85 @@ def test_business_assistant_respects_pre_approved_false():
         assert res["status"] == "ticket_created"
         assert res["ticket_status"] == "awaiting_authorisation"
         assert res["coding_task_id"] is None
+        ticket = db.get(SupportTicket, res["ticket_id"])
+        assert ticket.desired_outcome == "Include parking note in confirmation."
     finally:
         db.close()
+
+
+def test_authorised_ticket_list_and_detail_return_safe_complete_submission(monkeypatch):
+    _engine, SessionFactory = _make_session_factory()
+    _override_db_and_auth(monkeypatch, SessionFactory)
+    db = SessionFactory()
+    try:
+        ticket = SupportTicket(
+            source="user_assistant",
+            category="bug",
+            title="Booking total is stale",
+            observed_behavior="The displayed total does not update after an add-on is selected.",
+            affected_area="Booking total",
+            user_impact="The user cannot confirm the amount due.",
+            evidence="Reproduced in the booking form.",
+            desired_outcome="The total updates immediately after an add-on changes.",
+            status="awaiting_authorisation",
+        )
+        legacy_ticket = SupportTicket(
+            source="business_assistant",
+            category="upgrade",
+            title="Legacy ticket",
+            observed_behavior="Stored before outcomes were retained.",
+            affected_area="Settings",
+            user_impact="Unknown.",
+            evidence="",
+            desired_outcome=None,
+            status="needs_review",
+        )
+        db.add_all([ticket, legacy_ticket])
+        db.commit()
+        ticket_id = ticket.id
+        legacy_ticket_id = legacy_ticket.id
+    finally:
+        db.close()
+
+    try:
+        with TestClient(main.app) as client:
+            listing = client.get("/api/settings/support-tickets")
+            assert listing.status_code == 200
+            list_items = listing.json()["tickets"]
+            assert {item["id"] for item in list_items} == {ticket_id, legacy_ticket_id}
+            assert all("observedBehavior" not in item for item in list_items)
+
+            detail = client.get(f"/api/settings/support-tickets/{ticket_id}")
+            assert detail.status_code == 200
+            payload = detail.json()["ticket"]
+            assert payload["observedBehavior"] == "The displayed total does not update after an add-on is selected."
+            assert payload["userImpact"] == "The user cannot confirm the amount due."
+            assert payload["evidence"] == "Reproduced in the booking form."
+            assert payload["desiredOutcome"] == "The total updates immediately after an add-on changes."
+            assert payload["status"] == "awaiting_authorisation"
+            assert payload["createdAt"]
+            assert payload["updatedAt"]
+            # Private coding instructions and worker output are never part of the ticket response.
+            assert "instructions" not in payload
+            assert "workerOutput" not in payload
+
+            legacy_detail = client.get(f"/api/settings/support-tickets/{legacy_ticket_id}")
+            assert legacy_detail.status_code == 200
+            assert legacy_detail.json()["ticket"]["desiredOutcome"] is None
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_support_ticket_desired_outcome_additive_migration():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE support_tickets (id VARCHAR PRIMARY KEY)")
+
+    ensure_additive_schema(engine)
+
+    with engine.connect() as connection:
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(support_tickets)")}
+    assert "desired_outcome" in columns
 
 
 def test_turbo_mode_auto_proposes_and_auto_deploys_on_review_ready(monkeypatch):

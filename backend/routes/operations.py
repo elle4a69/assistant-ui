@@ -385,9 +385,34 @@ def get_operations_chat_messages(db: Session = Depends(get_db)):
     return {"messages": [serialize_operations_chat_message(item) for item in messages]}
 
 
+def _serialize_support_ticket(ticket: SupportTicket, *, include_details: bool = False) -> Dict[str, Any]:
+    """Serialize only the customer-safe ticket record, never private worker payloads or logs."""
+    result: Dict[str, Any] = {
+        "id": ticket.id,
+        "source": ticket.source,
+        "category": ticket.category,
+        "title": ticket.title,
+        "affectedArea": ticket.affected_area,
+        "status": ticket.status,
+        "resolutionSummary": ticket.resolution_summary,
+        "codingTaskId": ticket.coding_task_id,
+        "deploymentActionId": ticket.deployment_action_id,
+        "createdAt": ticket.created_at.isoformat() + "Z" if ticket.created_at else None,
+        "updatedAt": ticket.updated_at.isoformat() + "Z" if ticket.updated_at else None,
+    }
+    if include_details:
+        result.update({
+            "observedBehavior": ticket.observed_behavior or "",
+            "userImpact": ticket.user_impact or "",
+            "evidence": ticket.evidence or "",
+            "desiredOutcome": ticket.desired_outcome or None,
+        })
+    return result
+
+
 @router.get("/api/settings/support-tickets")
 def list_support_tickets(limit: int = Query(default=50, ge=1, le=100), db: Session = Depends(get_db)):
-    """Owner-only ticket view: deliberately excludes private worker instructions and evidence."""
+    """Owner-only ticket list without private engineering instructions or worker output."""
     tickets = (
         db.query(SupportTicket)
         .order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc())
@@ -403,20 +428,24 @@ def list_support_tickets(limit: int = Query(default=50, ge=1, le=100), db: Sessi
         if ticket.deployment_action_id:
             action = db.get(OperationsAction, ticket.deployment_action_id)
             deployment_state = action.status if action else None
-        result.append({
-            "id": ticket.id,
-            "category": ticket.category,
-            "title": ticket.title,
-            "affectedArea": ticket.affected_area,
-            "status": ticket.status,
-            "resolutionSummary": ticket.resolution_summary,
-            "codingTaskId": ticket.coding_task_id,
-            "deploymentActionId": ticket.deployment_action_id,
-            "deploymentState": deployment_state,
-            "createdAt": ticket.created_at.isoformat() + "Z",
-            "updatedAt": ticket.updated_at.isoformat() + "Z",
-        })
+        result.append({**_serialize_support_ticket(ticket), "deploymentState": deployment_state})
     return {"tickets": result}
+
+
+@router.get("/api/settings/support-tickets/{ticket_id}")
+def get_support_ticket(ticket_id: str, db: Session = Depends(get_db)):
+    """Return the full safe ticket submission to an authenticated administrator."""
+    ticket = db.get(SupportTicket, ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Support ticket not found.")
+    if ticket.coding_task_id:
+        _operations_inspect_coding_task(db, ticket.coding_task_id)
+        db.refresh(ticket)
+    deployment_state = None
+    if ticket.deployment_action_id:
+        action = db.get(OperationsAction, ticket.deployment_action_id)
+        deployment_state = action.status if action else None
+    return {"ticket": {**_serialize_support_ticket(ticket, include_details=True), "deploymentState": deployment_state}}
 
 
 @router.post("/api/settings/support-tickets/{ticket_id}/deploy")

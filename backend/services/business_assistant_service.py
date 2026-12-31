@@ -402,6 +402,7 @@ def execute_business_assistant_tool(
             affected_area=payload["affected_area"],
             user_impact=payload["user_impact"],
             evidence=payload["evidence"],
+            desired_outcome=payload["desired_outcome"],
             status="received",
         )
         db.add(ticket)

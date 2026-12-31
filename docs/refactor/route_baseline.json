@@ -2483,6 +2483,19 @@
     "response_model": null
   },
   {
+    "path": "/api/settings/support-tickets/{ticket_id}",
+    "name": "get_support_ticket",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "get_support_ticket",
+    "dependencies": [
+      "get_db"
+    ],
+    "response_model": null
+  },
+  {
     "path": "/api/settings/support-tickets/{ticket_id}/deploy",
     "name": "approve_support_ticket_deployment",
     "route_type": "APIRoute",

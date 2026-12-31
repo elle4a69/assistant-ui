@@ -25,6 +25,7 @@ import {
   type OperationsChatMessage,
 } from './api';
 import OperationsTaskCenter from './OperationsTaskCenter';
+import SupportTicketsPanel from './SupportTicketsPanel';
 import {
   buildAgentWebSocketUrl,
   formatAgentTerminalMessage,
@@ -537,6 +538,9 @@ export default function AgentConsole() {
       )}
 
       <div className="mx-auto w-full max-w-7xl px-3 pt-3 sm:px-5 sm:pt-5">
+        <div className="mb-3">
+          <SupportTicketsPanel />
+        </div>
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
           <OperationsTaskCenter variant="dark" onTasksChanged={() => void refreshConversation(false)} />
           <form onSubmit={launchReviewBranchTask} className="border-t border-slate-800 bg-slate-950/60 px-4 py-3">
