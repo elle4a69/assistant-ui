@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  TicketCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   deleteForwardedInformationRequest,
   getAppointmentAssistantThread,
   getPendingInformationRequests,
+  getUserSupportTickets,
   redactPhoneText,
   respondToForwardedInformationRequest,
   runAppointmentCaseAction,
@@ -37,6 +39,7 @@ import {
   type AppointmentCaseActionType,
   type AppointmentWorkflowSettings,
   type PendingInformationRequest,
+  type UserSupportTicket,
 } from './api';
 import {
   isDiagnosticModeRequest,
@@ -47,6 +50,7 @@ import {
   type AgentSpeed,
 } from './ui-agent';
 import DemoSandboxModal from './DemoSandboxModal';
+import SupportTicketsPanel from './SupportTicketsPanel';
 
 const WALKTHROUGH_INTENT_RE =
   /^(?:please\s+)?(?:show me|walk me through|give me a (?:quick )?tour|tour(?:\s+(?:my|the))?\b|take me to|open (?:the\s+)?[\w\s]+(?:page|tab|screen|view|modal|guide|settings)|navigate to)\b/i;
@@ -99,20 +103,24 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
     [isUser],
   );
 
-  const readTabFromUrl = useCallback((): 'chat' | 'questions' => {
+  const readTabFromUrl = useCallback((): 'chat' | 'questions' | 'tickets' => {
     if (typeof window === 'undefined') return 'chat';
     const tab = (new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
-    return tab === 'questions' ? 'questions' : 'chat';
+    if (tab === 'questions') return 'questions';
+    if (tab === 'tickets') return 'tickets';
+    return 'chat';
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'chat' | 'questions'>(() => readTabFromUrl());
+  const [activeTab, setActiveTab] = useState<'chat' | 'questions' | 'tickets'>(() => readTabFromUrl());
 
   useEffect(() => {
     const syncTabFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
       const tab = (params.get('tab') || '').trim().toLowerCase();
-      if (tab === 'questions' || tab === 'chat') {
+      if (tab === 'questions' || tab === 'tickets' || tab === 'chat') {
         setActiveTab(tab);
+      } else {
+        setActiveTab('chat');
       }
     };
     window.addEventListener('popstate', syncTabFromUrl);
@@ -137,6 +145,31 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
   const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
   const [ackingAlerts, setAckingAlerts] = useState(false);
   const [demoSandboxOpen, setDemoSandboxOpen] = useState(false);
+
+  const [userTickets, setUserTickets] = useState<UserSupportTicket[]>([]);
+  const [userTicketsLoading, setUserTicketsLoading] = useState(false);
+  const [userTicketsError, setUserTicketsError] = useState<string | null>(null);
+  const [selectedUserTicket, setSelectedUserTicket] = useState<UserSupportTicket | null>(null);
+
+  const loadUserTickets = useCallback(async () => {
+    if (role !== 'user') return;
+    setUserTicketsLoading(true);
+    setUserTicketsError(null);
+    try {
+      const result = await getUserSupportTickets(50);
+      setUserTickets(Array.isArray(result.tickets) ? result.tickets : []);
+    } catch (err) {
+      setUserTicketsError(err instanceof Error ? err.message : 'Could not load your tickets.');
+    } finally {
+      setUserTicketsLoading(false);
+    }
+  }, [role]);
+
+  useEffect(() => {
+    if (activeTab === 'tickets' && role === 'user') {
+      void loadUserTickets();
+    }
+  }, [activeTab, role, loadUserTickets]);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef(0);
@@ -412,12 +445,12 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
       className="flex min-h-0 flex-1 flex-col bg-slate-950 text-slate-100"
     >
       {/* Compact Single Top Bar */}
-      <div className="relative flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/90 px-3 py-2 shrink-0">
-        {/* Left: Chat | Questions pill switcher */}
+      <div className="relative flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 border-b border-slate-800/90 bg-slate-900/90 px-2.5 sm:px-3 py-2 shrink-0">
+        {/* Left: Chat | Questions | Tickets pill switcher */}
         <div
           role="tablist"
           aria-label="Assistant sections"
-          className="inline-flex items-center rounded-xl border border-slate-700/80 bg-slate-950/90 p-0.5 shrink-0"
+          className="inline-flex min-w-0 max-w-full overflow-x-auto items-center rounded-xl border border-slate-700/80 bg-slate-950/90 p-0.5 shrink-0"
         >
           <button
             type="button"
@@ -425,13 +458,13 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
             aria-selected={activeTab === 'chat'}
             data-testid="assistant-tab-chat"
             onClick={() => setActiveTab('chat')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-lg px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-bold transition-colors cursor-pointer ${
               activeTab === 'chat'
                 ? 'bg-amber-500 text-slate-950 shadow-sm'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            <MessageSquare className="h-3.5 w-3.5" />
+            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
             Chat
           </button>
           <button
@@ -440,13 +473,13 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
             aria-selected={activeTab === 'questions'}
             data-testid="assistant-tab-questions"
             onClick={() => setActiveTab('questions')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-lg px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-bold transition-colors cursor-pointer ${
               activeTab === 'questions'
                 ? 'bg-amber-500 text-slate-950 shadow-sm'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            <BellRing className="h-3.5 w-3.5" />
+            <BellRing className="h-3.5 w-3.5 shrink-0" />
             Questions
             {pendingInfoRequests.length > 0 && (
               <span
@@ -460,6 +493,21 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
                 {pendingInfoRequests.length}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tickets'}
+            data-testid="assistant-tab-tickets"
+            onClick={() => setActiveTab('tickets')}
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 rounded-lg px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-bold transition-colors cursor-pointer ${
+              activeTab === 'tickets'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <TicketCheck className="h-3.5 w-3.5 shrink-0" />
+            Tickets
           </button>
         </div>
 
@@ -932,8 +980,156 @@ export default function AppointmentAssistantView({ role = 'admin' }: Appointment
         </div>
       )}
 
-      {/* Tab 2: Questions Needing Your Answer */}
-      {activeTab === 'questions' ? (
+      {/* Tab 3: Support Tickets */}
+      {activeTab === 'tickets' ? (
+        <section
+          aria-label="Support tickets"
+          data-testid="appointment-assistant-tickets"
+          className="flex-1 overflow-y-auto px-4 py-4"
+        >
+          <div className="mx-auto max-w-4xl">
+            {role === 'admin' ? (
+              <SupportTicketsPanel />
+            ) : (
+              <section
+                aria-labelledby="user-support-tickets-title"
+                data-testid="user-support-tickets-panel"
+                className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+                  <div>
+                    <h2 id="user-support-tickets-title" className="flex items-center gap-2 text-xs font-black text-white">
+                      <TicketCheck className="h-4 w-4 text-amber-300" /> My Submitted Tickets
+                    </h2>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      Read-only copy of issues and requests you reported through Rachel.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadUserTickets()}
+                    disabled={userTicketsLoading}
+                    aria-label="Refresh tickets"
+                    className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${userTicketsLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                {userTicketsError && (
+                  <div
+                    role="alert"
+                    data-testid="user-support-tickets-error"
+                    className="flex items-center justify-between gap-3 border-b border-rose-500/30 bg-rose-950/60 px-4 py-2.5 text-xs text-rose-200"
+                  >
+                    <span>{userTicketsError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadUserTickets()}
+                      className="shrink-0 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-100 hover:bg-rose-500/25 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                <div className="p-3">
+                  {userTicketsLoading && userTickets.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                      <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                      Loading tickets…
+                    </div>
+                  ) : !userTicketsError && userTickets.length === 0 ? (
+                    <div
+                      data-testid="user-support-tickets-empty"
+                      className="mx-auto my-6 max-w-md rounded-2xl border border-slate-800 bg-slate-950/60 p-6 text-center"
+                    >
+                      <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+                        <TicketCheck className="h-6 w-6" />
+                      </div>
+                      <h3 className="text-sm font-black text-white">No submitted tickets yet</h3>
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                        If you spot a bug or want to request a change, tell Rachel and a ticket will appear here for you to track.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {userTickets.map((ticket) => (
+                        <button
+                          key={ticket.id}
+                          type="button"
+                          onClick={() => setSelectedUserTicket(ticket)}
+                          data-testid={`user-support-ticket-${ticket.id}`}
+                          className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-left transition hover:border-amber-400/60 cursor-pointer"
+                        >
+                          <span className="text-[9px] font-black uppercase tracking-wide text-amber-300">
+                            {ticket.status.replace(/_/g, ' ')}
+                          </span>
+                          <p className="mt-1 truncate text-xs font-bold text-slate-100">
+                            {safeText(ticket.title)}
+                          </p>
+                          <p className="mt-1 truncate text-[10px] text-slate-400">
+                            {safeText(ticket.affectedArea || 'General')}
+                          </p>
+                          <p className="mt-2 text-[9px] text-slate-500">
+                            Updated {formatHobartDateTime(ticket.updatedAt) || 'Not recorded'}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {selectedUserTicket && (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="user-ticket-detail-title"
+                    data-testid="user-support-ticket-detail"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3"
+                  >
+                    <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+                      <div className="sticky top-0 flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
+                        <div className="min-w-0">
+                          <p className="text-[9px] font-black uppercase tracking-wider text-amber-300">
+                            {selectedUserTicket.category.replace(/_/g, ' ')} · {selectedUserTicket.status.replace(/_/g, ' ')}
+                          </p>
+                          <h3 id="user-ticket-detail-title" className="mt-1 text-base font-black text-white">
+                            {safeText(selectedUserTicket.title)}
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUserTicket(null)}
+                          aria-label="Close ticket details"
+                          className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <dl className="grid gap-3 p-4 text-xs sm:grid-cols-2">
+                        {[
+                          ['Observed behavior', safeText(selectedUserTicket.observedBehavior) || 'Not recorded'],
+                          ['Desired outcome', safeText(selectedUserTicket.desiredOutcome) || 'Not recorded'],
+                          ['User impact', safeText(selectedUserTicket.userImpact) || 'Not recorded'],
+                          ['Resolution', safeText(selectedUserTicket.resolutionSummary) || 'No resolution recorded'],
+                          ['Created', formatHobartDateTime(selectedUserTicket.createdAt) || 'Not recorded'],
+                          ['Last updated', formatHobartDateTime(selectedUserTicket.updatedAt) || 'Not recorded'],
+                        ].map(([label, value]) => (
+                          <div key={label} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                            <dt className="text-[9px] font-black uppercase tracking-wider text-slate-500">{label}</dt>
+                            <dd className="mt-1 whitespace-pre-wrap leading-relaxed text-slate-200">{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        </section>
+      ) : activeTab === 'questions' ? (
         <section
           aria-label="Questions needing your answer"
           data-testid="appointment-assistant-info-requests"

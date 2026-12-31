@@ -3144,6 +3144,17 @@
     "response_model": null
   },
   {
+    "path": "/api/ui-agent/tickets",
+    "name": "ui_agent_list_tickets",
+    "route_type": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "ui_agent_list_tickets",
+    "dependencies": [],
+    "response_model": null
+  },
+  {
     "path": "/api/demo-sandbox/status",
     "name": "demo_sandbox_status",
     "route_type": "APIRoute",

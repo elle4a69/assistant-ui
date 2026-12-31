@@ -70,3 +70,5 @@ def test_arrival_and_public_pwa_icon_assets_never_trigger_basic_auth(monkeypatch
     assert tickets.status_code == 401
     ticket_detail = client.get("/api/settings/support-tickets/example-ticket")
     assert ticket_detail.status_code == 401
+    ui_agent_tickets = client.get("/api/ui-agent/tickets")
+    assert ui_agent_tickets.status_code == 401

@@ -13,7 +13,7 @@ import re
 from time import monotonic
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
@@ -22,7 +22,7 @@ import requests
 try:
     from backend.core.database import db_session
     from backend.core.utils import _dyn
-    from backend.models.domain import AppointmentAssistantMessage, RachelMemory
+    from backend.models.domain import AppointmentAssistantMessage, RachelMemory, SupportTicket
     from backend.services.appointment_workflow_service import (
         UserAssistantDisabledError,
         handle_user_enquiry_message,
@@ -62,7 +62,7 @@ try:
 except ImportError:
     from core.database import db_session
     from core.utils import _dyn
-    from models.domain import AppointmentAssistantMessage, RachelMemory
+    from models.domain import AppointmentAssistantMessage, RachelMemory, SupportTicket
     from services.appointment_workflow_service import (
         UserAssistantDisabledError,
         handle_user_enquiry_message,
@@ -2009,6 +2009,68 @@ async def ui_agent_run_diagnostics(
     return await asyncio.to_thread(_run)
 
 
+def _iso_utc(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return str(value)
+
+
+def _serialize_ticket_for_role(ticket: SupportTicket, role: str) -> Dict[str, Any]:
+    is_user = role == "user"
+
+    def _safe(value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return redact_phone_numbers(value) if is_user else value
+
+    payload: Dict[str, Any] = {
+        "id": ticket.id,
+        "category": ticket.category,
+        "title": _safe(ticket.title) or "",
+        "affectedArea": _safe(ticket.affected_area),
+        "observedBehavior": _safe(ticket.observed_behavior) or "",
+        "userImpact": _safe(ticket.user_impact) or "",
+        "desiredOutcome": _safe(ticket.desired_outcome),
+        "status": ticket.status,
+        "resolutionSummary": _safe(ticket.resolution_summary),
+        "createdAt": _iso_utc(ticket.created_at),
+        "updatedAt": _iso_utc(ticket.updated_at),
+    }
+    if not is_user:
+        payload["source"] = ticket.source
+        payload["codingTaskId"] = ticket.coding_task_id
+        payload["deploymentActionId"] = ticket.deployment_action_id
+    return payload
+
+
+@router.get("/tickets")
+async def ui_agent_list_tickets(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    """Read-only support ticket listing scoped by caller role (never gated on userAssistantAiEnabled)."""
+    role, _norm_user, _is_test_user, _can_logout = _require_authenticated_caller(request)
+
+    def _read() -> List[Dict[str, Any]]:
+        with db_session() as db:
+            query = db.query(SupportTicket)
+            if role == "user":
+                query = query.filter(SupportTicket.source == "user_assistant")
+            rows = (
+                query.order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc())
+                .limit(limit)
+                .all()
+            )
+            return [_serialize_ticket_for_role(row, role) for row in rows]
+
+    tickets = await asyncio.to_thread(_read)
+    return {"tickets": tickets}
+
+
 __all__ = [
     "router",
     "APP_KNOWLEDGE_PATH",
@@ -2041,4 +2103,5 @@ __all__ = [
     "ui_agent_set_diagnostic_mode",
     "ui_agent_client_state",
     "ui_agent_run_diagnostics",
+    "ui_agent_list_tickets",
 ]

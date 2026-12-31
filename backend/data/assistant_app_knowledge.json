@@ -64,12 +64,13 @@
         {
           "route": "/assistant",
           "name": "Appointment Assistant",
-          "tabs": ["Chat", "Questions"],
+          "tabs": ["Chat", "Questions", "Tickets"],
           "controls": [
-            "Direct tab routes: /assistant (Chat tab) and /assistant?tab=questions (Questions tab)",
+            "Direct tab routes: /assistant (Chat tab), /assistant?tab=questions (Questions tab), and /assistant?tab=tickets (Tickets tab)",
             "Docked Rachel Voice Bar: Start Live Voice / Stop Voice (gpt-live-1.1), Demo Controls button (6-action Programmable Demo Sandbox), live status badge (Listening / Thinking / Speaking), Rachel Settings popover (Voice, Wake Word defaulting to 'Rachel' / 'Hey Rachel' ON by default, Auto-Sleep, Walkthrough Speed)",
             "Chat tab: unified persistent thread logging text, Voice (Voice badge), and Walkthrough (Walkthrough badge) exchanges plus actionable case cards",
             "Questions tab (/assistant?tab=questions): pending forwarded client questions (Information Requests) with Save & Reply input that persists durable knowledge to learned_information.jsonl first (demo:* questions stay 100% local with zero SMS and zero saved memory)",
+            "Tickets tab (/assistant?tab=tickets): read-only status tracker of support tickets submitted through Rachel (phone-scrubbed for User, full admin ticket controls for Admin)",
             "Acknowledge Alerts and Refresh buttons"
           ]
         }

@@ -1748,3 +1748,123 @@ def test_client_state_requires_visible_element_count_and_diagnostic_reads_it(iso
     from backend.services.diagnostic_service import REGISTERED_UI_AGENT_TOOLS
 
     assert {"submit_support_ticket", "business_tool"} <= set(REGISTERED_UI_AGENT_TOOLS)
+
+
+def test_ui_agent_tickets_scoping_redaction_and_ai_toggle(isolated_clients):
+    """GET /api/ui-agent/tickets is read-only, role-scoped, phone-redacted, and never gated on AI toggle."""
+    from backend.models.domain import SupportTicket
+
+    admin_client, user_client, anon_client = isolated_clients
+    assert anon_client.get("/api/ui-agent/tickets").status_code == 401
+
+    now = datetime.utcnow()
+    with core_db.db_session() as db:
+        db.add_all(
+            [
+                SupportTicket(
+                    id="tk-user-old",
+                    source="user_assistant",
+                    category="bug",
+                    title="Old Tori bug 0412 345 678",
+                    observed_behavior="Call +61412345678 failed in Bookings",
+                    affected_area="Bookings 0499888777",
+                    user_impact="Blocked client 0411222333",
+                    evidence="Internal trace 0400111222",
+                    desired_outcome="Should work without 0422333444",
+                    status="awaiting_authorisation",
+                    coding_task_id="task-secret-1",
+                    deployment_action_id="deploy-secret-1",
+                    resolution_summary="Pending review for 0433444555",
+                    created_at=now - timedelta(hours=2),
+                    updated_at=now - timedelta(hours=1),
+                ),
+                SupportTicket(
+                    id="tk-user-new",
+                    source="user_assistant",
+                    category="feature_request",
+                    title="New Tori request",
+                    observed_behavior="Need faster button",
+                    affected_area="Assistant",
+                    user_impact="Saves a tap",
+                    evidence="private-evidence",
+                    desired_outcome="Add quick button",
+                    status="received",
+                    coding_task_id="task-secret-2",
+                    deployment_action_id="deploy-secret-2",
+                    resolution_summary=None,
+                    created_at=now - timedelta(minutes=30),
+                    updated_at=now - timedelta(minutes=5),
+                ),
+                SupportTicket(
+                    id="tk-admin-only",
+                    source="admin_assistant",
+                    category="upgrade",
+                    title="Admin ticket",
+                    observed_behavior="Admin workflow tweak",
+                    affected_area="Settings",
+                    user_impact="Internal",
+                    evidence="admin-only-evidence",
+                    desired_outcome="Faster toggle",
+                    status="awaiting_deployment",
+                    coding_task_id="task-admin-1",
+                    deployment_action_id="deploy-admin-1",
+                    resolution_summary="Ready",
+                    created_at=now,
+                    updated_at=now,
+                ),
+                SupportTicket(
+                    id="tk-biz-only",
+                    source="business_assistant",
+                    category="access",
+                    title="Business ticket",
+                    observed_behavior="Business ops note",
+                    affected_area="Portal",
+                    user_impact="Ops",
+                    evidence="biz-evidence",
+                    desired_outcome="Updated access",
+                    status="received",
+                    coding_task_id=None,
+                    deployment_action_id=None,
+                    resolution_summary=None,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+        db.commit()
+
+    # Disable userAssistantAiEnabled and verify GET /api/ui-agent/tickets still returns 200
+    toggle_res = admin_client.post(
+        "/api/settings/user-app",
+        json={"userEnabled": True, "userUsername": "tori", "userAssistantAiEnabled": False},
+    )
+    assert toggle_res.status_code == 200
+
+    user_res = user_client.get("/api/ui-agent/tickets")
+    assert user_res.status_code == 200
+    user_tickets = user_res.json()["tickets"]
+    assert [t["id"] for t in user_tickets] == ["tk-user-new", "tk-user-old"]
+
+    old_ticket = user_tickets[1]
+    for forbidden_key in ("codingTaskId", "deploymentActionId", "deploymentState", "source", "evidence"):
+        assert forbidden_key not in old_ticket
+    for text_field in ("title", "observedBehavior", "affectedArea", "userImpact", "desiredOutcome", "resolutionSummary"):
+        val = old_ticket[text_field]
+        assert "[redacted-phone]" in val, f"Expected phone redaction in {text_field}: {val!r}"
+        for raw_phone in ("0412 345 678", "+61412345678", "0499888777", "0411222333", "0422333444", "0433444555"):
+            assert raw_phone not in val
+
+    # Limit bounds validation
+    assert user_client.get("/api/ui-agent/tickets?limit=1").status_code == 200
+    assert len(user_client.get("/api/ui-agent/tickets?limit=1").json()["tickets"]) == 1
+    assert user_client.get("/api/ui-agent/tickets?limit=0").status_code == 422
+    assert user_client.get("/api/ui-agent/tickets?limit=101").status_code == 422
+
+    # Admin sees all tickets with internal fields
+    admin_res = admin_client.get("/api/ui-agent/tickets")
+    assert admin_res.status_code == 200
+    admin_by_id = {t["id"]: t for t in admin_res.json()["tickets"]}
+    assert set(admin_by_id.keys()) == {"tk-user-old", "tk-user-new", "tk-admin-only", "tk-biz-only"}
+    assert admin_by_id["tk-admin-only"]["source"] == "admin_assistant"
+    assert admin_by_id["tk-admin-only"]["codingTaskId"] == "task-admin-1"
+    assert admin_by_id["tk-admin-only"]["deploymentActionId"] == "deploy-admin-1"

@@ -209,6 +209,8 @@ def test_rbac_role_isolation_403_default_deny_and_epoch_revocation(isolated_env)
         ("GET", "/api/settings"),
         ("GET", "/api/settings/support-tickets"),
         ("GET", "/api/settings/support-tickets/example-ticket"),
+        ("POST", "/api/ui-agent/tickets"),
+        ("DELETE", "/api/ui-agent/tickets"),
         ("GET", "/api/settings/user-app"),
         ("GET", "/api/settings/mobilemessage"),
         ("GET", "/api/push/config"),

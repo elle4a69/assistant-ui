@@ -5079,6 +5079,30 @@ export interface SupportTicketDetail extends SupportTicket {
 
 }
 
+export interface UserSupportTicket {
+  id: string;
+  category: 'bug' | 'feature_request' | 'upgrade' | 'access' | 'security';
+  title: string;
+  affectedArea: string | null;
+  observedBehavior: string;
+  userImpact: string;
+  desiredOutcome: string | null;
+  status: string;
+  resolutionSummary: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export async function getUserSupportTickets(limit = 50): Promise<{ tickets: UserSupportTicket[] }> {
+  const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit)));
+  const response = await apiFetch(`${API_BASE}/api/ui-agent/tickets?limit=${safeLimit}`, { cache: 'no-store' });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.detail || `Failed to load tickets: ${response.statusText}`);
+  }
+  return response.json();
+}
+
 
 
 export async function getSupportTickets(): Promise<{ tickets: SupportTicket[] }> {
