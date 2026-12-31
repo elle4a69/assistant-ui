@@ -191,7 +191,7 @@ test('authorised coding-agent UI lists tickets and opens complete safe details',
   assert.match(ticketsSource, /getSupportTickets/);
   assert.match(ticketsSource, /getSupportTicket\(ticket\.id\)/);
   assert.match(ticketsSource, /data-testid="support-ticket-detail"/);
-  for (const label of ['Observed behavior', 'Desired outcome', 'User impact', 'Evidence', 'Affected area', 'Source', 'Resolution', 'Created', 'Last updated']) {
+  for (const label of ['Observed behavior', 'Desired outcome', 'User impact', 'Evidence', 'Affected area', 'Source', 'Ticket reference', 'Coding task', 'Deployment action', 'Deployment state', 'Resolution', 'Created', 'Last updated']) {
     assert.match(ticketsSource, new RegExp(label));
   }
   assert.match(ticketsSource, /Not recorded/);

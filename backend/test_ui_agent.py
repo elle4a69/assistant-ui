@@ -1567,6 +1567,12 @@ def test_tori_support_ticket_awaits_authorisation_redacts_phone_and_never_dispat
         assert len(tickets) == 1
         assert tickets[0].status == "awaiting_authorisation"
         assert tickets[0].source == "user_assistant"
+        assert tickets[0].category == "bug"
+        assert tickets[0].title == "Tally total not updating"
+        assert tickets[0].affected_area == "Daily Tally"
+        assert tickets[0].user_impact == "Tori cannot see her earnings."
+        assert tickets[0].evidence == "Seen twice today."
+        assert tickets[0].desired_outcome == "Tally updates after a booking completes."
         assert tickets[0].coding_task_id is None
         assert "0412" not in tickets[0].observed_behavior
         assert "345 678" not in tickets[0].observed_behavior
