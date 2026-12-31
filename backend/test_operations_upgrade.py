@@ -437,6 +437,24 @@ def test_authorised_ticket_list_and_detail_return_safe_complete_submission(monke
             assert payload["status"] == "awaiting_authorisation"
             assert payload["createdAt"]
             assert payload["updatedAt"]
+            assert set(payload) == {
+                "id",
+                "source",
+                "category",
+                "title",
+                "observedBehavior",
+                "affectedArea",
+                "userImpact",
+                "evidence",
+                "desiredOutcome",
+                "status",
+                "resolutionSummary",
+                "codingTaskId",
+                "deploymentActionId",
+                "deploymentState",
+                "createdAt",
+                "updatedAt",
+            }
             # Private coding instructions and worker output are never part of the ticket response.
             assert "instructions" not in payload
             assert "workerOutput" not in payload
