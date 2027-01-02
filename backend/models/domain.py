@@ -371,6 +371,28 @@ class SupportTicket(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class ValidationIncident(Base):
+    """Redacted record of a deterministic AI-response validation rejection."""
+    __tablename__ = "validation_incidents"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    thread_id = Column(String, nullable=False, index=True)
+    sms_account_key = Column(String, nullable=False, index=True)
+    source_message_id = Column(String, nullable=True, index=True)
+    support_ticket_id = Column(String, nullable=True, index=True)
+    validator_name = Column(String, nullable=False, index=True)
+    rejection_reason = Column(Text, nullable=False)
+    validation_parameters = Column(Text, nullable=False, default="{}")
+    evidence = Column(Text, nullable=False, default="{}")
+    attempt_number = Column(Integer, nullable=False, default=1)
+    adjudication_decision = Column(String, nullable=True)
+    adjudication_reasoning = Column(Text, nullable=True)
+    correction_instructions = Column(Text, nullable=True)
+    outcome = Column(String, nullable=False, default="pending", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class OperationsMemory(Base):
     """Durable, non-secret operating knowledge curated by Operations AI."""
     __tablename__ = "operations_memories"
@@ -683,6 +705,7 @@ __all__ = [
     "OperationsAction",
     "OperationsNotification",
     "SupportTicket",
+    "ValidationIncident",
     "OperationsMemory",
     "OperationsAgentRun",
     "OperationsAgentEvent",

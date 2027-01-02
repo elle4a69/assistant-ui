@@ -71,6 +71,7 @@ try:
     from backend.core.state import OUTBOUND_SMS_SEND_LOCK, SMS_REPLY_THREAD_LOCKS
     from backend.core.utils import strip_business_url_variables, strip_url_scheme_for_message
     from backend.services.ai_photo_service import load_ai_photo_attachments, load_ai_photos
+    from backend.services import validation_adjudication_service as validation_adjudication
     from backend.models import (
         ArrivalSession,
         BlockedContact,
@@ -136,6 +137,7 @@ except ImportError:
     from core.state import OUTBOUND_SMS_SEND_LOCK, SMS_REPLY_THREAD_LOCKS
     from core.utils import strip_business_url_variables, strip_url_scheme_for_message
     from services.ai_photo_service import load_ai_photo_attachments, load_ai_photos
+    from services import validation_adjudication_service as validation_adjudication
     from models import (
         ArrivalSession,
         BlockedContact,
@@ -2026,6 +2028,14 @@ def run_sms_reply_logic(
 
     decision_result_code = "reply_generated"
     generated_reply_message_id: Optional[str] = None
+    validation_incident_ids: List[str] = []
+    validation_ticket_ids: List[str] = []
+
+    def _finalize_validation(outcome: str) -> None:
+        if validation_incident_ids:
+            validation_adjudication.finalize_adjudications(
+                db, validation_incident_ids, validation_ticket_ids, outcome,
+            )
 
     turn_check_fn = _dyn("is_booking_or_availability_turn", None)
     if turn_check_fn is None:
@@ -3260,46 +3270,121 @@ def run_sms_reply_logic(
             except ImportError:
                 from services.booking_service import asks_for_redundant_booking_confirmation as redundant_confirmation_check
 
-        availability_error = delayed_reply_error(
-            assistant_reply,
-            delayed_request_time,
-        ) or (
-            "AI requested a prohibited extra booking confirmation"
-            if booking_or_availability_turn
-            and not (is_simulation and training_mode)
-            and callable(redundant_confirmation_check)
-            and redundant_confirmation_check(assistant_reply)
-            else None
-        ) or unsafe_ai_reply_reason(
-            assistant_reply,
-            requested_booking_confirmed=requested_booking_confirmed or booking_confirmed,
-            internal_instructions=outbound_instruction_reference,
-        ) or (
-            cal_validator_fn(
-                assistant_reply,
-                live_lookup_succeeded=live_calendar_lookup_succeeded,
-            ) if callable(cal_validator_fn) else None
-        )
-        if not availability_error and not requested_booking_confirmed:
-            avail_claim_validator = _dyn("validate_availability_claim", None)
-            if avail_claim_validator is None:
-                try:
-                    from backend.services.booking_service import validate_availability_claim as avail_claim_validator
-                except ImportError:
-                    from services.booking_service import validate_availability_claim as avail_claim_validator
+        avail_claim_validator = _dyn("validate_availability_claim", None)
+        if avail_claim_validator is None:
+            try:
+                from backend.services.booking_service import validate_availability_claim as avail_claim_validator
+            except ImportError:
+                from services.booking_service import validate_availability_claim as avail_claim_validator
 
-            if callable(avail_claim_validator):
-                availability_error = avail_claim_validator(
-                    assistant_reply,
-                    availability_tool_slots,
-                    requested_duration,
-                    now_local,
-                    live_calendar_lookup_succeeded,
+        def _validate_candidate(candidate: str) -> Optional[validation_adjudication.ValidationRejection]:
+            reason = delayed_reply_error(candidate, delayed_request_time)
+            if reason:
+                return validation_adjudication.ValidationRejection(
+                    "delayed_reply_validator", reason,
+                    {"delayed_request_time": delayed_request_time.isoformat() if delayed_request_time else None},
                 )
-        if availability_error:
-            print(f"[AI Availability Rejected] {availability_error} on thread {thread_id}.")
-            assistant_reply = None
-            rejected_reply_reason = availability_error
+            if (
+                booking_or_availability_turn
+                and not (is_simulation and training_mode)
+                and callable(redundant_confirmation_check)
+                and redundant_confirmation_check(candidate)
+            ):
+                return validation_adjudication.ValidationRejection(
+                    "redundant_booking_confirmation_validator",
+                    "AI requested a prohibited extra booking confirmation",
+                    {"booking_or_availability_turn": True, "training_mode": bool(training_mode)},
+                )
+            reason = unsafe_ai_reply_reason(
+                candidate,
+                requested_booking_confirmed=requested_booking_confirmed or booking_confirmed,
+                internal_instructions=outbound_instruction_reference,
+            )
+            if reason:
+                return validation_adjudication.ValidationRejection(
+                    "unsafe_ai_reply_validator", reason,
+                    {"booking_confirmed": bool(requested_booking_confirmed or booking_confirmed)},
+                    critical=True,
+                )
+            reason = (
+                cal_validator_fn(candidate, live_lookup_succeeded=live_calendar_lookup_succeeded)
+                if callable(cal_validator_fn) else None
+            )
+            if reason:
+                return validation_adjudication.ValidationRejection(
+                    "calendar_freshness_validator", reason,
+                    {"live_lookup_succeeded": live_calendar_lookup_succeeded},
+                    critical=True,
+                )
+            if not requested_booking_confirmed and callable(avail_claim_validator):
+                reason = avail_claim_validator(
+                    candidate, availability_tool_slots, requested_duration,
+                    now_local, live_calendar_lookup_succeeded,
+                )
+                if reason:
+                    return validation_adjudication.ValidationRejection(
+                        "availability_claim_validator", reason,
+                        {
+                            "live_lookup_succeeded": live_calendar_lookup_succeeded,
+                            "requested_duration_minutes": requested_duration,
+                            "supported_slot_count": len(availability_tool_slots),
+                            "validation_time": now_local.isoformat(),
+                        },
+                        critical=True,
+                    )
+            return None
+
+        def _redraft_rejected_candidate(original: str, correction: str) -> str:
+            revised = _create_responses_with_retry(
+                ai_client,
+                retry_state=retry_state,
+                model=sms_model_name,
+                instructions=(
+                    instructions
+                    + "\n\nIndependent validation correction (follow this precisely while preserving all "
+                    "existing safety and calendar rules): "
+                    + correction[:2_000]
+                ),
+                input=input_history + [{
+                    "role": "user",
+                    "content": "Revise this rejected draft only; do not call tools or perform actions:\n" + original[:6_000],
+                }],
+                store=False,
+            )
+            return revised.output_text
+
+        validation_rejection = _validate_candidate(assistant_reply)
+        if validation_rejection:
+            print(f"[AI Availability Rejected] {validation_rejection.reason} on thread {thread_id}.")
+
+            adjudication_result = validation_adjudication.validate_and_adjudicate_candidate(
+                db,
+                ai_client=ai_client,
+                thread_id=thread.id,
+                account_key=thread.sms_account_key or "primary",
+                source_message_id=audit.get("source_message_id"),
+                candidate=assistant_reply,
+                context=validation_adjudication.bounded_context(history_msgs),
+                supporting_data={
+                    "live_calendar_lookup_succeeded": live_calendar_lookup_succeeded,
+                    "availability_slots": availability_tool_slots[:20],
+                    "requested_duration_minutes": requested_duration,
+                    "booking_confirmed": bool(requested_booking_confirmed or booking_confirmed),
+                },
+                validate=_validate_candidate,
+                redraft=_redraft_rejected_candidate,
+                adjudicate=validation_adjudication.call_adjudicator,
+            )
+            validation_incident_ids.extend(adjudication_result.incidents)
+            validation_ticket_ids.extend(adjudication_result.tickets)
+            if adjudication_result.candidate:
+                assistant_reply = adjudication_result.candidate
+                rejected_reply_reason = None
+            else:
+                assistant_reply = None
+                # Preserve the established validator reason for downstream review and
+                # alert semantics; the linked incident/ticket records adjudicator failure.
+                rejected_reply_reason = validation_rejection.reason
 
     db.flush()
     db.expire_all()
@@ -3313,6 +3398,7 @@ def run_sms_reply_logic(
             meta=json.dumps({"reason": "newer-customer-message-during-generation"}),
             at=datetime.utcnow(),
         ))
+        _finalize_validation("cancelled: newer customer message during generation")
         db.commit()
         return False, False
 
@@ -3332,6 +3418,7 @@ def run_sms_reply_logic(
                 pending_before=pending_booking_at_turn_start,
                 generated_reply_message_id=audit.get("generated_reply_message_id"),
             )
+        _finalize_validation("booking confirmation handled by existing booking workflow")
         db.commit()
         if not is_simulation and decision_result_code == "booking_created" and created_booking:
             _send_confirmed_booking_notification(thread, created_booking)
@@ -3341,11 +3428,54 @@ def run_sms_reply_logic(
     if booking_confirmed and booking_arrival_link and assistant_reply and schemeless_arrival_link not in assistant_reply:
         assistant_reply = f"{assistant_reply.rstrip()}\n\nPlease tap here for address & arrival instructions: {booking_arrival_link}"
 
-    rejected_reply_reason = rejected_reply_reason or unsafe_ai_reply_reason(
+    post_processing_rejection_reason = unsafe_ai_reply_reason(
         assistant_reply or "",
         requested_booking_confirmed=requested_booking_confirmed or booking_confirmed,
         internal_instructions=outbound_instruction_reference,
     )
+    if post_processing_rejection_reason and assistant_reply:
+        post_rejection = validation_adjudication.ValidationRejection(
+            "post_processing_safety_validator",
+            post_processing_rejection_reason,
+            {"booking_link_appended": bool(booking_confirmed and booking_arrival_link)},
+            critical=True,
+        )
+
+        def _validate_post_processed(candidate: str) -> Optional[validation_adjudication.ValidationRejection]:
+            reason = unsafe_ai_reply_reason(
+                candidate,
+                requested_booking_confirmed=requested_booking_confirmed or booking_confirmed,
+                internal_instructions=outbound_instruction_reference,
+            )
+            return (
+                validation_adjudication.ValidationRejection(
+                    "post_processing_safety_validator", reason,
+                    {"booking_link_appended": bool(booking_confirmed and booking_arrival_link)},
+                    critical=True,
+                )
+                if reason else None
+            )
+
+        post_result = validation_adjudication.adjudicate_validation_loop(
+            db,
+            ai_client=ai_client,
+            thread_id=thread.id,
+            account_key=thread.sms_account_key or "primary",
+            source_message_id=audit.get("source_message_id"),
+            candidate=assistant_reply,
+            initial_rejection=post_rejection,
+            context=validation_adjudication.bounded_context(history_msgs),
+            supporting_data={"booking_link_appended": bool(booking_confirmed and booking_arrival_link)},
+            validate=_validate_post_processed,
+            redraft=_redraft_rejected_candidate,
+            adjudicate=validation_adjudication.call_adjudicator,
+        )
+        validation_incident_ids.extend(post_result.incidents)
+        validation_ticket_ids.extend(post_result.tickets)
+        assistant_reply = post_result.candidate
+        rejected_reply_reason = None if assistant_reply else post_processing_rejection_reason
+    else:
+        rejected_reply_reason = rejected_reply_reason or post_processing_rejection_reason
     if rejected_reply_reason:
         print(f"[AI Reply Rejected] {rejected_reply_reason} on thread {thread_id}.")
         assistant_reply = None
@@ -3395,6 +3525,8 @@ def run_sms_reply_logic(
             if error_extra:
                 decision_kwargs["extra_meta"] = error_extra
             add_decision_fn(db, thread, audit, **decision_kwargs)
+        _finalize_validation(f"not delivered: {failure_result_code}")
+        _finalize_validation("not delivered: response removed by post-validation sanitization")
         db.commit()
         if not is_simulation:
             alert_source_id = (
@@ -3468,6 +3600,7 @@ def run_sms_reply_logic(
             meta=json.dumps({"reason": "duplicate-ai-reply-for-customer-turn"}),
             at=datetime.utcnow(),
         ))
+        _finalize_validation("cancelled: duplicate AI reply")
         db.commit()
         return booking_confirmed, False
 
@@ -3478,6 +3611,7 @@ def run_sms_reply_logic(
     )
     created_info_request_event_id: Optional[str] = None
     created_info_request_preview: str = ""
+    validation_final_outcome = "not delivered: handoff requested"
     if catch_up_handoff:
         reason = (catch_up_handoff.group(1) or "Human guidance requested").strip()
         thread.state = "needs-review"
@@ -3531,6 +3665,7 @@ def run_sms_reply_logic(
             at=reply_at_naive,
         )
         db.add(event_log)
+        validation_final_outcome = "drafted for human review"
         if is_simulation and booking_proposal_candidate:
             thread.pending_booking = booking_proposal_candidate
             thread.pending_slots = None
@@ -3545,6 +3680,7 @@ def run_sms_reply_logic(
                 meta=json.dumps({"reason": "customer-arrived-during-generation"}),
                 at=datetime.utcnow(),
             ))
+            _finalize_validation("cancelled: customer arrived during generation")
             db.commit()
             print(f"[Conversational AI Cancelled] Customer arrived while AI was working on {thread_id}.")
             return False, False
@@ -3560,6 +3696,7 @@ def run_sms_reply_logic(
                 meta=json.dumps({"reason": "human-replied-during-generation"}),
                 at=datetime.utcnow(),
             ))
+            _finalize_validation("cancelled: human replied during generation")
             db.commit()
             print(f"[Conversational AI Cancelled] Human replied while AI was working on {thread_id}.")
             return False, False
@@ -3679,6 +3816,7 @@ def run_sms_reply_logic(
                 }),
                 at=reply_at_naive,
             )
+            validation_final_outcome = "drafted after SMS delivery failure"
         else:
             mobilemessage_service.apply_gateway_dispatch_metadata(system_message, dispatch_result)
             if booking_proposal_candidate:
@@ -3694,6 +3832,7 @@ def run_sms_reply_logic(
                 meta=json.dumps(meta_dict),
                 at=reply_at_naive,
             )
+            validation_final_outcome = "delivered normally" if dispatch_sms else "generated without dispatch"
         db.add(system_message)
         generated_reply_message_id = system_message.id
         db.add(event_log)
@@ -3706,6 +3845,7 @@ def run_sms_reply_logic(
             pending_before=pending_booking_at_turn_start,
             generated_reply_message_id=generated_reply_message_id,
         )
+    _finalize_validation(validation_final_outcome)
     db.commit()
     if not is_simulation and created_info_request_event_id:
         try:
